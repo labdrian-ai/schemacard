@@ -1,0 +1,335 @@
+name: release
+
+# A pushed tag v* builds every target and publishes: the smoke-tested image
+# per architecture, a draft GitHub release with the archives and SHA256SUMS,
+# the multi-arch image tags on ghcr.io, then the public release.
+# workflow_dispatch, on any ref (a tag included), builds and tests the same
+# artifacts and publishes nothing.
+#
+# Only the jobs that publish hold a write token, and they run only for a
+# tag push: each of them carries the same condition,
+# `github.event_name == 'push' && github.ref_type == 'tag'` (a dispatch run
+# started on a tag has ref_type tag too, so ref_type alone is not enough).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Read the version, and match it to the tag
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::no version in Cargo.toml"; exit 1
+          fi
+          if [ "$EVENT" = push ] && [ "$REF_NAME" != "v$version" ]; then
+            echo "::error::tag $REF_NAME does not match Cargo.toml version $version"; exit 1
+          fi
+          sh scripts/changelog-section.sh "$version" > /dev/null
+          case "$version" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04, run: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, run: true }
+          - { target: aarch64-apple-darwin, os: macos-14, run: true }
+          # Cross-built on Apple silicon; not run here.
+          - { target: x86_64-apple-darwin, os: macos-14, run: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, run: true }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.version.outputs.version }}
+          RUN: ${{ matrix.run }}
+        run: |
+          set -euo pipefail
+          name="schemacard-v$VERSION-$TARGET"
+          exe=schemacard
+          case "$TARGET" in *windows*) exe=schemacard.exe ;; esac
+          bin="target/$TARGET/release/$exe"
+          if [ "$RUN" = true ]; then
+            "$bin" --version
+          fi
+          case "$TARGET" in
+            *linux-musl)
+              # A static binary: no program interpreter, no shared libraries.
+              file "$bin"
+              if file "$bin" | grep -q 'dynamically linked'; then
+                echo "::error::$bin is not static"; exit 1
+              fi
+              ;;
+          esac
+          mkdir -p "dist/$name"
+          cp "$bin" LICENSE README.md "dist/$name/"
+          cd dist
+          case "$TARGET" in
+            *windows*) 7z a -tzip "$name.zip" "$name" > /dev/null ;;
+            *) tar -czf "$name.tar.gz" "$name" ;;
+          esac
+          rm -rf "$name"
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  # SHA256SUMS and the release notes, on every run (read-only).
+  checksums:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- *.tar.gz *.zip > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 5
+      - name: Release notes
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: sh scripts/changelog-section.sh "$VERSION" > dist/notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: dist/*
+          if-no-files-found: error
+
+  # The image, built on a native runner per architecture (no emulation),
+  # loaded and smoke-tested. On workflow_dispatch it is never pushed; on a
+  # tag push, image-push below does the same and pushes the image it tested.
+  image:
+    needs: version
+    if: github.event_name != 'push'
+    name: image ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: schemacard:smoke
+      - name: Smoke test
+        run: sh scripts/image-smoke.sh schemacard:smoke
+
+  # Publishing, on a tag push only, in this order: each architecture's
+  # image, built, smoke-tested and pushed under its own tag (VERSION-arch,
+  # which a re-run of this job overwrites; VERSION and latest point at the
+  # digests, never at these tags);
+  # the draft release; the multi-arch VERSION and latest tags; the release
+  # made public. A failure before image-tag leaves only the per-architecture
+  # tags and a draft. A failure in release-publish leaves the image tagged
+  # and the release a draft: re-run that job.
+  image-push:
+    needs: [version, checksums]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    name: image-push ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: schemacard:smoke
+      - name: Smoke test
+        run: sh scripts/image-smoke.sh schemacard:smoke
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the tested image
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          ref="ghcr.io/labdrian-ai/schemacard:$VERSION-$ARCH"
+          docker tag schemacard:smoke "$ref"
+          docker push "$ref"
+          mkdir -p digests
+          # The digest under the ghcr name; the image also has the local tag
+          # schemacard:smoke, whose entry may come first.
+          docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" \
+            | grep -m1 '^ghcr\.io/labdrian-ai/schemacard@sha256:' > "digests/$ARCH"
+          cat "digests/$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/*
+          if-no-files-found: error
+
+  release-draft:
+    needs: [version, checksums, image-push]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: dist
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          # A draft left by an earlier failed attempt is replaced (so is a
+          # draft for this tag made by hand); a published release is never
+          # touched.
+          if [ "$(gh release view "$TAG" -R "$REPO" --json isDraft -q .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$TAG" -R "$REPO" --yes
+          fi
+          mv dist/notes.md notes.md
+          gh release create "$TAG" -R "$REPO" --draft --verify-tag \
+            --title "schemacard $TAG" --notes-file notes.md dist/*
+
+  image-tag:
+    needs: [version, release-draft]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the version, and latest for a final release
+        working-directory: digests
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -eu
+          image=ghcr.io/labdrian-ai/schemacard
+          # One file per architecture, holding image@sha256:<digest> of the
+          # image that passed the smoke test.
+          set -- amd64 arm64
+          refs=""
+          for arch in "$@"; do
+            ref=$(cat "$arch")
+            case "$ref" in
+              "$image@sha256:"*) ;;
+              *) echo "::error::unexpected image reference for $arch: $ref"; exit 1 ;;
+            esac
+            refs="$refs $ref"
+          done
+          tags="-t $image:$VERSION"
+          # latest moves only for a final release. Releasing an older line
+          # after a newer one would move it too: do not tag that from here.
+          if [ "$PRERELEASE" = false ]; then tags="$tags -t $image:latest"; fi
+          # shellcheck disable=SC2086 # tags and refs are word lists
+          docker buildx imagetools create $tags $refs
+          docker buildx imagetools inspect "$image:$VERSION"
+
+  release-publish:
+    needs: [version, image-tag]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -eu
+          if [ "$PRERELEASE" = true ]; then
+            gh release edit "$TAG" -R "$REPO" --draft=false --prerelease
+          else
+            gh release edit "$TAG" -R "$REPO" --draft=false --latest
+          fi

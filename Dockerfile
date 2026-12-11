@@ -6,10 +6,11 @@
 #     schemacard source add shop --driver sqlite --dsn /examples/acme.db
 #   docker run --rm -v schemacard:/data -v "$PWD/examples:/examples:ro" schemacard sync
 #   docker run --rm -p 127.0.0.1:8080:8080 -v schemacard:/data -v "$PWD/examples:/examples:ro" \
-#     -e SCHEMACARD_HTTP_TOKEN=change-me schemacard
+#     -e SCHEMACARD_HTTP_TOKEN schemacard        # the token from your environment
 #
 # The store and the key live in the /data volume. Back the volume up: without
-# the key, stored connection strings cannot be read.
+# the key, stored connection strings cannot be read. A bind mount instead of a
+# named volume must be writable by uid 10001.
 
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev cmake make perl
@@ -40,8 +41,13 @@ USER schemacard:schemacard
 WORKDIR /data
 VOLUME ["/data"]
 EXPOSE 8080
+# The server shuts down gracefully on SIGINT; as PID 1 it would ignore the
+# SIGTERM that docker stop sends by default.
+STOPSIGNAL SIGINT
 ENTRYPOINT ["schemacard"]
-# Serves HTTP on every interface of the container. It needs a token
-# (SCHEMACARD_HTTP_TOKEN, or --token-file on a mounted secret) and accepts the
-# Host headers localhost and 127.0.0.1; add --allowed-host for other names.
-CMD ["serve", "--http", "0.0.0.0:8080", "--allowed-host", "localhost", "--allowed-host", "127.0.0.1"]
+# Serves HTTP on every interface of the container. It refuses to start without
+# a token (SCHEMACARD_HTTP_TOKEN, or --token-file on a mounted secret) and
+# accepts the same Host headers as the binary's default. Arguments after the
+# image name replace this whole command, so to accept another name pass it all:
+#   serve --http 0.0.0.0:8080 --allowed-host catalog.internal
+CMD ["serve", "--http", "0.0.0.0:8080", "--allowed-host", "localhost", "--allowed-host", "127.0.0.1", "--allowed-host", "::1"]
