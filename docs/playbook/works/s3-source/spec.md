@@ -2,7 +2,7 @@
 
 Type: Feature that adds a technology (Define, Technology, Skills): an S3 client with its own SigV4 signer, and a Parquet footer reader.
 
-Status: accepted ([s3-source-1](decisions.md)).
+Status: accepted ([s3-source-1](decisions.md)); closed 2026-12-11.
 
 Delivery: commit directly to main, one commit per unit.
 

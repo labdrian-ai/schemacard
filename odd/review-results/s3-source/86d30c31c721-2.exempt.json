@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "5181381fc9625ba2190137594f072008f9df0b1f",
+    "head": "86d30c31c721b4bd0a20fcf47271ff028fc91d99",
+    "diff_sha256": "076dd3afba7b0a8dd7c4a796e17f478a50c8456cb698bdbb13588b5cb90170f2",
+    "paths": [
+      "README.md",
+      "odd/review-results/s3-source/5181381fc962-1.sweep.json",
+      "odd/review-results/s3-source/5181381fc962-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 5181381 86d30c3",
+        "result": "pass",
+        "output": "README.md\nodd/review-results/s3-source/5181381fc962-1.sweep.json\nodd/review-results/s3-source/5181381fc962-2.json"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 86d30c3 --format=%B -s (plus: | rg -in 'co-authored|claude|generated|anthropic')",
+        "result": "pass",
+        "output": "Message: 'docs: archived and customer-encrypted S3 objects fail the sync' / body about Glacier classes, SSE-C, unusable KMS key as a known limit, with the review records of the dot-segment fix / trailer line 'Risk: none'. Searching for co-authored|claude|generated|anthropic found no match (rg exit=1)."
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && python3 -I -m json.tool odd/review-results/s3-source/5181381fc962-1.sweep.json > /dev/null; python3 -I -m json.tool odd/review-results/s3-source/5181381fc962-2.json > /dev/null (worktree copies, confirmed identical to 86d30c3 via git diff --quiet 86d30c3 -- <files>)",
+        "result": "pass",
+        "output": "5181381fc962-1.sweep.json exit=0; 5181381fc962-2.json exit=0; git diff --quiet worktree vs 86d30c3 exit=0"
+      }
+    ]
+  }
+}
