@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "5c9151e182f96143e126be5bf9f2f2941ed5fdd8",
+    "head": "5181381fc9625ba2190137594f072008f9df0b1f",
+    "diff_sha256": "d146edc3abb15ee6a72b2b71928f6120aa582f9c07b98b88cfc0733019a5ade5",
+    "paths": [
+      "README.md",
+      "odd/review-results/s3-source/5c9151e182f9-1.sweep.json",
+      "odd/review-results/s3-source/5c9151e182f9-2.json",
+      "src/drivers/s3.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "5c9151e182f96143e126be5bf9f2f2941ed5fdd8",
+      "head": "5181381fc9625ba2190137594f072008f9df0b1f",
+      "diff_sha256": "d146edc3abb15ee6a72b2b71928f6120aa582f9c07b98b88cfc0733019a5ade5"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "README.md",
+        "odd/review-results/s3-source/5c9151e182f9-1.sweep.json",
+        "odd/review-results/s3-source/5c9151e182f9-2.json",
+        "src/drivers/s3.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/s3/client.rs:298-344",
+        "severity": "WARNING",
+        "claim": "Some permanent per-key refusals that the server returns still go through `.map_err(fetch)` (src/drivers/s3.rs:240-243, 255-258, 284-287) and fail the whole sync every time. This lasts until the object changes, and 'run the sync again' does not help. 1) An archived object (S3 Glacier or Deep Archive storage class) answers GET with HTTP 403 and code InvalidObjectState. status_error maps this to 'access denied ... need s3:GetObject', which is also wrong advice. 2) An object encrypted with SSE-C answers a plain GET with HTTP 400 InvalidRequest. 3) A KMS-encrypted object whose key the credentials cannot use answers with 403 AccessDenied. Each of these is a fact about one key, the same kind of fact this change moves out of Fetch for dot segments. One such file in the prefix blocks the source's catalog from updating. The README lists only transient causes and 'credentials without s3:GetObject'. Possible fix: in status_error, treat codes like InvalidObjectState (and InvalidRequest when a key is set) as per-file errors that are not wrapped in Fetch, or document the limitation.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/s3/client.rs:298-344: no arm for InvalidObjectState; 403 falls to the AccessDenied arm, 400 to the generic arm",
+          "src/drivers/s3.rs:162-164: any Err that downcasts to Fetch returns Err from snapshot",
+          "src/drivers/s3.rs:240-243, 255-258, 284-287: every get_range error is wrapped with fetch"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/963805169271/scratchpad/fix4.diff (4 paths). I treated the odd/review-results JSON files as records and the README hunk as documentation that should match the code.",
+      "src/drivers/s3.rs:120-319 (worktree). The new read_file guard at 220-222 runs before both read_parquet and read_csv, so neither get_range call site is reached for a dotted key. The resulting error is not wrapped in Fetch, so the arm at 165-169 records it as the table's 'error' property.",
+      "src/s3/client.rs:117-136. get_range's refusal predicate `key.split('/').any(|s| s == \".\" || s == \"..\")` matches the new read_file predicate character for character. The one ordering difference is that get_range returns Ok for len == 0 before the check, while read_file now refuses a zero-length dotted key as well. That key would be an empty file, and the difference has no material effect.",
+      "src/s3/client.rs:150-252 get(): the other key-level refusal, 'the object key cannot be requested as written' (171-173), fires only when url.set_path rewrites the path. sigv4::uri_encode (src/s3/sigv4.rs:116-129) percent-encodes everything except alphanumerics, '-', '_', '.', '~' and '/'. A literal '%' becomes %25, so encoded-dot segments cannot be formed. After the new guard this branch is therefore effectively unreachable for listed keys. The remaining refusals in get() (Range ignored, wrong content-range, oversized answer, network) concern the endpoint or the transport, not a single key.",
+      "src/s3/client.rs:268-345 status_error: reviewed how per-key HTTP errors map to messages (findings in F1).",
+      "Test hunk at src/drivers/s3.rs:490-520 in the diff: it inserts 'shop/a/../dots.csv' into the mock bucket and first expects a sync failure from denied.csv. It then removes denied.csv and expects success, with the dots table having no columns and an error containing 'segments'. This is consistent with the code.",
+      "README hunk: the dot-segment sentence matches the behaviour. I did not verify the CLI filtering claims in the same paragraph against src/cli.rs, because that file is not in this diff.",
+      "Nothing was run: no cargo fmt, clippy or test."
+    ]
+  }
+}
