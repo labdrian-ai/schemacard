@@ -31,23 +31,50 @@ EXEC_FLAGS = {"-exec", "-execdir", "-x", "--exec", "-X", "--exec-batch"}
 
 
 def _join_continuations(command: str) -> str:
-    """Drop each backslash-newline the shell drops: outside single quotes,
-    when the backslash is not itself escaped."""
+    """Drop each backslash-newline the shell drops: unquoted or inside double
+    quotes, when the backslash is not itself escaped. Single quotes and
+    `$'...'` keep it. So that shlex can read the result, a `#` comment is
+    dropped and an escaped quote in `$'...'` becomes `'"'"'`."""
     out = []
     i = 0
-    single = False
+    state = ""  # "", "'", '"', "$'"
     while i < len(command):
         char = command[i]
-        if char == "'" and not single:
-            single = True
-        elif char == "'" and single:
-            single = False
-        elif char == "\\" and not single and i + 1 < len(command):
-            if command[i + 1] == "\n":
+        pair = command[i : i + 2]
+        if state == "'":
+            if char == "'":
+                state = ""
+        elif state == "$'":
+            if pair == "\\'":
+                out.append("'\"'\"'")
                 i += 2
                 continue
-            out.append(command[i : i + 2])
+            if char == "\\" and len(pair) == 2:
+                out.append(pair)
+                i += 2
+                continue
+            if char == "'":
+                state = ""
+        elif char == "\\" and len(pair) == 2:
+            if pair == "\\\n":
+                i += 2
+                continue
+            out.append(pair)
             i += 2
+            continue
+        elif state == '"':
+            if char == '"':
+                state = ""
+        elif pair == "$'":
+            state = "$'"
+            out.append(pair)
+            i += 2
+            continue
+        elif char in "'\"":
+            state = char
+        elif char == "#" and (not out or out[-1][-1] in " \t\n;&|("):
+            end = command.find("\n", i)
+            i = len(command) if end == -1 else end
             continue
         out.append(char)
         i += 1

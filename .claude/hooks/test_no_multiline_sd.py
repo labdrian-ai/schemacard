@@ -57,6 +57,14 @@ cases = [
     # A backslash-newline inside single quotes is a real line break.
     ("sd 'a\\\nb' c f", True),
     ("echo foo\\\\\nsd 'a\\nb' c f", True),
+    # Quote tracking in continuations: an apostrophe inside double quotes or
+    # an escaped quote inside $'...' does not open a single-quoted span.
+    ("sd \"it's\" \\\n  'it\\nis' f.md", True),
+    ("sd $'it\\'s' \\\n  'a\\nb' f", True),
+    ("sd -F \"it's\" \\\n  \"its\" f.md", False),
+    ("sd -F 'a' \"b\\\nc\" f", False),
+    ("# don't\nsd 'a\\nb' c f", True),
+    ("sd -F 'a' 'b' f # don't \\\necho 'x\ny'", False),
     # Payloads that are not what Claude Code sends are let through.
     (None, False),
 ]
