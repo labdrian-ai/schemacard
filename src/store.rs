@@ -340,13 +340,8 @@ impl Store {
         if version > SCHEMA_VERSION {
             bail!("store was created by a newer schemacard (schema {version})");
         }
-        for (target, migration) in MIGRATIONS.iter().enumerate() {
-            let target = target as i64 + 1;
-            if version < target {
-                conn.execute_batch(&format!(
-                    "BEGIN; {migration} PRAGMA user_version = {target}; COMMIT;"
-                ))?;
-            }
+        if version < SCHEMA_VERSION {
+            migrate(&conn)?;
         }
         Ok(Self { conn })
     }
@@ -1265,6 +1260,31 @@ impl Store {
     }
 }
 
+/// Applies the migrations the store lacks. The write lock is taken first
+/// (`BEGIN IMMEDIATE`) and the version read again under it, so two
+/// processes opening an old store at once never apply one migration twice.
+fn migrate(conn: &Connection) -> Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let applied = (|| -> Result<()> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        for (index, migration) in MIGRATIONS.iter().enumerate() {
+            let target = index as i64 + 1;
+            if version < target {
+                conn.execute_batch(migration)?;
+                conn.execute_batch(&format!("PRAGMA user_version = {target}"))?;
+            }
+        }
+        Ok(())
+    })();
+    match applied {
+        Ok(()) => Ok(conn.execute_batch("COMMIT")?),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
 struct ObjectFields<'a> {
     kind: &'a str,
     schema: &'a str,
@@ -1589,7 +1609,7 @@ pub fn validate_source_name(name: &str) -> Result<()> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     if !ok {
-        bail!("source names use letters, digits, '_' or '-' (at most 64)");
+        bail!("names use letters, digits, '_' or '-' (at most 64)");
     }
     Ok(())
 }

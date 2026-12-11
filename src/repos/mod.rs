@@ -76,6 +76,16 @@ impl Location {
     /// fragment; the user name goes with the token.
     pub fn generic(url: &str, username: Option<&str>) -> Result<Self> {
         check_https_url(url)?;
+        // The host is case-insensitive and a trailing `/` changes nothing.
+        let (host, path) = url["https://".len()..]
+            .split_once('/')
+            .unwrap_or((&url["https://".len()..], ""));
+        let url = format!(
+            "https://{}/{}",
+            host.to_ascii_lowercase(),
+            path.trim_end_matches('/')
+        );
+        let url = url.trim_end_matches('/');
         let username = username.map(str::trim).unwrap_or("");
         if username.chars().any(|c| c.is_control() || c == ':') {
             bail!("the user name may not hold ':' or control characters");
@@ -85,6 +95,22 @@ impl Location {
             url: url.to_string(),
             username: username.to_string(),
         })
+    }
+}
+
+/// What makes two URLs the same remote: the host and path without a
+/// trailing `/` or `.git`, ignoring case on the host, and on the whole path
+/// for GitHub and Bitbucket, which ignore it too.
+pub fn remote_key(url: &str) -> String {
+    let rest = url.strip_prefix("https://").unwrap_or(url);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if host == "github.com" || host == "bitbucket.org" {
+        format!("{host}/{}", path.to_ascii_lowercase())
+    } else {
+        format!("{host}/{path}")
     }
 }
 
@@ -226,6 +252,33 @@ mod tests {
             assert!(check_https_url(bad).is_err(), "{bad}");
         }
         assert!(Location::generic("https://h/a.git", Some("a:b")).is_err());
+        assert_eq!(
+            Location::generic("https://GIT.Example.com/Acme/Shop.git/", None)
+                .unwrap()
+                .url,
+            "https://git.example.com/Acme/Shop.git"
+        );
+    }
+
+    #[test]
+    fn one_remote_has_one_key_however_it_is_spelled() {
+        let gh = Location::github("acme/shop").unwrap().url;
+        for same in [
+            "https://github.com/acme/shop",
+            "https://GitHub.com/Acme/Shop.git/",
+            &Location::github("Acme/Shop").unwrap().url,
+        ] {
+            assert_eq!(remote_key(same), remote_key(&gh), "{same}");
+        }
+        assert_eq!(
+            remote_key("https://git.example.com/a.git"),
+            remote_key("https://GIT.example.com/a/")
+        );
+        // Other hosts may treat path case as meaningful.
+        assert_ne!(
+            remote_key("https://git.example.com/A.git"),
+            remote_key("https://git.example.com/a.git")
+        );
     }
 
     #[test]

@@ -141,7 +141,29 @@ fn record(r: &rusqlite::Row<'_>) -> rusqlite::Result<RepoRecord> {
     })
 }
 
+/// The repository that already follows `url` (however spelled, see
+/// [`crate::repos::remote_key`]) on `branch`, if any.
+fn same_remote(conn: &rusqlite::Connection, url: &str, branch: &str) -> Result<Option<String>> {
+    let key = crate::repos::remote_key(url);
+    let rows: Vec<(String, String)> = collect(
+        conn,
+        "SELECT name, url FROM repos WHERE branch = ?1",
+        [branch],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, other)| crate::repos::remote_key(other) == key)
+        .map(|(name, _)| name))
+}
+
 impl Store {
+    /// The repository that already follows this remote and branch, so a
+    /// caller can refuse a duplicate before it reads a token.
+    pub fn repo_following(&self, url: &str, branch: &str) -> Result<Option<String>> {
+        same_remote(&self.conn, url, branch)
+    }
+
     /// Registers a repository. Its name, and its URL with its branch, must
     /// be new.
     pub fn add_repo(&mut self, repo: &NewRepo<'_>) -> Result<i64> {
@@ -158,14 +180,7 @@ impl Store {
         if name_taken {
             bail!("a repository named {} already exists", repo.name);
         }
-        let same: Option<String> = tx
-            .query_row(
-                "SELECT name FROM repos WHERE url = ?1 AND branch = ?2",
-                params![repo.url, repo.branch],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(other) = same {
+        if let Some(other) = same_remote(&tx, repo.url, repo.branch)? {
             bail!(
                 "repository {other} already follows {} on branch {}",
                 repo.url,
@@ -318,6 +333,11 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("shop"), "{err}");
+        assert!(
+            store
+                .add_repo(&repo("shop3", "https://github.com/Acme/Shop", "main"))
+                .is_err()
+        );
         store.add_repo(&repo("shop-dev", url, "dev")).unwrap();
         assert!(store.add_repo(&repo("bad", url, "-x")).is_err());
         assert!(store.add_repo(&repo("bad name", url, "x")).is_err());
@@ -358,6 +378,33 @@ mod tests {
         assert!(!needs_study(Some("a"), Some("a")));
         assert!(needs_study(Some("a"), Some("b")));
         assert!(!needs_study(Some("a"), None));
+    }
+
+    #[test]
+    fn two_processes_upgrading_one_store_at_once_both_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(&format!(
+                "BEGIN; {} PRAGMA user_version = 1; COMMIT;",
+                super::super::MIGRATION_1
+            ))
+            .unwrap();
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (path, barrier) = (path.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    Store::open(&path).map(|_| ())
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
     }
 
     #[test]

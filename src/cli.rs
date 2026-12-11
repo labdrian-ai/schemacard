@@ -71,7 +71,7 @@ enum Command {
     /// Register, list or remove source databases
     #[command(subcommand)]
     Source(SourceCommand),
-    /// Register, check and study code repositories (GitHub, Bitbucket, Git over HTTPS)
+    /// Register, list or remove code repositories (GitHub, Bitbucket, Git over HTTPS)
     #[command(subcommand)]
     Repo(repo::RepoCommand),
     /// Introspect one source, or every source, and update the catalog
@@ -341,7 +341,7 @@ impl Paths {
         let key = self.key()?;
         if !key.exists() {
             bail!(
-                "key file {} not found; pass the key that sealed these sources with --key-file",
+                "key file {} not found; pass the key that sealed the stored secrets with --key-file",
                 key.display()
             );
         }

@@ -229,3 +229,102 @@ fn a_token_must_use_the_key_of_the_secrets_already_stored() {
         "a new key was created beside the old one"
     );
 }
+
+#[test]
+fn a_duplicate_remote_is_refused_before_the_token_is_read() {
+    let ws = Workspace::new();
+    ws.ok(
+        &[
+            "repo",
+            "add",
+            "pub",
+            "--github",
+            "acme/shop",
+            "--branch",
+            "main",
+        ],
+        None,
+    );
+    // No secret is stored yet, so reading a token would create the key.
+    let out = ws.run(
+        &[
+            "repo",
+            "add",
+            "dup",
+            "--url",
+            "https://GitHub.com/Acme/Shop/",
+            "--branch",
+            "main",
+            "--username",
+            "u",
+            "--token-file",
+            "-",
+        ],
+        Some("t\n"),
+    );
+    assert!(
+        common::stderr(&out).contains("already follows"),
+        "{}",
+        common::stderr(&out)
+    );
+    assert!(
+        !ws.path("cfg/key").exists(),
+        "the token was read and a key created"
+    );
+}
+
+#[test]
+fn a_source_must_use_the_key_of_a_stored_token() {
+    let ws = Workspace::new();
+    ws.ok(
+        &[
+            "repo",
+            "add",
+            "r",
+            "--github",
+            "acme/x",
+            "--branch",
+            "main",
+            "--token-file",
+            "-",
+        ],
+        Some("t\n"),
+    );
+    let line = format!("{}\n", ws.shop());
+    let out = ws.run_with_key(
+        &["source", "add", "shop", "--driver", "sqlite", "--dsn", "-"],
+        Some(&line),
+        &ws.path("other/key"),
+    );
+    assert!(!out.status.success());
+    assert!(
+        common::stderr(&out).contains("--key-file"),
+        "{}",
+        common::stderr(&out)
+    );
+}
+
+#[test]
+fn a_token_given_as_the_file_name_is_not_echoed() {
+    let ws = Workspace::new();
+    let out = ws.run(
+        &[
+            "repo",
+            "add",
+            "r",
+            "--github",
+            "acme/x",
+            "--branch",
+            "main",
+            "--token-file",
+            TOKEN,
+        ],
+        None,
+    );
+    assert!(!out.status.success());
+    assert!(
+        !common::stderr(&out).contains(TOKEN),
+        "{}",
+        common::stderr(&out)
+    );
+}

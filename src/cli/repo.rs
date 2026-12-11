@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
 use super::{Paths, read_secret_line, write_stdout_line};
@@ -29,7 +29,7 @@ pub(super) enum RepoCommand {
     },
     /// List repositories with their study state (tokens are never shown)
     List,
-    /// Remove a repository and its clone
+    /// Remove a repository
     Remove { name: String },
 }
 
@@ -110,6 +110,12 @@ fn add(
     if store.repo(name)?.is_some() {
         bail!("a repository named {name} already exists");
     }
+    if let Some(other) = store.repo_following(&location.url, branch)? {
+        bail!(
+            "repository {other} already follows {} on branch {branch}",
+            location.url
+        );
+    }
     let sealed = match token_file {
         None => None,
         Some(path) => {
@@ -131,7 +137,7 @@ fn add(
         token_sealed: sealed.as_deref(),
     })?;
     outln!(
-        "added repository {name} ({} @ {branch}); run: schemacard repo test {name}",
+        "added repository {name} ({} @ {branch}); see it with: schemacard repo list",
         location.url
     );
     Ok(())
@@ -148,7 +154,7 @@ fn read_token(path: &std::path::Path) -> Result<String> {
     } else {
         crate::crypto::warn_if_readable_by_others(path, "token file");
         std::fs::read_to_string(path)
-            .with_context(|| format!("reading token file {}", path.display()))?
+            .map_err(|e| anyhow::anyhow!("cannot read the token file: {}", e.kind()))?
     };
     let token = raw.trim();
     if token.is_empty() {
@@ -162,7 +168,7 @@ fn read_token(path: &std::path::Path) -> Result<String> {
 
 fn short(commit: Option<&str>) -> &str {
     match commit {
-        Some(c) => &c[..c.len().min(12)],
+        Some(c) => c.char_indices().nth(12).map_or(c, |(i, _)| &c[..i]),
         None => "-",
     }
 }

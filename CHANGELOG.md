@@ -4,6 +4,10 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Changed
+
+- The store's schema moves to a new version the first time this version opens it; earlier versions then refuse the store. Back up the store file before upgrading if you may go back.
+
 ### Fixed
 
 - A command whose output is cut short, such as `schemacard describe orders | head -1`, now exits quietly with status 0 instead of panicking on the broken pipe.
