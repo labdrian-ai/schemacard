@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1c72d7bdf9c9ad9e89005c39eda3a9a0b8db75cb",
+    "head": "552cf963a42d6c6626ab4a2e3fb6407d3e6cbe20",
+    "diff_sha256": "38f5be0b221b5eaa43b440f98b3881a12fc4e3157b898c6d446c40732c980d13",
+    "paths": [
+      "CONTRIBUTING.md",
+      "README.md",
+      "docs/playbook/README.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/postgres-tls/spec.md",
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "odd/review-results/postgres-tls/1c72d7bdf9c9-1.sweep.json",
+      "odd/review-results/postgres-tls/1c72d7bdf9c9-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 1c72d7bdf9c9ad9e89005c39eda3a9a0b8db75cb 552cf963a42d6c6626ab4a2e3fb6407d3e6cbe20",
+        "result": "pass",
+        "output": "CONTRIBUTING.md, README.md, docs/playbook/README.md, docs/playbook/technology.md, docs/playbook/works/postgres-tls/spec.md, docs/playbook/works/schemacard-v0-1/spec.md, odd/review-results/postgres-tls/1c72d7bdf9c9-1.sweep.json, odd/review-results/postgres-tls/1c72d7bdf9c9-2.json (rc=0). Every path is README.md, CONTRIBUTING.md, under docs/, or a JSON record under odd/review-results/. No source, test, script, workflow or Cargo file changed."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard log -1 --format=%B 552cf963a42d6c6626ab4a2e3fb6407d3e6cbe20",
+        "result": "pass",
+        "output": "Subject 'docs: configure PostgreSQL TLS and close the no-TLS gap' (conventional commit). The body describes the README sslmode documentation, the CONTRIBUTING live TLS tests and the removal of the no-TLS gap. Last line: 'Risk: none'. No Co-Authored-By or AI attribution."
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh /home/labdrian/schemacard/docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 28 decisions (rc=0)"
+      },
+      {
+        "command": "rg -n -i 'not encrypted|no TLS in v0.1|connects without TLS' /home/labdrian/schemacard/README.md /home/labdrian/schemacard/docs",
+        "result": "pass",
+        "output": "no output, rc=1 (no match)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only --diff-filter=A 1c72d7bdf9c9ad9e89005c39eda3a9a0b8db75cb 552cf963a42d6c6626ab4a2e3fb6407d3e6cbe20 -- odd/review-results/postgres-tls/ ; then for each file: git diff --quiet 552cf963a42d6c6626ab4a2e3fb6407d3e6cbe20 -- <file> && jq -e . <file>",
+        "result": "pass",
+        "output": "Added files: odd/review-results/postgres-tls/1c72d7bdf9c9-1.sweep.json and odd/review-results/postgres-tls/1c72d7bdf9c9-2.json. In the working tree, both files match head. jq -e . returned rc=0 for each, so both parse."
+      }
+    ]
+  }
+}
