@@ -7,7 +7,7 @@ Owner: Adrian Labrador.
 
 ## Open work
 
-None. Phase 2 of the growth roadmap is closed and unreleased; no release is planned yet.
+[s3-source](works/s3-source/spec.md): Parquet and CSV files in S3-compatible storage as catalog tables (phase 3 of the growth roadmap). Next: U1, the S3 client.
 
 Closed: [schemacard-v0-1](works/schemacard-v0-1/spec.md), the first release (2026-12-11); [postgres-tls](works/postgres-tls/spec.md), TLS for PostgreSQL connections (2026-12-11); [release-v0-2](works/release-v0-2/spec.md), v0.2.0 with prebuilt binaries, an image, a Homebrew tap and a demo (2026-12-11); [fix-broken-pipe](works/fix-broken-pipe/spec.md), a quiet exit when the output pipe closes (2026-12-11); [repo-sources](works/repo-sources/spec.md), code repositories, code study over MCP and evidence-backed links (2026-12-11); [forge-apis](works/forge-apis/spec.md), read-only pull requests, issues, CI runs and docs folders (2026-12-11); [dbt-import](works/dbt-import/spec.md), descriptions and join hints from dbt projects (2026-12-11).
 
@@ -23,3 +23,4 @@ Closed: [schemacard-v0-1](works/schemacard-v0-1/spec.md), the first release (202
 - [works/repo-sources/spec.md](works/repo-sources/spec.md) and [decisions.md](works/repo-sources/decisions.md): repository sources and code study.
 - [works/forge-apis/spec.md](works/forge-apis/spec.md) and [decisions.md](works/forge-apis/decisions.md): forge APIs and docs folders.
 - [works/dbt-import/spec.md](works/dbt-import/spec.md) and [decisions.md](works/dbt-import/decisions.md): the dbt importer.
+- [works/s3-source/spec.md](works/s3-source/spec.md) and [decisions.md](works/s3-source/decisions.md): the S3 storage source.
