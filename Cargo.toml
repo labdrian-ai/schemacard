@@ -19,8 +19,9 @@ axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "7"
 rand = "0.9"
-# The forge REST APIs; rustls on aws-lc-rs like the PostgreSQL driver, and
-# no system proxy discovery, so the token goes only to the forge.
+# The forge REST APIs; rustls on aws-lc-rs like the PostgreSQL driver. No
+# system proxy discovery, and the client turns off environment proxies, so
+# the token goes only to the forge.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "query"] }
 rmcp = { version = "3.13", features = ["server", "transport-io", "transport-streamable-http-server", "macros"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

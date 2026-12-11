@@ -214,6 +214,9 @@ impl Forge {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .user_agent(concat!("schemacard/", env!("CARGO_PKG_VERSION")))
+            // No proxy from the environment either: the token goes straight
+            // to the forge.
+            .no_proxy()
             .build()
             .map_err(|_| anyhow!("the HTTPS client for the forge APIs cannot be set up"))?;
         Ok(Self {
@@ -253,10 +256,13 @@ impl Forge {
             .map_err(|e| anyhow!("the forge API could not be reached: {}", e.without_url()))?;
         let status = response.status();
         if !status.is_success() {
-            let rate_limited = response
-                .headers()
+            // GitHub's primary limit sets the remaining count to 0; its
+            // secondary limits, and Bitbucket's, send retry-after.
+            let headers = response.headers();
+            let rate_limited = headers
                 .get("x-ratelimit-remaining")
-                .is_some_and(|v| v.as_bytes() == b"0");
+                .is_some_and(|v| v.as_bytes() == b"0")
+                || headers.contains_key("retry-after");
             bail!(status_message(status.as_u16(), rate_limited));
         }
         let link_next = response
@@ -317,7 +323,7 @@ impl Forge {
                     .iter()
                     .map(|v| bitbucket_pull(v, false))
                     .collect();
-                Ok(t.page(page, has_next(&answer.json), items))
+                Ok(t.page(page, has_next(&answer.json, page), items))
             }
         }
     }
@@ -366,10 +372,15 @@ impl Forge {
             }
             _ => {
                 let mut query = bitbucket_page(page);
-                let open = r#"state="new" OR state="open" OR state="on hold""#;
                 match state {
-                    State::Open => query.push(("q", open.into())),
-                    State::Closed => query.push(("q", format!("NOT ({open})"))),
+                    State::Open => query.push((
+                        "q",
+                        r#"state="new" OR state="open" OR state="on hold""#.into(),
+                    )),
+                    State::Closed => query.push((
+                        "q",
+                        r#"state!="new" AND state!="open" AND state!="on hold""#.into(),
+                    )),
                     State::All => {}
                 }
                 let answer = self
@@ -380,7 +391,7 @@ impl Forge {
                     .iter()
                     .map(|v| bitbucket_issue(v, false))
                     .collect();
-                Ok(t.page(page, has_next(&answer.json), items))
+                Ok(t.page(page, has_next(&answer.json, page), items))
             }
         }
     }
@@ -399,7 +410,13 @@ impl Forge {
                 let answer = self
                     .get(t, &format!("{root}/issues/{number}"), &[])
                     .await
-                    .map_err(bitbucket_issues_hint)?;
+                    .map_err(|e| {
+                        if e.to_string().contains("HTTP 403") {
+                            bitbucket_issues_hint(e)
+                        } else {
+                            e
+                        }
+                    })?;
                 bitbucket_issue(&answer.json, true)
             }
         })
@@ -438,7 +455,7 @@ impl Forge {
                 query.push(("sort", "-created_on".into()));
                 let answer = self.get(t, &format!("{root}/pipelines"), &query).await?;
                 let items = values(&answer.json)?.iter().map(bitbucket_run).collect();
-                Ok(t.page(page, has_next(&answer.json), items))
+                Ok(t.page(page, has_next(&answer.json, page), items))
             }
         }
     }
@@ -499,13 +516,12 @@ fn status_message(status: u16, rate_limited: bool) -> String {
     }
 }
 
-/// Bitbucket's repository access tokens have no issue scope.
+/// Bitbucket's repository access tokens have no issue scope: a list of
+/// issues refused with 403 or 404 says so. A 401 is the token itself, and
+/// a 404 on one issue may be a missing number, so neither gets the hint.
 fn bitbucket_issues_hint(e: anyhow::Error) -> anyhow::Error {
     let text = e.to_string();
-    if ["HTTP 401", "HTTP 403", "HTTP 404"]
-        .iter()
-        .any(|s| text.contains(s))
-    {
+    if ["HTTP 403", "HTTP 404"].iter().any(|s| text.contains(s)) {
         anyhow!(
             "{text}. Bitbucket repository access tokens cannot read issues: they are readable only when the repository's issue tracker is on and public"
         )
@@ -539,8 +555,15 @@ fn values(json: &Value) -> Result<&Vec<Value>> {
         .ok_or_else(|| anyhow!("the forge's answer is not a list"))
 }
 
-fn has_next(json: &Value) -> bool {
-    json.get("next").and_then(Value::as_str).is_some()
+/// A Bitbucket list has a next page when it links one, or, for lists that
+/// give only their `size` (pipelines), when the pages so far hold fewer.
+fn has_next(json: &Value, page: PageRequest) -> bool {
+    if json.get("next").and_then(Value::as_str).is_some() {
+        return true;
+    }
+    json.get("size")
+        .and_then(Value::as_u64)
+        .is_some_and(|size| u64::from(page.page) * u64::from(page.per_page) < size)
 }
 
 /// The text at `path`, if it is a string.
@@ -835,8 +858,36 @@ mod tests {
         .into_response()
     }
 
-    async fn bitbucket_issues() -> Response {
+    async fn bitbucket_issues(RawQuery(q): RawQuery) -> Response {
+        let q = q.unwrap_or_default();
+        if q.contains("state%21%3D") || q.contains("state!%3D") {
+            return axum::Json(json!({"values": [{"id": 2, "title": "old", "state": "resolved"}]}))
+                .into_response();
+        }
         StatusCode::NOT_FOUND.into_response()
+    }
+
+    async fn bitbucket_pipelines() -> Response {
+        axum::Json(json!({"page": 1, "pagelen": 20, "size": 45, "values": [
+            {"uuid": "{0f6f8e5c-1d1a-4c5e-9a7e-2b3c4d5e6f70}", "build_number": 31,
+             "state": {"name": "IN_PROGRESS"}}
+        ]}))
+        .into_response()
+    }
+
+    /// A refusal per repository name: forbidden, the primary and secondary
+    /// rate limits, and too many requests.
+    async fn refused(Path(repo): Path<String>) -> Response {
+        match repo.as_str() {
+            "forbidden" => StatusCode::FORBIDDEN.into_response(),
+            "primary" => (StatusCode::FORBIDDEN, [("x-ratelimit-remaining", "0")]).into_response(),
+            "secondary" => (
+                StatusCode::FORBIDDEN,
+                [("x-ratelimit-remaining", "4000"), ("retry-after", "60")],
+            )
+                .into_response(),
+            _ => StatusCode::TOO_MANY_REQUESTS.into_response(),
+        }
     }
 
     async fn bitbucket_pipeline(Path(id): Path<String>) -> Response {
@@ -849,6 +900,11 @@ mod tests {
     }
 
     async fn mock() -> Forge {
+        let addr = serve_mock().await;
+        Forge::with_bases(&format!("http://{addr}/gh"), &format!("http://{addr}/bb")).unwrap()
+    }
+
+    async fn serve_mock() -> std::net::SocketAddr {
         let app = axum::Router::new()
             .route("/gh/repos/acme/shop/pulls", get(github_pulls))
             .route("/gh/repos/acme/shop/pulls/{n}", get(github_pull_one))
@@ -862,13 +918,18 @@ mod tests {
             )
             .route("/bb/repositories/acme/shop/issues", get(bitbucket_issues))
             .route(
+                "/bb/repositories/acme/shop/pipelines",
+                get(bitbucket_pipelines),
+            )
+            .route("/gh/repos/acme/{repo}/issues", get(refused))
+            .route(
                 "/bb/repositories/acme/shop/pipelines/{id}",
                 get(bitbucket_pipeline),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Forge::with_bases(&format!("http://{addr}/gh"), &format!("http://{addr}/bb")).unwrap()
+        addr
     }
 
     fn target(provider: Provider, repo: &str, token: Option<&str>) -> Target {
@@ -1009,6 +1070,75 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("no forge API"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn forbidden_and_rate_limited_are_told_apart() {
+        let forge = mock().await;
+        let page = PageRequest::new(None, None).unwrap();
+        for (repo, expected) in [
+            ("forbidden", "lacks a read permission"),
+            ("primary", "rate limit"),
+            ("secondary", "rate limit"),
+            ("busy", "rate limit"),
+        ] {
+            let t = target(Provider::Github, repo, Some(TOKEN));
+            let err = forge
+                .list_issues(&t, State::Open, page)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expected), "{repo}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn bitbucket_closed_issues_and_pipeline_pages() {
+        let forge = mock().await;
+        let t = target(Provider::Bitbucket, "shop", Some(TOKEN));
+        let closed = forge
+            .list_issues(&t, State::Closed, PageRequest::new(None, None).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(closed.items[0].state, "resolved");
+        // 45 runs: page 2 of 20 has more, page 3 does not.
+        let runs = forge
+            .list_ci_runs(&t, None, PageRequest::new(Some(2), None).unwrap())
+            .await
+            .unwrap();
+        assert!(runs.has_more);
+        assert_eq!(runs.items[0].status.as_deref(), Some("in_progress"));
+        let last = forge
+            .list_ci_runs(&t, None, PageRequest::new(Some(3), None).unwrap())
+            .await
+            .unwrap();
+        assert!(!last.has_more);
+    }
+
+    #[tokio::test]
+    async fn the_real_client_speaks_https_only() {
+        // The same server that answers the test client is refused over
+        // plain HTTP by the client production uses.
+        let addr = serve_mock().await;
+        let (gh, bb) = (format!("http://{addr}/gh"), format!("http://{addr}/bb"));
+        let t = target(Provider::Github, "shop", Some(TOKEN));
+        let test_client = Forge::build(&gh, &bb, false).unwrap();
+        assert!(
+            test_client
+                .list_pull_requests(&t, State::Closed, PageRequest::new(None, Some(2)).unwrap())
+                .await
+                .is_ok()
+        );
+        let forge = Forge::build(&gh, &bb, true).unwrap();
+        let err = forge
+            .list_pull_requests(&t, State::Closed, PageRequest::new(None, Some(2)).unwrap())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("could not be reached") && !err.contains(TOKEN),
+            "{err}"
+        );
     }
 
     #[test]
