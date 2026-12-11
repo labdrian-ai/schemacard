@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "84879b67cd70d4e1393d5080f35e69dfdf031f3a",
+    "head": "4d205e27d039f8ba7725f370cddb2e595d60cc3b",
+    "diff_sha256": "923a2c09f984c695e6bcbb7a3ae15c61fdf27c84333d883f42f40b673ccfb30d",
+    "paths": [
+      "docs/playbook/works/postgres-tls/decisions.md",
+      "odd/review-results/postgres-tls/84879b67cd70-1.sweep.json",
+      "odd/review-results/postgres-tls/84879b67cd70-2.json",
+      "src/drivers/postgres.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "84879b67cd70d4e1393d5080f35e69dfdf031f3a",
+      "head": "4d205e27d039f8ba7725f370cddb2e595d60cc3b",
+      "diff_sha256": "923a2c09f984c695e6bcbb7a3ae15c61fdf27c84333d883f42f40b673ccfb30d"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/postgres-tls/decisions.md",
+        "odd/review-results/postgres-tls/84879b67cd70-1.sweep.json",
+        "odd/review-results/postgres-tls/84879b67cd70-2.json",
+        "src/drivers/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:197-211",
+        "severity": "WARNING",
+        "claim": "With sslmode=prefer, the default, load_balance_hosts=random no longer has any effect for a host name that resolves to several addresses. prefer_targets pins each resolved address in getaddrinfo order, so every target config holds exactly one hostaddr. tokio-postgres then shuffles a one-element list (connect.rs:48-51 and 113-115), which changes nothing. The base ran the TLS attempt as config.connect on the unpinned config, and tokio-postgres shuffled the resolved addresses there. libpq also tries the addresses of a host in random order under load_balance_hosts=random. Trigger: 'host=db.acme.example load_balance_hosts=random' with no sslmode, where the name has several A or AAAA records. Every sync now goes to the first address in resolver order. require, verify-* and disable are unaffected because they take the single-attempt path.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:107-110 (prefer always goes through prefer_targets)",
+          "src/drivers/postgres.rs:198-210 (targets built in lookup order, one hostaddr each)",
+          "tokio-postgres-0.7.19/src/connect.rs:48-51,113-115 (shuffle is applied only inside one config's own host and address lists)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:132-137",
+        "severity": "WARNING",
+        "claim": "For prefer, this commit adds an early return when the TLS attempt fails with a server error (as_db_error), commented 'like libpq'. However, libpq under sslmode=prefer retries the same address without SSL when the server sends an ErrorResponse during startup over an SSL connection. This is the documented case of a pg_hba.conf with only hostnossl lines for the role. schemacard returns the error instead, so a source that libpq or psql reaches with sslmode=prefer fails here. That is an S1 gap. Decision postgres-tls-12, rewritten in this commit, says only that plaintext follows a handshake failure, and it does not record this difference. The handshake-only rule existed before this commit (f86314f), so the behavior is pre-existing; the new comment and decision text call it libpq behavior. Inferential: this is based on libpq's prefer retry in fe-connect.c, which was not read in this review.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/drivers/postgres.rs:132-137",
+          "docs/playbook/works/postgres-tls/decisions.md:17"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:486-520",
+        "severity": "WARNING",
+        "claim": "The new rule meant to keep credentials from being sent again, the early return at as_db_error (lines 135-137 and 152-156), has no test. The fake server never sends an ErrorResponse, so every case exercises only handshake failures and closed connections. If someone deleted the as_db_error checks, every test would still pass, and a wrong password would be tried against each resolved address over TLS and in plaintext. A fake server that answers the startup message with an 'E' message, behind a name or a two-address setup, plus an assertion on the number of connections the server saw, would pin the behavior.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:470-476 (fake server only writes 'S' plus garbage, or closes)",
+          "src/drivers/postgres.rs:135-137,152-156 (untested branches)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres.rs:138-163",
+        "severity": "SUGGESTION",
+        "claim": "Only the error from the last address is reported, so the TLS failure can disappear from the message. Example: localhost resolves to [127.0.0.1, ::1]. On 127.0.0.1 the handshake fails and the plaintext retry fails without a server error, so 'last' records the TLS context. Then ::1 refuses the connection, and 'last' is overwritten with a plain 'error connecting to server'. The user never learns that a TLS handshake failed. Decision postgres-tls-12 gives 'tokio-postgres reports only the last address's error' as the reason to loop per address, but the new loop keeps the same last-error-wins reporting.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:138",
+          "src/drivers/postgres.rs:158-163",
+          "docs/playbook/works/postgres-tls/decisions.md:17"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/drivers/postgres.rs:132-139",
+        "severity": "SUGGESTION",
+        "claim": "The comment says that stopping at a server answer means 'credentials are not sent again'. Errors that come after the password was sent but are not DbErrors still move on to the next address and send the credentials again. Examples: a target_session_attrs mismatch (Error::connect, connect.rs:202-211), an authentication error such as a SCRAM server-signature mismatch, or the connection closing after authentication. The same holds after a plaintext attempt that authenticated (lines 158-163). This matches tokio-postgres's own loop and is no worse than the base, but the comment claims more than the code guarantees.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "tokio-postgres-0.7.19/src/connect.rs:173-221",
+          "src/drivers/postgres.rs:138-139"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/drivers/postgres.rs:191-196",
+        "severity": "SUGGESTION",
+        "claim": "The pre-resolution is bounded by the fixed CONNECT_TIMEOUT of 10 s, even when the connection string sets its own connect_timeout. If the lookup times out or fails, the code falls back to config.connect, and tokio-postgres resolves the name again with no bound (connect.rs:108-111). A slow resolver can therefore cost the user's budget plus 10 s plus a second unbounded lookup, with no plaintext fallback in the end.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:193-196",
+          "tokio-postgres-0.7.19/src/connect.rs:108-111"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/drivers/postgres.rs:498-501",
+        "severity": "SUGGESTION",
+        "claim": "The host=localhost case assumes that localhost resolves to 127.0.0.1 and that nothing else is listening on that port at ::1. It checks only seen == 2 and does not check the message. On a host where localhost maps only to ::1, the count is 0 and the test fails. Asserting 'before that, the TLS handshake failed' would add little, because F4 can hide that text when ::1 comes after 127.0.0.1. The test therefore depends on the environment's resolver order, not just on the code.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:459 (listener bound to 127.0.0.1 only)",
+          "src/drivers/postgres.rs:500-501"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/drivers/postgres.rs at head: connect (80-167), prefer_targets (169-212), is_handshake_failure (214-218), drive, and the fake-server test (454-520).",
+      "Read docs/playbook/works/postgres-tls/decisions.md in full (postgres-tls-12 rewritten) and grepped spec.md for the prefer wording (S1-S3).",
+      "Read tokio-postgres-0.7.19 connect.rs in full: host and hostaddr pairing, hostaddr used for TCP with the host name kept for TLS, port selection, the load_balance_hosts shuffle, the target_session_attrs check, and last-error-wins. Read connect_tls.rs in full (every Error::tls site) and grepped error/mod.rs (Kind::Tls text 'error performing TLS handshake', as_db_error downcasts the source to DbError).",
+      "Unchanged modes: disable takes the NoTls path when client_config returns None. require and verify-* get targets None and take the same single config.connect attempt as before. sslnegotiation=direct, several hosts, a Unix host, several hostaddrs and a failed lookup all return None.",
+      "Plaintext reach: each target pins one IP through hostaddr, so tokio-postgres makes exactly one TCP connect per target, and the NoTls retry reaches only the address whose handshake failed. Deduplication avoids trying the same IP twice. IPv6 literal hosts and hostaddrs are handled through IpAddr. Link-local scope ids are dropped by .ip(), as tokio-postgres already did.",
+      "Secrets: the warn log and errors carry only the source text of the TLS error and the Display text of tokio-postgres errors. No DSN or password appears, and the test asserts 'pw' is absent.",
+      "Hunt: an empty lookup result returns None, not success. A failed lookup is swallowed into None and documented. Several ports with one host end in the config error from tokio-postgres on every target. The function writes and deletes no paths.",
+      "odd/review-results/postgres-tls/84879b67cd70-1.sweep.json and 84879b67cd70-2.json were read in full. Both are well-formed JSON with the expected members. This change answers previous F1, F2 and F4. Previous F3 is partly answered: the counts are now asserted, but the DNS branch is covered only through localhost (F7).",
+      "Not run: cargo, git and the tests. The diff text was not available, so base behavior is taken from the previous review record and the commit history."
+    ]
+  }
+}

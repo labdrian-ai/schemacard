@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use tokio_postgres::config::{Host, SslMode, SslNegotiation};
+use tokio_postgres::config::SslMode;
 use tokio_postgres::{Client, Config, NoTls};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -104,111 +104,28 @@ async fn connect(dsn: &str) -> Result<Client> {
         drive(connection);
         return Ok(client);
     };
-    let targets = match tls.use_tls {
-        Use::IfOffered => prefer_targets(&config).await,
-        _ => None,
-    };
-    let Some(targets) = targets else {
-        let (client, connection) = config
-            .connect(MakeRustlsConnect::new(rustls))
-            .await
-            .map_err(refused)?;
-        drive(connection);
-        return Ok(client);
-    };
-    // Like libpq, prefer tries plaintext on the same address when the TLS
-    // handshake fails there; prefer verifies nothing, so this loses no
-    // protection. Each address is tried on its own, so the plaintext
-    // attempt reaches only the address whose handshake failed.
-    let mut last = anyhow!("cannot connect to postgres (sslmode=prefer): no address to try");
-    for target in targets {
-        let e = match target.connect(MakeRustlsConnect::new(rustls.clone())).await {
-            Ok((client, connection)) => {
-                drive(connection);
-                return Ok(client);
-            }
-            Err(e) => e,
-        };
-        if !is_handshake_failure(&e) {
-            // The server answered (a wrong password, say): like libpq, no
-            // other address is tried, so credentials are not sent again.
-            if e.as_db_error().is_some() {
-                return Err(refused(e));
-            }
-            last = refused(e);
-            continue;
-        }
-        let cause = std::error::Error::source(&e)
-            .map(|cause| cause.to_string())
-            .unwrap_or_default();
-        tracing::warn!("TLS handshake failed under sslmode=prefer ({cause}); trying without TLS");
-        let mut plain = target.clone();
-        plain.ssl_mode(SslMode::Disable);
-        match plain.connect(NoTls).await {
-            Ok((client, connection)) => {
-                drive(connection);
-                return Ok(client);
-            }
-            Err(p) if p.as_db_error().is_some() => {
-                return Err(anyhow!(
-                    "{:#}; before that, the TLS handshake failed: {cause}",
-                    refused(p)
-                ));
-            }
-            Err(p) => {
-                last = anyhow!(
-                    "{:#}; before that, the TLS handshake failed: {cause}",
-                    refused(p)
-                );
-            }
-        }
-    }
-    Err(last)
-}
-
-/// The addresses a prefer connection tries one by one, each as a config
-/// pinned to it, so a plaintext fallback reaches only the address whose
-/// handshake failed. None when the fallback does not apply and the
-/// connection is made once, as written: several hosts (tokio-postgres
-/// reports only the last host's error), a host that is no TCP name (no name
-/// for TLS), sslnegotiation=direct (prefer is refused with it), or a name
-/// that cannot be resolved (tokio-postgres then reports why).
-async fn prefer_targets(config: &Config) -> Option<Vec<Config>> {
-    if config.get_ssl_negotiation() != SslNegotiation::Postgres {
-        return None;
-    }
-    let [Host::Tcp(name)] = config.get_hosts() else {
-        return None;
-    };
-    match config.get_hostaddrs() {
-        [_] => return Some(vec![config.clone()]),
-        [] => {}
-        _ => return None,
-    }
-    if name.parse::<std::net::IpAddr>().is_ok() {
-        return Some(vec![config.clone()]);
-    }
-    let port = config.get_ports().first().copied().unwrap_or(5432);
-    let lookup = tokio::net::lookup_host((name.as_str(), port));
-    let addresses = tokio::time::timeout(CONNECT_TIMEOUT, lookup)
+    // prefer connects in plaintext only when the server answers that it has
+    // no TLS (tokio-postgres does that itself). Unlike libpq, a TLS handshake
+    // that fails is an error, never a plaintext retry: the error says how
+    // to choose plaintext on purpose (postgres-tls-12).
+    let (client, connection) = config
+        .connect(MakeRustlsConnect::new(rustls))
         .await
-        .ok()?
-        .ok()?;
-    let mut seen = Vec::new();
-    let targets: Vec<Config> = addresses
-        .map(|address| address.ip())
-        .filter(|ip| {
-            let new = !seen.contains(ip);
-            seen.push(*ip);
-            new
-        })
-        .map(|ip| {
-            let mut target = config.clone();
-            target.hostaddr(ip);
-            target
-        })
-        .collect();
-    (!targets.is_empty()).then_some(targets)
+        .map_err(|e| {
+            let prefer_failed = tls.use_tls == Use::IfOffered && is_handshake_failure(&e);
+            let error = refused(e);
+            if prefer_failed {
+                anyhow!(
+                    "{error:#}; schemacard does not fall back to plaintext after a failed \
+                     handshake: fix the server's TLS, or set sslmode=disable to connect \
+                     without TLS"
+                )
+            } else {
+                error
+            }
+        })?;
+    drive(connection);
+    Ok(client)
 }
 
 /// Whether tokio-postgres failed in the TLS handshake. Its error kinds are
@@ -451,72 +368,91 @@ mod tests {
         assert!(PostgresDriver.normalize_dsn("  ").is_err());
     }
 
-    /// A fake server that accepts TLS ('S') and then sends garbage, so every
-    /// handshake fails; a plaintext startup is answered by closing. Returns
-    /// the error and how many connections the server saw.
-    async fn connect_to_broken_tls(options: &str) -> (String, usize) {
+    /// What the fake server answers to a TLS request.
+    #[derive(Clone, Copy)]
+    enum FakeTls {
+        /// 'S', then garbage: every handshake fails.
+        Broken,
+        /// 'N': the server has no TLS.
+        Absent,
+    }
+
+    /// What the fake server saw.
+    struct Seen {
+        connections: usize,
+        plaintext_startups: usize,
+    }
+
+    /// Connects to a fake server that never completes a connection and
+    /// returns the error and what the server saw.
+    async fn connect_to_fake(tls: FakeTls, options: &str) -> (String, Seen) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const SSL_REQUEST: [u8; 4] = [0x04, 0xd2, 0x16, 0x2f];
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
-            let mut seen = 0;
+            let mut seen = Seen {
+                connections: 0,
+                plaintext_startups: 0,
+            };
             loop {
                 let mut socket = tokio::select! {
                     accepted = listener.accept() => accepted.unwrap().0,
                     _ = &mut stopped => break,
                 };
-                seen += 1;
-                let mut request = [0u8; 8];
-                if socket.read_exact(&mut request).await.is_ok()
-                    && request[4..] == [0x04, 0xd2, 0x16, 0x2f]
-                {
-                    let _ = socket.write_all(b"S").await;
-                    let _ = socket.write_all(&[0xff; 64]).await;
+                seen.connections += 1;
+                let mut message = [0u8; 8];
+                if socket.read_exact(&mut message).await.is_err() || message[4..] != SSL_REQUEST {
+                    seen.plaintext_startups += 1;
+                    continue;
+                }
+                match tls {
+                    FakeTls::Broken => {
+                        let _ = socket.write_all(b"S").await;
+                        let _ = socket.write_all(&[0xff; 64]).await;
+                    }
+                    FakeTls::Absent => {
+                        let _ = socket.write_all(b"N").await;
+                        // The startup that follows on the same socket.
+                        if socket.read_exact(&mut message).await.is_ok() {
+                            seen.plaintext_startups += 1;
+                        }
+                    }
                 }
             }
             seen
         });
-        let dsn = format!("port={port} user=u password=pw dbname=d {options}");
+        let dsn = format!("host=127.0.0.1 port={port} user=u password=pw dbname=d {options}");
         let message = format!("{:#}", connect(&dsn).await.err().unwrap());
         stop.send(()).unwrap();
         (message, server.await.unwrap())
     }
 
     #[tokio::test]
-    async fn prefer_retries_in_plaintext_only_after_a_handshake_failure() {
-        // One known address: retried once, in plaintext.
-        for options in ["host=127.0.0.1", "host=localhost hostaddr=127.0.0.1"] {
-            let (message, seen) = connect_to_broken_tls(options).await;
-            assert!(
-                message.contains("before that, the TLS handshake failed"),
-                "{options}: {message}"
-            );
-            assert_eq!(seen, 2, "{options}: {message}");
-            assert!(!message.contains("pw"), "{message}");
-        }
-        // A name: each address it resolves to is tried on its own, and only
-        // the one that answers (127.0.0.1) gets the plaintext attempt.
-        let (message, seen) = connect_to_broken_tls("host=localhost").await;
-        assert_eq!(seen, 2, "{message}");
-        // No plaintext attempt: the TLS error stands, and the server saw
-        // only the TLS attempts.
-        for (options, attempts) in [
-            ("host=127.0.0.1 sslmode=require", 1),
-            ("host=127.0.0.1,127.0.0.1", 2),
-            #[cfg(unix)]
-            ("host=/nonexistent hostaddr=127.0.0.1", 1),
-        ] {
-            let (message, seen) = connect_to_broken_tls(options).await;
-            assert!(!message.contains("before that"), "{options}: {message}");
+    async fn a_failed_handshake_is_never_retried_in_plaintext() {
+        for options in ["", "sslmode=prefer", "sslmode=require"] {
+            let (message, seen) = connect_to_fake(FakeTls::Broken, options).await;
+            assert_eq!(seen.connections, 1, "{options}: {message}");
+            assert_eq!(seen.plaintext_startups, 0, "{options}: {message}");
             assert!(message.contains("TLS handshake"), "{options}: {message}");
-            assert_eq!(seen, attempts, "{options}: {message}");
+            assert!(!message.contains("pw"), "{message}");
+            // Only prefer, which would fall back in libpq, says how to
+            // choose plaintext on purpose.
+            let hint = message.contains("set sslmode=disable");
+            assert_eq!(hint, options != "sslmode=require", "{options}: {message}");
         }
-        // Refused by tokio-postgres as soon as the socket opens, before any
-        // byte is sent; how many sockets the server counts is a race.
-        let (message, _) = connect_to_broken_tls("host=127.0.0.1 sslnegotiation=direct").await;
-        assert!(!message.contains("before that"), "{message}");
-        assert!(message.contains("sslnegotiation=direct"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn prefer_is_plaintext_only_when_the_server_has_no_tls() {
+        let (message, seen) = connect_to_fake(FakeTls::Absent, "").await;
+        assert_eq!(seen.connections, 1, "{message}");
+        assert_eq!(seen.plaintext_startups, 1, "{message}");
+        assert!(!message.contains("sslmode=disable"), "{message}");
+        // require refuses a server without TLS.
+        let (message, seen) = connect_to_fake(FakeTls::Absent, "sslmode=require").await;
+        assert_eq!(seen.plaintext_startups, 0, "{message}");
     }
 
     #[test]
