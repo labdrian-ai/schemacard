@@ -360,3 +360,46 @@ fn test_and_check_fail_cleanly_on_an_unreachable_host() {
         "{list}"
     );
 }
+
+/// `repo clone` makes a clone under --repos-dir and `repo remove` deletes it.
+#[test]
+fn clone_and_remove_keep_the_clone_folder_in_step() {
+    let ws = Workspace::new();
+    // A successful clone is covered by the library tests, which may use
+    // local transports; the CLI allows https only.
+    let repos_dir = ws.path("clones");
+    std::fs::create_dir_all(repos_dir.join("1").join("stale")).unwrap();
+    let url = "https://127.0.0.1:1/acme/shop.git";
+    ws.ok(
+        &["repo", "add", "shop", "--url", url, "--branch", "main"],
+        None,
+    );
+    // https to a closed port: the clone fails and adds nothing.
+    let out = ws.run(
+        &[
+            "--repos-dir",
+            repos_dir.to_str().unwrap(),
+            "repo",
+            "clone",
+            "shop",
+        ],
+        None,
+    );
+    assert!(!out.status.success());
+    assert!(common::stderr(&out).contains("cloning repository shop"));
+    let left = std::fs::read_dir(repos_dir.join("1"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(left, 1, "only the stale folder");
+    ws.ok(
+        &[
+            "--repos-dir",
+            repos_dir.to_str().unwrap(),
+            "repo",
+            "remove",
+            "shop",
+        ],
+        None,
+    );
+    assert!(!repos_dir.join("1").exists());
+}

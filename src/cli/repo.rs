@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use super::{Paths, read_secret_line, write_stdout_line};
 use crate::repos::git::Probe;
+use crate::repos::service::CLONE_IDLE;
 use crate::repos::{self, Location};
 use crate::store::NewRepo;
 use crate::sync::lock;
@@ -41,7 +42,9 @@ pub(super) enum RepoCommand {
         /// Repository to check; all when omitted
         name: Option<String>,
     },
-    /// Remove a repository
+    /// Make a fresh shallow clone of the branch and swap it in
+    Clone { name: String },
+    /// Remove a repository and its clone
     Remove { name: String },
 }
 
@@ -145,16 +148,29 @@ pub(super) async fn run(paths: &Paths, cmd: RepoCommand) -> Result<()> {
                     }
                 }
             }
+            // The daily check is also when clones idle for 24 h go away.
+            match repos.remove_idle(CLONE_IDLE).await {
+                Ok(0) => {}
+                Ok(n) => eprintln!("removed {n} idle clone folder(s)"),
+                Err(e) => eprintln!("warning: removing idle clones: {e:#}"),
+            }
             if failed > 0 {
                 bail!("{failed} repository check(s) failed");
             }
             Ok(())
         }
+        RepoCommand::Clone { name } => {
+            let repos = paths.repos(Arc::new(Mutex::new(paths.store()?)))?;
+            let clone = repos.clone_repo(&name, None).await?;
+            outln!("{name}: cloned {} at {}", clone.branch, clone.commit);
+            Ok(())
+        }
         RepoCommand::Remove { name } => {
-            if !paths.store()?.remove_repo(&name)? {
+            let repos = paths.repos(Arc::new(Mutex::new(paths.store()?)))?;
+            if !repos.remove(&name).await? {
                 bail!("no repository named {name}");
             }
-            outln!("removed repository {name}");
+            outln!("removed repository {name} and its clone");
             Ok(())
         }
     }

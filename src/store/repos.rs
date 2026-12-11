@@ -296,6 +296,71 @@ impl Store {
         Ok(())
     }
 
+    /// Records the clone now on disk; it counts as just used.
+    pub fn record_clone(&mut self, id: i64, clone: &CloneRecord) -> Result<()> {
+        let now = self.now()?;
+        self.conn.execute(
+            "UPDATE repos SET clone_path = ?2, clone_commit = ?3, clone_url = ?4,
+                 clone_branch = ?5, cloned_at = ?6, clone_used_at = ?6
+             WHERE id = ?1",
+            params![id, clone.path, clone.commit, clone.url, clone.branch, now],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a repository's clone, once its folder is gone.
+    pub fn clear_clone(&mut self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE repos SET clone_path = NULL, clone_commit = NULL, clone_url = NULL,
+                 clone_branch = NULL, cloned_at = NULL, clone_used_at = NULL
+             WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Marks a clone as used now, which postpones its removal.
+    pub fn touch_clone(&mut self, id: i64) -> Result<()> {
+        let now = self.now()?;
+        self.conn.execute(
+            "UPDATE repos SET clone_used_at = ?2 WHERE id = ?1 AND clone_path IS NOT NULL",
+            params![id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Repositories whose clone was not used for `idle_seconds`, with the
+    /// clone's folder.
+    pub fn idle_clones(&self, idle_seconds: i64) -> Result<Vec<(i64, String)>> {
+        collect(
+            &self.conn,
+            "SELECT id, clone_path FROM repos
+             WHERE clone_path IS NOT NULL
+               AND clone_used_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)",
+            [format!("-{idle_seconds} seconds")],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
+    /// The age of a clone in seconds, when there is one.
+    pub fn clone_age_seconds(&self, id: i64) -> Result<Option<f64>> {
+        Ok(self.conn.query_row(
+            "SELECT (julianday('now') - julianday(cloned_at)) * 86400.0 FROM repos WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Records that the code was studied at the clone's commit.
+    pub fn mark_studied(&mut self, id: i64, commit: &str) -> Result<String> {
+        let now = self.now()?;
+        self.conn.execute(
+            "UPDATE repos SET studied_commit = ?2, studied_at = ?3 WHERE id = ?1",
+            params![id, commit, now],
+        )?;
+        Ok(now)
+    }
+
     /// Removes a repository. Returns false if absent. Its clone on disk is
     /// the caller's to remove.
     pub fn remove_repo(&mut self, name: &str) -> Result<bool> {

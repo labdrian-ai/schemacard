@@ -198,6 +198,132 @@ impl Git {
     }
 }
 
+/// When a clone is stopped.
+#[derive(Debug, Clone, Copy)]
+pub struct CloneLimits {
+    pub timeout: Duration,
+    pub max_bytes: u64,
+}
+
+impl Default for CloneLimits {
+    /// 5 minutes and 1 GiB.
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(5 * 60),
+            max_bytes: 1 << 30,
+        }
+    }
+}
+
+impl Git {
+    /// Clones the tip of `branch` (depth 1, that branch only, no tags) into
+    /// `dest`, which must not exist, and returns its commit. The clone is
+    /// stopped, and `dest` removed, when it runs past the time limit or
+    /// its folder grows past the size limit.
+    pub async fn shallow_clone(
+        &self,
+        url: &str,
+        branch: &str,
+        auth: Option<&Auth>,
+        dest: &Path,
+        limits: CloneLimits,
+    ) -> Result<String> {
+        super::check_branch(branch)?;
+        let result = self.clone_within(url, branch, auth, dest, limits).await;
+        if result.is_err() && dest.exists() {
+            let _ = std::fs::remove_dir_all(dest);
+        }
+        result
+    }
+
+    async fn clone_within(
+        &self,
+        url: &str,
+        branch: &str,
+        auth: Option<&Auth>,
+        dest: &Path,
+        limits: CloneLimits,
+    ) -> Result<String> {
+        let mut cmd = self.command(auth)?;
+        cmd.args([
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            "--single-branch",
+            "--no-tags",
+            "--branch",
+            branch,
+            "--",
+            url,
+        ])
+        .arg(dest);
+        let mut child = cmd.spawn().map_err(spawn_error)?;
+        let mut stderr = child.stderr.take();
+        let collect_stderr = tokio::spawn(async move {
+            let mut text = Vec::new();
+            if let Some(stderr) = stderr.as_mut() {
+                use tokio::io::AsyncReadExt;
+                let _ = stderr.take(64 * 1024).read_to_end(&mut text).await;
+            }
+            text
+        });
+        let started = tokio::time::Instant::now();
+        let status = loop {
+            tokio::select! {
+                status = child.wait() => break status?,
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                    if started.elapsed() > limits.timeout {
+                        let _ = child.kill().await;
+                        bail!("the clone took longer than {} s and was stopped", limits.timeout.as_secs());
+                    }
+                    let dest = dest.to_path_buf();
+                    let size = tokio::task::spawn_blocking(move || folder_size(&dest)).await?;
+                    if size > limits.max_bytes {
+                        let _ = child.kill().await;
+                        bail!("the clone grew past {} MiB and was stopped", limits.max_bytes >> 20);
+                    }
+                }
+            }
+        };
+        let stderr = collect_stderr.await.unwrap_or_default();
+        if !status.success() {
+            let detail = redact(&String::from_utf8_lossy(&stderr), auth);
+            bail!("{}: {detail}", classify(detail.clone()).outcome());
+        }
+        if folder_size(dest) > limits.max_bytes {
+            bail!("the clone grew past {} MiB", limits.max_bytes >> 20);
+        }
+        let commit = run_in(self, dest, &["rev-parse", "HEAD"]).await?;
+        if !is_commit_id(&commit) {
+            bail!("the clone has no commit");
+        }
+        Ok(commit)
+    }
+}
+
+/// The bytes of the files under `dir`, not following symbolic links.
+pub fn folder_size(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
 fn spawn_error(e: std::io::Error) -> anyhow::Error {
     if e.kind() == std::io::ErrorKind::NotFound {
         anyhow!("the git program was not found; install git to use repositories")
