@@ -16,6 +16,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use tokio_postgres::config::SslMode;
 use tokio_postgres::{Client, Config, NoTls};
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::postgres_tls::{self, Split, Tls, Use};
 use super::{BoxFuture, Driver};
@@ -40,8 +41,11 @@ impl Driver for PostgresDriver {
         })
     }
 
+    /// Checks the connection string and reads its certificate and key files,
+    /// so a mistake shows at `source add` rather than at the first sync.
     fn normalize_dsn(&self, dsn: &str) -> Result<String> {
-        parse(dsn)?;
+        let (_, tls) = parse(dsn)?;
+        postgres_tls::client_config(&tls)?;
         Ok(dsn.to_string())
     }
 }
@@ -75,28 +79,65 @@ fn parse(dsn: &str) -> Result<(Config, Tls)> {
 /// Connects without changing any session setting; see the module comment.
 async fn connect(dsn: &str) -> Result<Client> {
     let (mut config, tls) = parse(dsn)?;
-    if tls.use_tls == Use::Always || tls.client.is_some() {
-        bail!(
-            "sslmode={} is not available yet: this build has no TLS connector",
-            tls.mode_name()
-        );
-    }
     if config.get_application_name().is_none() {
         config.application_name("schemacard");
     }
     if config.get_connect_timeout().is_none() {
         config.connect_timeout(CONNECT_TIMEOUT);
     }
-    let (client, connection) = config
-        .connect(NoTls)
-        .await
-        .map_err(|e| anyhow!("cannot connect to postgres: {e}"))?;
+    let refused = |e: tokio_postgres::Error| {
+        // Only for a handshake failure is the cause added: it says why (an
+        // untrusted certificate, a name mismatch) and names the host and
+        // certificate fields. Other causes, such as the server's own errors,
+        // can quote the user, database or options, so they stay out.
+        let cause = std::error::Error::source(&e)
+            .filter(|_| is_handshake_failure(&e))
+            .map(|cause| format!(": {cause}"))
+            .unwrap_or_default();
+        anyhow!(
+            "cannot connect to postgres (sslmode={}): {e}{cause}",
+            tls.mode_name()
+        )
+    };
+    let Some(rustls) = postgres_tls::client_config(&tls)? else {
+        let (client, connection) = config.connect(NoTls).await.map_err(refused)?;
+        drive(connection);
+        return Ok(client);
+    };
+    match config.connect(MakeRustlsConnect::new(rustls)).await {
+        Ok((client, connection)) => {
+            drive(connection);
+            Ok(client)
+        }
+        // Like libpq, prefer tries plaintext when the TLS handshake fails.
+        // prefer verifies nothing, so this loses no protection.
+        Err(e) if tls.use_tls == Use::IfOffered && is_handshake_failure(&e) => {
+            tracing::debug!("TLS handshake failed under sslmode=prefer; trying without TLS");
+            config.ssl_mode(SslMode::Disable);
+            let (client, connection) = config.connect(NoTls).await.map_err(refused)?;
+            drive(connection);
+            Ok(client)
+        }
+        Err(e) => Err(refused(e)),
+    }
+}
+
+/// Whether tokio-postgres failed in the TLS handshake. Its error kinds are
+/// private; this is the fixed text of the TLS kind.
+fn is_handshake_failure(e: &tokio_postgres::Error) -> bool {
+    e.to_string() == "error performing TLS handshake"
+}
+
+/// Runs the connection in the background until the client is dropped.
+fn drive<F>(connection: F)
+where
+    F: std::future::Future<Output = Result<(), tokio_postgres::Error>> + Send + 'static,
+{
     tokio::spawn(async move {
         if let Err(e) = connection.await {
             tracing::warn!("postgres connection closed: {e}");
         }
     });
-    Ok(client)
 }
 
 /// Opens the read-only transaction every catalog read runs in. Its

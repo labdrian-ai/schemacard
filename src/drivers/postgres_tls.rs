@@ -11,8 +11,18 @@
 //! holds a password, and a path can say more than the user meant to share.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore,
+    SignatureScheme,
+};
 
 /// libpq TLS options schemacard does not support; each is refused by name
 /// rather than reported as an invalid connection string.
@@ -132,6 +142,23 @@ pub fn split(dsn: &str) -> Result<Split> {
     } else {
         split_key_value(dsn)?
     };
+    // Where tokio-postgres's grammar and libpq's part ways (a URL whose
+    // first '@' is in the query reads the query as user information), a TLS
+    // option stays in the rest unread. It is refused rather than left to the
+    // default, which could be weaker than what was written. Keys can be
+    // percent-encoded in a URL, so the decoded rest is searched too.
+    let decoded = percent_decode(&rest).unwrap_or_default();
+    let leftover = ["sslmode", "sslrootcert", "sslcert", "sslkey"]
+        .iter()
+        .chain(UNSUPPORTED.iter())
+        .find(|key| {
+            [rest.as_str(), decoded.as_str()]
+                .iter()
+                .any(|text| text.contains(&format!("{key}=")) || text.contains(&format!("{key} ")))
+        });
+    if let Some(key) = leftover {
+        bail!("{key} appears where it cannot be read; check the connection string's syntax");
+    }
     Ok(Split {
         rest,
         tls: resolve(options)?,
@@ -284,6 +311,11 @@ fn split_key_value(dsn: &str) -> Result<(String, Options)> {
         {}
         let key = &dsn[start..at(&mut chars)];
         if key.is_empty() {
+            // tokio-postgres stops quietly here and ignores the rest; libpq
+            // refuses it. Refusing keeps a TLS option from being dropped.
+            if at(&mut chars) < dsn.len() {
+                return Err(invalid());
+            }
             break;
         }
         while chars.next_if(|&(_, c)| c.is_whitespace()).is_some() {}
@@ -385,6 +417,202 @@ fn absolute(option: &str, path: &str) -> Result<PathBuf> {
         bail!("{option} must be an absolute path");
     }
     Ok(path.to_path_buf())
+}
+
+/// The rustls configuration for `tls`, or None when TLS is never used.
+/// Reads the certificate and key files; their errors name the option, never
+/// the path or what the file holds.
+pub fn client_config(tls: &Tls) -> Result<Option<ClientConfig>> {
+    if tls.use_tls == Use::Never {
+        return Ok(None);
+    }
+    // Chosen per connection, never installed for the whole process.
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = server_verifier(&tls.verify, &provider)?;
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| anyhow!("cannot set up TLS"))?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier);
+    let config = match &tls.client {
+        None => builder.with_no_client_auth(),
+        Some(client) => builder
+            .with_client_auth_cert(
+                load_certificates("sslcert", &client.cert)?,
+                load_key(&client.key)?,
+            )
+            .map_err(|_| anyhow!("sslcert and sslkey do not form a usable client certificate"))?,
+    };
+    Ok(Some(config))
+}
+
+/// What checks the server's certificate, for each level of verification.
+fn server_verifier(
+    verify: &Verify,
+    provider: &Arc<CryptoProvider>,
+) -> Result<Arc<dyn ServerCertVerifier>> {
+    Ok(match verify {
+        Verify::Nothing => Arc::new(NoVerification(provider.clone())),
+        Verify::Chain(roots) => Arc::new(ChainOnly(webpki(roots, provider)?)),
+        Verify::ChainAndName(roots) => webpki(roots, provider)?,
+    })
+}
+
+/// rustls's standard verifier: the chain to `roots`, the validity dates
+/// and the host name.
+fn webpki(roots: &Roots, provider: &Arc<CryptoProvider>) -> Result<Arc<WebPkiServerVerifier>> {
+    let mut store = RootCertStore::empty();
+    let added = match roots {
+        Roots::File(path) => {
+            store
+                .add_parsable_certificates(load_certificates("sslrootcert", path)?)
+                .0
+        }
+        Roots::System => {
+            store
+                .add_parsable_certificates(rustls_native_certs::load_native_certs().certs)
+                .0
+        }
+    };
+    if added == 0 {
+        bail!("sslrootcert holds no usable CA certificate");
+    }
+    WebPkiServerVerifier::builder_with_provider(Arc::new(store), provider.clone())
+        .build()
+        .map_err(|_| anyhow!("cannot set up certificate verification"))
+}
+
+fn load_certificates(option: &str, path: &Path) -> Result<Vec<CertificateDer<'static>>> {
+    let unreadable = || anyhow!("cannot read {option}: not a readable PEM certificate file");
+    let certificates = CertificateDer::pem_file_iter(path)
+        .map_err(|_| unreadable())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| unreadable())?;
+    if certificates.is_empty() {
+        return Err(unreadable());
+    }
+    Ok(certificates)
+}
+
+/// Reads the client's private key. Like libpq, it must be a regular file
+/// that no other user can read: at most 0600, or 0640 when root owns it.
+fn load_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
+    let meta =
+        std::fs::metadata(path).map_err(|_| anyhow!("cannot read sslkey: not a readable file"))?;
+    if !meta.is_file() {
+        bail!("cannot read sslkey: not a regular file");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let allowed = if meta.uid() == 0 { 0o740 } else { 0o700 };
+        if meta.mode() & 0o777 & !allowed != 0 {
+            bail!("sslkey can be read by other users; make it 0600 (or 0640 owned by root)");
+        }
+    }
+    PrivateKeyDer::from_pem_file(path)
+        .map_err(|_| anyhow!("cannot read sslkey: not a readable PEM private key file"))
+}
+
+/// `prefer`, and `require` without `sslrootcert`: the connection is
+/// encrypted, but any certificate is accepted, so the server is not
+/// authenticated. The handshake signature is still checked, so the
+/// session keys belong to whoever holds the certificate's key.
+#[derive(Debug)]
+struct NoVerification(Arc<CryptoProvider>);
+
+impl ServerCertVerifier for NoVerification {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// `verify-ca`: rustls's full check, except that a certificate for another
+/// host name is accepted. webpki checks the chain before the name, so a
+/// name error means the chain, dates and usage already passed.
+#[derive(Debug)]
+struct ChainOnly(Arc<WebPkiServerVerifier>);
+
+impl ServerCertVerifier for ChainOnly {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        match self
+            .0
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+        {
+            Err(TlsError::InvalidCertificate(
+                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+            )) => Ok(ServerCertVerified::assertion()),
+            other => other,
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.0.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
 }
 
 #[cfg(test)]
@@ -535,6 +763,223 @@ mod tests {
     }
 
     #[test]
+    fn verifiers_check_what_each_mode_promises() {
+        let pki = TestPki::new();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let roots = Roots::File(pki.path("ca.crt"));
+        let check = |verify: Verify, cert: &CertificateDer<'static>, host: &str| {
+            server_verifier(&verify, &provider)
+                .unwrap()
+                .verify_server_cert(
+                    cert,
+                    &[],
+                    &ServerName::try_from(host.to_string()).unwrap(),
+                    &[],
+                    UnixTime::now(),
+                )
+                .is_ok()
+        };
+        let full = || Verify::ChainAndName(roots.clone());
+        let chain = || Verify::Chain(roots.clone());
+        // verify-full: the right CA and the right name.
+        assert!(check(full(), &pki.server, "localhost"));
+        assert!(!check(full(), &pki.server, "db.example"));
+        assert!(!check(full(), &pki.server, "127.0.0.1"));
+        assert!(!check(full(), &pki.untrusted_server, "localhost"));
+        // verify-ca (and require with sslrootcert): the right CA, any name.
+        assert!(check(chain(), &pki.server, "db.example"));
+        assert!(!check(chain(), &pki.untrusted_server, "localhost"));
+        assert!(!check(chain(), &pki.ca, "localhost"), "a CA is no server");
+        // A name error must never hide a chain or date failure: verify-ca
+        // accepts any name, so these would pass if it did.
+        assert!(!check(chain(), &pki.untrusted_server, "db.example"));
+        assert!(!check(chain(), &pki.expired_server, "db.example"));
+        assert!(!check(chain(), &pki.expired_server, "localhost"));
+        assert!(!check(full(), &pki.expired_server, "localhost"));
+        // prefer, and require without sslrootcert: nothing is verified.
+        assert!(check(Verify::Nothing, &pki.untrusted_server, "db.example"));
+    }
+
+    #[test]
+    fn client_configs_are_built_for_each_mode() {
+        let pki = TestPki::new();
+        let dsn = |options: &str| format!("host=localhost {options}");
+        let config = |options: &str| client_config(&tls(&dsn(options)));
+        assert!(config("sslmode=disable").unwrap().is_none());
+        for options in [
+            "sslmode=prefer".to_string(),
+            "sslmode=require".to_string(),
+            format!("sslrootcert={}", pki.path("ca.crt").display()),
+            format!(
+                "sslmode=verify-ca sslrootcert={}",
+                pki.path("ca.crt").display()
+            ),
+            format!(
+                "sslmode=require sslcert={} sslkey={}",
+                pki.path("client.crt").display(),
+                pki.path("client.key").display()
+            ),
+        ] {
+            assert!(config(&options).unwrap().is_some(), "{options}");
+        }
+    }
+
+    #[test]
+    fn unreadable_files_are_errors_that_name_no_path() {
+        let pki = TestPki::new();
+        let secret_dir = pki.dir.path().display().to_string();
+        let cases = [
+            (
+                format!("sslrootcert={}/missing.crt", secret_dir),
+                "cannot read sslrootcert",
+            ),
+            (
+                format!("sslrootcert={}", pki.path("client.key").display()),
+                "cannot read sslrootcert",
+            ),
+            (
+                format!(
+                    "sslmode=require sslcert={} sslkey={}/missing.key",
+                    pki.path("client.crt").display(),
+                    secret_dir
+                ),
+                "cannot read sslkey",
+            ),
+            (
+                format!(
+                    "sslmode=require sslcert={} sslkey={}",
+                    pki.path("client.crt").display(),
+                    pki.path("ca.crt").display()
+                ),
+                "cannot read sslkey",
+            ),
+            (
+                format!(
+                    "sslmode=require sslcert={} sslkey={}",
+                    pki.path("client.crt").display(),
+                    pki.path("other.key").display()
+                ),
+                "do not form a usable client certificate",
+            ),
+        ];
+        for (options, expected) in cases {
+            let message = client_config(&tls(&options)).unwrap_err().to_string();
+            assert!(message.contains(expected), "{options}: {message}");
+            assert!(!message.contains(&secret_dir), "{message}");
+            assert!(!message.contains("PRIVATE KEY"), "{message}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_other_users_can_read_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let pki = TestPki::new();
+        let key = pki.path("client.key");
+        let options = format!(
+            "sslmode=require sslcert={} sslkey={}",
+            pki.path("client.crt").display(),
+            key.display()
+        );
+        for mode in [0o644, 0o604, 0o640, 0o610, 0o660, 0o601] {
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
+            let message = client_config(&tls(&options)).unwrap_err().to_string();
+            assert!(message.contains("other users"), "{mode:o}: {message}");
+        }
+        for mode in [0o600, 0o400, 0o700] {
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(client_config(&tls(&options)).is_ok(), "{mode:o}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_is_not_a_file_is_refused() {
+        let pki = TestPki::new();
+        let options = format!(
+            "sslmode=require sslcert={} sslkey={}",
+            pki.path("client.crt").display(),
+            pki.dir.path().display()
+        );
+        let message = client_config(&tls(&options)).unwrap_err().to_string();
+        assert!(message.contains("not a regular file"), "{message}");
+    }
+
+    /// A throwaway PKI in a temporary directory: a CA, a server certificate
+    /// for "localhost" it signed, a client certificate and key, and a server
+    /// certificate from another CA.
+    struct TestPki {
+        dir: tempfile::TempDir,
+        ca: CertificateDer<'static>,
+        server: CertificateDer<'static>,
+        untrusted_server: CertificateDer<'static>,
+        expired_server: CertificateDer<'static>,
+    }
+
+    impl TestPki {
+        fn new() -> Self {
+            use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+            let dir = tempfile::tempdir().unwrap();
+            let ca_issuer = |name: &str| {
+                let key = KeyPair::generate().unwrap();
+                let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+                params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+                params
+                    .distinguished_name
+                    .push(rcgen::DnType::CommonName, name);
+                let cert = params.self_signed(&key).unwrap();
+                (cert, Issuer::new(params, key))
+            };
+            let leaf = |names: &[&str], issuer: &Issuer<'_, KeyPair>| {
+                let key = KeyPair::generate().unwrap();
+                let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+                let cert = CertificateParams::new(names)
+                    .unwrap()
+                    .signed_by(&key, issuer)
+                    .unwrap();
+                (cert, key)
+            };
+            let (ca, issuer) = ca_issuer("test CA");
+            let (_, other_issuer) = ca_issuer("other CA");
+            let (server, _) = leaf(&["localhost"], &issuer);
+            let (untrusted, _) = leaf(&["localhost"], &other_issuer);
+            let expired = {
+                let key = KeyPair::generate().unwrap();
+                let mut params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+                params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+                params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+                params.signed_by(&key, &issuer).unwrap()
+            };
+            let (client, client_key) = leaf(&["certuser"], &issuer);
+            let (_, other_key) = leaf(&["other"], &issuer);
+            let write = |name: &str, pem: String| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, pem).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                }
+            };
+            write("ca.crt", ca.pem());
+            write("client.crt", client.pem());
+            write("client.key", client_key.serialize_pem());
+            write("other.key", other_key.serialize_pem());
+            Self {
+                ca: ca.der().clone(),
+                server: server.der().clone(),
+                untrusted_server: untrusted.der().clone(),
+                expired_server: expired.der().clone(),
+                dir,
+            }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+    }
+
+    #[test]
     fn only_the_four_tls_options_are_taken() {
         let split = split("host=db sslnegotiation=postgres").unwrap();
         assert_eq!(split.rest, "host=db sslnegotiation=postgres");
@@ -548,9 +993,8 @@ mod tests {
             // A '?', '/', '&' or '=' inside the user information.
             "postgres://u:pa?ss@db/shop?sslmode=require",
             "postgres://u:p/a&ss=x@db/shop?sslmode=require",
-            "postgresql://u:pa?sslmode=disable@db?sslmode=require",
             "postgres://db?sslmode=require",
-            "postgres://db/shop?application_name=a@b&sslmode=require",
+            "postgres://ro:pw@db:6432,db2/shop?options=-c%20search_path%3Dacme&connect_timeout=5&sslmode=require",
             "postgres://u@db/shop?sslmode=require&application_name=100%",
             "postgres://u@db/shop?application_name=100%25&sslmode=disable",
             "postgres://u@db/shop?ssl%6dode=require",
@@ -560,8 +1004,8 @@ mod tests {
             "host=db\u{00A0}sslmode=require",
             "host=db\u{2028}sslmode\u{3000}=\u{0085}require",
             "host=db\u{000B}sslmode=require",
-            "password='a b\\' sslmode=disable' sslmode=require",
-            "password=abc\\ sslmode=require",
+            "password='a b\\' c' user=ro dbname=shop port=6432 sslmode=require",
+            "password=abc\\",
             "password=x\\\\ sslmode=require",
             "sslmode = require host=db",
             "host='db'sslmode=require",
@@ -586,12 +1030,51 @@ mod tests {
                 "{dsn}: rest kept an sslmode"
             );
             assert_eq!(rest.get_hosts(), tokio.get_hosts(), "{dsn}");
+            assert_eq!(rest.get_ports(), tokio.get_ports(), "{dsn}");
+            assert_eq!(rest.get_user(), tokio.get_user(), "{dsn}");
             assert_eq!(rest.get_password(), tokio.get_password(), "{dsn}");
+            assert_eq!(rest.get_dbname(), tokio.get_dbname(), "{dsn}");
+            assert_eq!(rest.get_options(), tokio.get_options(), "{dsn}");
+            assert_eq!(
+                rest.get_connect_timeout(),
+                tokio.get_connect_timeout(),
+                "{dsn}"
+            );
             assert_eq!(
                 rest.get_application_name(),
                 tokio.get_application_name(),
                 "{dsn}"
             );
+        }
+    }
+
+    /// Where tokio-postgres would read a TLS option as something else, or
+    /// stop before it, the string is refused rather than left to the
+    /// default mode.
+    #[test]
+    fn a_tls_option_that_cannot_be_read_is_refused() {
+        for dsn in [
+            // The first '@' is in the query: tokio-postgres reads the query
+            // as user information.
+            "postgres://db/shop?sslmode=verify-full&sslrootcert=/etc/ca.crt&application_name=ops@db",
+            "postgres://db/shop?application_name=a@b&sslmode=require",
+            "postgres://db/shop?ssl%6dode=verify-full&application_name=a@b",
+            "postgres://db/shop?%73slkey=x&application_name=a@b",
+            "postgresql://u:pa?sslmode=disable@db?sslmode=require",
+            // A TLS option inside another value.
+            "password='a b sslmode=disable' sslmode=require",
+            // An escaped space: the password runs on over "sslmode=require".
+            "password=abc\\ sslmode=require",
+            // Parsing stops at an empty keyword: libpq refuses the string.
+            "host=db user=ro password=pw =x sslmode=verify-full sslrootcert=/etc/ca.crt",
+            "host=db =",
+        ] {
+            let message = error(dsn);
+            assert!(
+                message.contains("cannot be read") || message.contains("invalid"),
+                "{dsn}: {message}"
+            );
+            assert!(!message.contains("/etc/ca.crt"), "{message}");
         }
     }
 

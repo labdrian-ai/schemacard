@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "2d35426493252aa7d5df39940828577365c4e90a",
+    "head": "530cb3da80699be6fff69b561fe312fcfd1594ba",
+    "diff_sha256": "ff2b1bb194e3f727a91aa554a74ba65d01fa9db49765ed7b30a91da5e05aa111",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/works/postgres-tls/decisions.md",
+      "docs/playbook/works/postgres-tls/spec.md",
+      "odd/review-results/postgres-tls/0418fa9ee9e0-2.verifier.json",
+      "odd/review-results/postgres-tls/2d3542649325-1.sweep.json",
+      "odd/review-results/postgres-tls/2d3542649325-2.json",
+      "src/drivers/postgres.rs",
+      "src/drivers/postgres_tls.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "2d35426493252aa7d5df39940828577365c4e90a",
+      "head": "530cb3da80699be6fff69b561fe312fcfd1594ba",
+      "diff_sha256": "ff2b1bb194e3f727a91aa554a74ba65d01fa9db49765ed7b30a91da5e05aa111"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/works/postgres-tls/decisions.md",
+        "docs/playbook/works/postgres-tls/spec.md",
+        "odd/review-results/postgres-tls/0418fa9ee9e0-2.verifier.json",
+        "odd/review-results/postgres-tls/2d3542649325-1.sweep.json",
+        "odd/review-results/postgres-tls/2d3542649325-2.json",
+        "src/drivers/postgres.rs",
+        "src/drivers/postgres_tls.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:99-113",
+        "severity": "WARNING",
+        "claim": "Prefer is now the default for every source registered under v0.1 (no sslmode), and a failed TLS handshake under prefer is a hard failure, with no retry in plaintext. libpq's prefer falls back to a plaintext connection when the SSL handshake fails. NoVerification cannot fail on the certificate, but the handshake can still fail on parameters rustls/aws-lc-rs refuse. Examples: a server key that aws-lc-rs will not verify (RSA under 2048 bits), or a TLS proxy or pooler with a cipher or protocol set rustls lacks (TLS 1.0/1.1, no ECDHE/AEAD). tokio-postgres sends SSLRequest because MakeRustlsConnect can connect with TLS. Once the server answers 'S', any handshake error ends connect(), and nothing retries with NoTls. So a source that synced in plaintext under v0.1 (NoTls, no SSLRequest) now fails every sync after the upgrade. That differs from libpq's prefer (S1), and no test covers it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/drivers/postgres.rs:99-113 (prefer goes through MakeRustlsConnect; the error is returned with no NoTls retry)",
+          "src/drivers/postgres_tls.rs:369-381 (no sslmode resolves to Prefer / Use::IfOffered)",
+          "tokio-postgres-rustls-0.14.0/src/lib.rs:248-262 (always offers a TLS connector)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:88-98",
+        "severity": "WARNING",
+        "claim": "The new refused closure appends std::error::Error::source(&e) for every connect failure, not only TLS ones. tokio-postgres's Display prints only the kind ('db error'), so the cause is what now adds text. For Kind::Db the cause is the server's DbError, and PostgreSQL quotes startup values from the connection string in it. Examples: 'password authentication failed for user \"<user>\"', 'database \"<dbname>\" does not exist', and 'invalid value for parameter \"statement_timeout\": \"<value from options>\"'. For Kind::Tls, NotValidForNameContext quotes the expected host. These strings reach the CLI error output (cli.rs:531 prints {e:#}). S2 says no connection-string content appears in an error. The comment says the cause names only 'hosts and certificate fields' and explains a handshake failure, but it is appended to every error kind. The password is not echoed (the live test bad_credentials_do_not_leak_the_password checks only the password). Either limit the appended cause to Kind::Tls, or document that user, dbname, host and options values can appear.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:88-98",
+          "tokio-postgres-0.7.19/src/error/mod.rs:380-411 (Display omits the cause; source() returns it)",
+          "src/cli.rs:531 (sync errors printed with {e:#})"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres_tls.rs:149-155",
+        "severity": "WARNING",
+        "claim": "The new leftover guard, which answers U2 F1, looks only for the literal key text 'sslmode=' / 'sslmode ' (and the other keys) in the rest. A percent-encoded key gets past it in the case it was added for: a URL whose first '@' is in the query. Input: postgres://db/shop?ssl%6dode=verify-full&sslrootcert=/etc/ca.crt&application_name=ops@db. The split finds no query, so the rest is the whole string. The rest contains 'sslrootcert=', so this exact input is refused. Without the sslrootcert option, though, postgres://db/shop?ssl%6dode=verify-full&application_name=a@b contains no literal 'sslmode=', tokio-postgres reads it as user information, and the mode silently resolves to prefer (the downgrade U2 F1 described). split_url itself decodes keys (test 'ssl%6dode=disable' at line 689), so percent-encoded keys are a supported form. A fix: percent-decode the rest before the check, or refuse any '@' after the query mark when the URL has no user information. The trigger is unusual, and the user name changes too, so authentication usually fails.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:149-155 (literal substring check only)",
+          "src/drivers/postgres_tls.rs:223-231 (credentials end at the first '@'; no query found means empty options)",
+          "src/drivers/postgres_tls.rs:689 (percent-encoded key names are accepted elsewhere)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres_tls.rs:493-506",
+        "severity": "SUGGESTION",
+        "claim": "load_key says it follows libpq but is looser in two ways. (a) A root-owned key with group write or execute (0660, 0670) is accepted. libpq allows only group read for a root-owned key and refuses S_IWGRP|S_IXGRP. The check here refuses group bits only when uid != 0. (b) The file type is not checked. libpq refuses a key that is not a regular file (S_ISREG). Here a FIFO with mode 0600 passes the check, and PrivateKeyDer::from_pem_file then blocks at source add (normalize_dsn) until something writes to it. A directory gets the misleading message 'can be read by other users' (0755) or 'not a readable PEM private key file'. The test covers only user-owned 0644/0604/0640.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:497-502 (mode & 0o007 or (mode & 0o070 and uid != 0); no file-type check)",
+          "src/drivers/postgres_tls.rs:869-875 (test cases)",
+          "docs/playbook/works/postgres-tls/decisions.md:16 (postgres-tls-11 'Like libpq')"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/drivers/postgres_tls.rs:776-785",
+        "severity": "SUGGESTION",
+        "claim": "The verify-ca bypass is sound in rustls 0.23.48. WebPkiServerVerifier::verify_server_cert runs the chain, date, EKU and revocation check (verify_server_cert_signed_by_trust_anchor_impl) before verify_server_name. In rustls-webpki 0.103.17, CertNotValidForName comes only from the subject_name checks (dns_name.rs, ip_address.rs). The soundness rests on that order, and Cargo.toml allows any rustls 0.23.x. The test does not pin the property: the only negative chain() case uses an untrusted certificate whose name matches ('localhost'). If the order changed, an untrusted certificate presented under a wrong name would come back as NotValidForName, ChainOnly would accept it, and the test would still pass. Add assert!(!check(chain(), &pki.untrusted_server, \"db.example\")), plus an expired certificate under a wrong name. Alternatively, call rustls::client::verify_server_cert_signed_by_trust_anchor directly so the order does not matter.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "rustls-0.23.48/src/webpki/server_verifier.rs:263-277 (chain checked, then name)",
+          "rustls-webpki-0.103.17/src/subject_name/dns_name.rs:53,60 and ip_address.rs:54,59 (only sources of CertNotValidForName)",
+          "src/drivers/postgres_tls.rs:575-583 (ChainOnly maps any name error to success)",
+          "src/drivers/postgres_tls.rs:782 (the only negative chain case uses a matching name)"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/drivers/postgres_tls.rs:455-477",
+        "severity": "SUGGESTION",
+        "claim": "verify-full uses webpki's name check, which reads only subjectAltName. libpq, where it is explicit, falls back to the certificate's Common Name when there is no SAN dNSName. A server certificate with the host name only in its CN is therefore refused under verify-full (NotValidForName), and also under verify-ca if it lacks the serverAuth EKU while carrying another one. This is stricter, not weaker, so it is safe. It is still a visible departure from libpq (S1) that neither the comments nor the spec mention. Record it for the README unit (U5).",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "rustls-0.23.48/src/webpki/verify.rs:47-54 (verify_is_valid_for_subject_name)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read docs/playbook/works/postgres-tls/spec.md and decisions.md in full (postgres-tls-1..11; -10 replaces -8, -11 adds the key-permission rule).",
+      "Read src/drivers/postgres_tls.rs in full. resolve() maps modes as -5/-6 say. Prefer and require without sslrootcert use NoVerification, which still verifies TLS 1.2/1.3 handshake signatures with the provider's algorithms. require or verify-ca with sslrootcert use ChainOnly. verify-full uses WebPkiServerVerifier. system is allowed only with verify-full. Every error string interpolates only fixed option or mode names; file errors are mapped to fixed text.",
+      "Checked the ChainOnly bypass against rustls 0.23.48 server_verifier.rs:232-278 (chain before name), webpki/mod.rs:59-78 (pki_error maps only CertNotValidForName to NotValidForNameContext) and rustls-webpki 0.103.17 (CertNotValidForName comes only from subject_name/*). A name error cannot mask a chain, date, EKU or encoding failure in the pinned versions. ParsedCertificate and SAN-DER errors map to BadEncoding and fail closed.",
+      "Checked that prefer cannot stand in where TLS is required. parse() maps Use::Always to tokio-postgres SslMode::Require, which errors when the server answers 'N'. The guard still refuses a non-prefer sslmode that tokio-postgres reads in the rest. Use and verify are derived together in resolve(). client_config builds a new ClientConfig for each connection, so there is no session resumption across modes.",
+      "Checked tokio-postgres-rustls 0.14.0 src/lib.rs and Cargo.toml: MakeRustlsConnect::new(config) uses the given config and the host name as ServerName; default features are empty, so there is no process-wide provider.",
+      "Checked tokio-postgres 0.7.19 error Display/source: Display omits the cause, so the appended cause is new text (F2).",
+      "Session settings: begin_read_only, introspect and the module guarantees are unchanged; connect() still sets only application_name and connect_timeout as startup parameters.",
+      "U2 review 2d3542649325-2.json: F1 is answered by the leftover guard at postgres_tls.rs:149-155 (partly; see F3). F2 is answered by the empty-key refusal at 307-312. F3 is answered by the extra get_user/get_dbname/get_ports/get_options/get_connect_timeout asserts at 994-1009.",
+      "Cargo.toml/Cargo.lock: added rustls 0.23.48 (aws_lc_rs, std, tls12, logging, prefer-post-quantum; default features off), aws-lc-rs 1.19.0 / aws-lc-sys 0.47.0, rustls-webpki 0.103.17, rustls-native-certs 0.8.5 (openssl-probe, a pure-Rust path probe; schannel and security-framework only on Windows and macOS), rustls-pki-types 1.16.0, tokio-postgres-rustls 0.14.0, tokio-rustls 0.26.6, sha2 and x509-cert. Dev-only: rcgen 0.14.12 with ring, and tempfile. A search of Cargo.lock finds no openssl-sys and no native-tls.",
+      "odd/review-results files 0418fa9ee9e0-2.verifier.json, 2d3542649325-1.sweep.json and 2d3542649325-2.json were read in full; each is well-formed JSON with the expected verdicts, sweep or binding/reply fields.",
+      "Read src/mcp.rs:316-327 and the sync callers. Sync and introspect errors reach the CLI (cli.rs:531), not MCP tools.",
+      "Nothing was run (no cargo, no git); every finding comes from reading the code."
+    ]
+  }
+}

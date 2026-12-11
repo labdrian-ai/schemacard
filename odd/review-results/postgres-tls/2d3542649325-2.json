@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "56bc929d86ff3b69380cbcca520cee38076b4e72",
+    "head": "2d35426493252aa7d5df39940828577365c4e90a",
+    "diff_sha256": "916489ab3908d8dcbd146f9f0eb17fef71951e9f390b46476f852c8c682348d8",
+    "paths": [
+      "docs/playbook/works/postgres-tls/spec.md",
+      "odd/review-results/postgres-tls/0418fa9ee9e0-1.sweep.json",
+      "odd/review-results/postgres-tls/0418fa9ee9e0-2.json",
+      "odd/review-results/postgres-tls/298d9740da0e-1.sweep.json",
+      "odd/review-results/postgres-tls/298d9740da0e-2.exempt.json",
+      "odd/review-results/postgres-tls/5075aae510b1-1.sweep.json",
+      "odd/review-results/postgres-tls/5075aae510b1-2.exempt.json",
+      "odd/review-results/postgres-tls/56bc929d86ff-1.sweep.json",
+      "odd/review-results/postgres-tls/56bc929d86ff-2.sweeper.json",
+      "odd/review-results/postgres-tls/56bc929d86ff-3.exempt.json",
+      "src/drivers/mod.rs",
+      "src/drivers/postgres.rs",
+      "src/drivers/postgres_tls.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "56bc929d86ff3b69380cbcca520cee38076b4e72",
+      "head": "2d35426493252aa7d5df39940828577365c4e90a",
+      "diff_sha256": "916489ab3908d8dcbd146f9f0eb17fef71951e9f390b46476f852c8c682348d8"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/postgres-tls/spec.md",
+        "odd/review-results/postgres-tls/0418fa9ee9e0-1.sweep.json",
+        "odd/review-results/postgres-tls/0418fa9ee9e0-2.json",
+        "odd/review-results/postgres-tls/298d9740da0e-1.sweep.json",
+        "odd/review-results/postgres-tls/298d9740da0e-2.exempt.json",
+        "odd/review-results/postgres-tls/5075aae510b1-1.sweep.json",
+        "odd/review-results/postgres-tls/5075aae510b1-2.exempt.json",
+        "odd/review-results/postgres-tls/56bc929d86ff-1.sweep.json",
+        "odd/review-results/postgres-tls/56bc929d86ff-2.sweeper.json",
+        "odd/review-results/postgres-tls/56bc929d86ff-3.exempt.json",
+        "src/drivers/mod.rs",
+        "src/drivers/postgres.rs",
+        "src/drivers/postgres_tls.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres_tls.rs:202-211",
+        "severity": "WARNING",
+        "claim": "A URL with no user information but a literal '@' later in the query loses every TLS option that comes before that '@', and source add accepts it without a word. split_url copies tokio-postgres and ends the credentials at the first '@' anywhere in the string. Example: postgres://db.internal/shop?sslmode=verify-full&sslrootcert=/etc/ca.crt&application_name=ops@db.internal. The credentials become 'db.internal/shop?sslmode=verify-full&sslrootcert=/etc/ca.crt&application_name=ops', the host is 'db.internal', and no query is found. options stays empty, so the mode resolves to the default Prefer (Use::IfOffered, Verify::Nothing, plaintext fallback) even though the user wrote verify-full. tokio-postgres reads the same default, so the guard in postgres.rs:64 cannot see it, and normalize_dsn accepts the string. libpq's URI parser stops looking for credentials at the first '/', so libpq would honour sslmode=verify-full here. That contradicts S1 (each sslmode means what libpq means, and anything else is refused at source add). The test case at line 553 ('postgres://db/shop?application_name=a@b&sslmode=require') makes this downgrade from require to prefer the expected result. The impact is limited: the user name (and in some inputs the host) also changes, so authentication usually fails. A cheap fix: refuse when the string contains an sslmode, sslrootcert, sslcert or sslkey token, or an unsupported TLS key, that the split did not take.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:202-211 (body.find('@') over the whole string; no query mark found returns empty options)",
+          "src/drivers/postgres_tls.rs:343-349 (no sslmode resolves to Prefer)",
+          "src/drivers/postgres_tls.rs:553 (test expects Prefer for a URL that asks for require)",
+          "src/drivers/postgres.rs:64 (the guard sees only a non-default mode in the rest)",
+          "tokio-postgres-0.7.19/src/config.rs:1034-1039 (take_until '@' over the whole remainder)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres_tls.rs:285-288",
+        "severity": "WARNING",
+        "claim": "In a key=value string, split_key_value stops quietly at a token that starts with '=' and throws away everything after it, TLS options included, and source add accepts the string. Input: 'host=db user=ro password=pw =x sslmode=verify-full sslrootcert=/etc/ca.crt'. The key comes back empty at '=x', so the loop breaks; options is empty, the mode resolves to Prefer, rest is 'host=db user=ro password=pw', and parse() succeeds. tokio-postgres also stops there (Parser::parameter returns Ok(None)), so the guard at postgres.rs:64 sees Prefer and the downgrade from verify-full to prefer goes through. This time the host and password stay intact, so the connection reaches the intended server with the password and can fall back to plaintext. libpq rejects this string (it reports an empty option name), so S1 and postgres-tls-7 call for a refusal. The trigger is a typo, so realistic input is not proven. Fix: refuse when anything other than whitespace is left after the parse stops (tokio-postgres ignores that remainder, so refusing it changes nothing it would have read). No test covers this stop case.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:280-288 (empty key leads to break and the remainder is dropped)",
+          "src/drivers/postgres_tls.rs:325 (rest is only the kept pairs before the stop)",
+          "tokio-postgres-0.7.19/src/config.rs:894-902,964-969 (empty keyword returns Ok(None) and parsing ends)",
+          "src/drivers/postgres.rs:64-71"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres_tls.rs:581-594",
+        "severity": "SUGGESTION",
+        "claim": "the_split_agrees_with_tokio_postgres compares only hosts, password and application_name between the rest and the original string. A split that changed the user, dbname, port, options or connect_timeout would pass, because no test compares those. The test also leaves out the two silent-drop shapes in F1 and F2, so they are locked in or untested rather than refused. Asserting get_user, get_dbname, get_ports and get_options as well would make the differential test cover everything the rest has to preserve.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:581-594"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read docs/playbook/works/postgres-tls/spec.md and decisions.md (postgres-tls-1..9) in the worktree. resolve() matches -5 (default prefer, or verify-full with sslrootcert), -6 (require with roots becomes Chain; system only with verify-full) and -7 (refusals, absolute paths, cert/key pair, unsupported keys, repeats).",
+      "Read src/drivers/postgres_tls.rs in full and compared split_url with tokio-postgres 0.7.19 UrlParser (config.rs 979-1168) step by step: credentials to the first '@', host to '/' or '?', path to '?', key to '=', value to '&', and the percent-decode leniency (both hex digits must be ASCII hex). Compared split_key_value with Parser (827-977): char::is_whitespace, keyword, eat '=', quoted and simple values, a lone trailing backslash dropped in a simple value and an error in a quoted one, an empty simple value an error, and the empty-keyword stop. No input found where they disagree on sslmode. The remaining gaps (F1, F2) are inputs where both agree on Prefer but the user asked for more.",
+      "Checked that kept pairs rebuilt with ' ' or '&' keep their raw text (quoting, escapes and percent-encoding), so the rest re-parses the same way, including keys containing '&' and an empty value.",
+      "Checked the guard in postgres.rs parse(): it refuses a disable or require that tokio-postgres reads in the rest and otherwise sets ssl_mode from Use. An explicit prefer in the rest cannot be detected, but it cannot weaken a mode the split took either. connect() refuses Use::Always and client certificates while no TLS connector exists.",
+      "Error texts (S2): every bail interpolates only fixed TLS key names or mode names, and the tokio-postgres parse error is replaced. No value, path or connection-string content reaches an error.",
+      "Confirmed the earlier review 0418fa9ee9e0-2.json (F1-F6) is answered at head: userinfo '?' (F1) is handled by the credentials step, Unicode whitespace (F2) by char::is_whitespace, only TLS values are decoded (F3), a lone backslash is dropped (F4), '%+f' is guarded by is_ascii_hexdigit (F5), and TLS_OPTIONS is removed (F6).",
+      "src/drivers/mod.rs: adds only 'pub mod postgres_tls'.",
+      "All 10 odd/review-results/postgres-tls JSON records were read in full. Each is well-formed JSON with the expected binding, sweep or sweeper fields.",
+      "Nothing was run (no cargo, no git); every finding comes from reading the code."
+    ]
+  }
+}

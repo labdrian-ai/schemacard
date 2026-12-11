@@ -1,0 +1,46 @@
+{
+  "verdicts": [
+    {
+      "id": "F1",
+      "result": "reproduced",
+      "command": "rm -rf /tmp/claude-1000/s/281335529516/scratchpad/verify-u2; cp -r /home/labdrian/schemacard-worktrees/review-0418fa9ee9e0 /tmp/claude-1000/s/281335529516/scratchpad/verify-u2 (HEAD 0418fa9ee9e0d9aae145f939b7ddeeebb324a830, clean); appended the specified verifier_reproduction test to mod tests in src/drivers/postgres_tls.rs (applied with sd -F because no Edit tool was available; git diff shows only the test added); export PATH=$HOME/.cargo/bin:$PATH; cargo test --lib verifier_reproduction -- --nocapture",
+      "output": "F1 use_tls=IfOffered mode=Prefer\nF1 tokio ssl_mode=Require\ntest drivers::postgres_tls::tests::verifier_reproduction ... ok (same result on the second run after the F3-F5 lines were added)",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F2",
+      "result": "reproduced",
+      "command": "same scratch copy and test as F1; export PATH=$HOME/.cargo/bin:$PATH; cargo test --lib verifier_reproduction -- --nocapture",
+      "output": "F2 use_tls=IfOffered mode=Prefer\nF2 tokio ssl_mode=Require (same result on the second run)",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F3",
+      "result": "reproduced",
+      "command": "added the coordinator's F3 println line to verifier_reproduction in /tmp/claude-1000/s/281335529516/scratchpad/verify-u2/src/drivers/postgres_tls.rs; export PATH=$HOME/.cargo/bin:$PATH; cargo test --lib verifier_reproduction -- --nocapture",
+      "output": "F3 split=Err(invalid postgres connection string) tokio_ok=true",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F4",
+      "result": "reproduced",
+      "command": "added the coordinator's F4 println line to verifier_reproduction in the scratch copy; export PATH=$HOME/.cargo/bin:$PATH; cargo test --lib verifier_reproduction -- --nocapture",
+      "output": "F4 split_ok=false tokio_ok=true",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F5",
+      "result": "reproduced",
+      "command": "added the coordinator's F5 println line to verifier_reproduction in the scratch copy; export PATH=$HOME/.cargo/bin:$PATH; cargo test --lib verifier_reproduction -- --nocapture",
+      "output": "F5 Ok(\"\\u{f}\")\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 68 filtered out",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F6",
+      "result": "reproduced",
+      "command": "cd /tmp/claude-1000/s/281335529516/scratchpad/verify-u2 && rg -n 'is_tls_option|TLS_OPTIONS' src; also rg -n 'is_tls_option|TLS_OPTIONS' --glob '!target' . ; rg -n 'mod tests' src/drivers/postgres_tls.rs",
+      "output": "src/drivers/postgres_tls.rs:18:const TLS_OPTIONS (definition); :363 pub fn is_tls_option (definition); :364 TLS_OPTIONS.contains(&key) (inside is_tls_option's body); :516 and :517 assert!(is_tls_option(...)) in the test only_the_four_tls_options_are_taken. mod tests begins at line 368, so the only uses outside the two definitions are inside mod tests. The whole-copy search excluding target/ gave the same five lines, so nothing in tests/ or elsewhere uses them.",
+      "base_result": "not-run"
+    }
+  ]
+}
