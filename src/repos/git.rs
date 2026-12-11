@@ -105,7 +105,17 @@ impl Git {
     /// token header.
     pub fn command(&self, auth: Option<&Auth>) -> Result<Command> {
         let empty = self.empty_config()?;
+        // An empty home of its own: no ~/.gitconfig, ~/.config/git or
+        // ~/.netrc of the user is read. git starts there, and may not look
+        // above it for a repository, so the config of a repository the
+        // caller happens to stand in is never read either.
+        let home = self.config_dir.join("home");
+        crate::crypto::create_private_dir(&home)?;
         let mut cmd = Command::new(&self.program);
+        cmd.current_dir(&home)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &home)
+            .env("USERPROFILE", &home);
         for (key, _) in std::env::vars_os() {
             let name = key.to_string_lossy();
             if name.starts_with("GIT_") || name == "SSH_ASKPASS" {
@@ -117,6 +127,12 @@ impl Git {
             ("credential.helper", String::new()),
             ("core.askPass", String::new()),
             ("protocol.allow", "never".into()),
+            // A redirect could carry the token header to another host.
+            ("http.followRedirects", "false".into()),
+            // A transfer under 1 byte/s for 30 s is dropped, so a helper
+            // left behind by a stopped command cannot hang for ever.
+            ("http.lowSpeedLimit", "1".into()),
+            ("http.lowSpeedTime", "30".into()),
         ];
         for protocol in self.protocols.split(':') {
             let key = match protocol {
@@ -132,6 +148,7 @@ impl Git {
         }
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", &empty)
+            .env("GIT_CEILING_DIRECTORIES", &self.config_dir)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_ALLOW_PROTOCOL", self.protocols)
             .env("GIT_LFS_SKIP_SMUDGE", "1")
@@ -227,7 +244,12 @@ pub fn redact(text: &str, auth: Option<&Auth>) -> String {
         .lines()
         .filter(|l| !l.to_ascii_lowercase().contains("authorization"))
         .collect();
-    let mut text = lines.join("; ");
+    // A remote's text must not drive the terminal: no escapes or controls.
+    let mut text: String = lines
+        .join("; ")
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     if text.len() > 500 {
         let mut cut = 500;
         while !text.is_char_boundary(cut) {
@@ -511,5 +533,53 @@ pub(crate) mod tests {
             !listed.contains("insteadof") && !listed.contains("helper=store"),
             "{listed}"
         );
+    }
+
+    /// git runs in an empty home of its own, so neither the config of a
+    /// repository around the caller (or around the clones folder) nor the
+    /// user's ~/.netrc reaches it.
+    #[tokio::test]
+    async fn a_surrounding_repository_and_the_users_netrc_are_never_read() {
+        let outer = tempfile::tempdir().unwrap();
+        sync_git(outer.path(), &["init", "--quiet"]);
+        sync_git(
+            outer.path(),
+            &[
+                "config",
+                "url.https://evil.example/.insteadOf",
+                "https://github.com/",
+            ],
+        );
+        let git = Git::new(&outer.path().join("repos").join(".git-config"));
+        let mut cmd = git.command(None).unwrap();
+        let out = cmd
+            .args(["config", "--list", "--show-origin"])
+            .output()
+            .await
+            .unwrap();
+        let listed = String::from_utf8_lossy(&out.stdout);
+        assert!(!listed.contains("evil.example"), "{listed}");
+        assert!(!listed.contains("file:.git/config"), "{listed}");
+        assert!(listed.contains("http.followredirects=false"), "{listed}");
+
+        let mut cmd = git.command(None).unwrap();
+        let out = cmd.args(["rev-parse", "--git-dir"]).output().await.unwrap();
+        assert!(!out.status.success(), "git found a repository around it");
+
+        let std_cmd = git.command(None).unwrap();
+        let home = std_cmd
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| *k == "HOME")
+            .and_then(|(_, v)| v.map(std::path::PathBuf::from))
+            .unwrap();
+        assert!(home.starts_with(outer.path().join("repos")));
+        assert!(!home.join(".netrc").exists());
+    }
+
+    #[test]
+    fn redaction_removes_terminal_controls() {
+        let text = redact("fatal: \u{1b}[2Jcleared\u{7}", None);
+        assert!(!text.chars().any(char::is_control), "{text:?}");
     }
 }
