@@ -2,7 +2,7 @@
 
 Type: Feature on the project's technology (Define); it releases what is on main with the release tooling of [release-v0-2](../release-v0-2/spec.md), which does not change.
 
-Status: accepted ([release-v0-3-1](decisions.md)).
+Status: accepted ([release-v0-3-1](decisions.md)); closed 2026-12-11, v0.3.0 released.
 
 Delivery: commit directly to main, one commit per unit.
 
@@ -39,4 +39,4 @@ None new.
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
 | U1 | Version 0.3.0 and the CHANGELOG section 0.3.0 | fmt, clippy, test; `cargo package --list`; the notes against the items above | 3,5 | Done |
-| U2 | Dispatch run, tag `v0.3.0`, the release and the image; the tap formula | The checks above, against the published release | 5 | Pending |
+| U2 | Dispatch run, tag `v0.3.0`, the release and the image; the tap formula | The checks above, against the published release | 5 | Done (release run 48891989108; dispatch run 48891122580) |

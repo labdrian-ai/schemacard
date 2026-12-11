@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "aa21d747631d211e0171cf7222d4bf6b038fde9d",
+    "head": "97a5919843fb53ad7c20a4ae58f61e1c41ef83e0",
+    "diff_sha256": "a63f9d3fbeb5faa62b6efbd76c697869582fb8f53d1be84fc08ecb8bda4f1f63",
+    "paths": [
+      "odd/review-results/release-v0-3/aa21d747631d-1.sweep.json",
+      "odd/review-results/release-v0-3/aa21d747631d-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only aa21d74 97a5919",
+        "result": "pass",
+        "output": "odd/review-results/release-v0-3/aa21d747631d-1.sweep.json\nodd/review-results/release-v0-3/aa21d747631d-2.json (both paths are under odd/review-results/release-v0-3/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 97a5919 --format=%B -s (plus: | rg -in 'co-authored|claude|generated with|anthropic|\\bAI\\b')",
+        "result": "pass",
+        "output": "chore: the review records of the v0.3.0 version commit\n\nRisk: none\n(The message has the line 'Risk: none'. rg exited 1, so there is no Co-Authored-By line and no AI attribution.)"
+      },
+      {
+        "command": "for f in odd/review-results/release-v0-3/aa21d747631d-1.sweep.json odd/review-results/release-v0-3/aa21d747631d-2.json; do git -C /home/labdrian/schemacard show 97a5919:$f | python3 -I -m json.tool > /dev/null; echo \"$f exit=$?\"; done",
+        "result": "pass",
+        "output": "odd/review-results/release-v0-3/aa21d747631d-1.sweep.json exit=0\nodd/review-results/release-v0-3/aa21d747631d-2.json exit=0"
+      }
+    ]
+  }
+}
