@@ -1,0 +1,52 @@
+{
+  "kind": "sweep",
+  "base": "5075aae510b132f25e2433000cd805da70b32c9e",
+  "head": "56bc929d86ff3b69380cbcca520cee38076b4e72",
+  "diff_sha256": "5a355ceba2642e6253d40818e4afa6e55bb9dc789681c86ecd1b6fa354547fa5",
+  "outcome": "fired",
+  "t1": {
+    "deleted_or_renamed": [
+      "edd/review-results/README.md",
+      "edd/review-results/schemacard-v0-1/16b49583adab-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/16b49583adab-2.json",
+      "edd/review-results/schemacard-v0-1/2f1153ed3525-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/2f1153ed3525-2.json",
+      "edd/review-results/schemacard-v0-1/2f1153ed3525-3.sweeper.json",
+      "edd/review-results/schemacard-v0-1/352ea3a60525-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/352ea3a60525-2.json",
+      "edd/review-results/schemacard-v0-1/46d96c6df85a-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/634e40ae5a76-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/634e40ae5a76-2.json",
+      "edd/review-results/schemacard-v0-1/72fc6ab04445-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/72fc6ab04445-2.json",
+      "edd/review-results/schemacard-v0-1/8379a13e0c81-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/8379a13e0c81-2.json",
+      "edd/review-results/schemacard-v0-1/88491fe94ed2-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/88491fe94ed2-2.json",
+      "edd/review-results/schemacard-v0-1/8c0c8d3535cd-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/8c0c8d3535cd-2.json",
+      "edd/review-results/schemacard-v0-1/8d8a2f8b6b0b-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/8d8a2f8b6b0b-2.sweeper.json",
+      "edd/review-results/schemacard-v0-1/8d8a2f8b6b0b-3.json",
+      "edd/review-results/schemacard-v0-1/986f5382c45c-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/9fdb8d10ae71-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/9fdb8d10ae71-2.json",
+      "edd/review-results/schemacard-v0-1/a1bde5e3a568-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/a1bde5e3a568-2.json",
+      "edd/review-results/schemacard-v0-1/c8f861de3481-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/c8f861de3481-2.json",
+      "edd/review-results/schemacard-v0-1/de3fd8b381b1-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/de3fd8b381b1-2.json",
+      "edd/review-results/schemacard-v0-1/de3fd8b381b1-2.verifier.json",
+      "edd/review-results/schemacard-v0-1/f9a8c3535c94-1.sweep.json",
+      "edd/review-results/schemacard-v0-1/fa155ded12de-1.sweep.json"
+    ],
+    "removed_names": []
+  },
+  "t2": [],
+  "t3": [],
+  "t4": {
+    "leftovers": [],
+    "orphaned_fixtures": []
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "298d9740da0e0cf995d6320afa9e7ae9f398c777",
+    "head": "5075aae510b132f25e2433000cd805da70b32c9e",
+    "diff_sha256": "93f10ee3aaa8f9bdfe00eaf7786ecab83ac49c4bb6007741f69f85a1eb7b7e60",
+    "paths": [
+      "CLAUDE.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 298d9740da0e0cf995d6320afa9e7ae9f398c777 5075aae510b132f25e2433000cd805da70b32c9e",
+        "result": "pass",
+        "output": "CLAUDE.md"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 5075aae510b132f25e2433000cd805da70b32c9e:CLAUDE.md (checked with rg -nFx for the exact line)",
+        "result": "pass",
+        "output": "10:- Use the Edit tool for multi-line replacements; never multi-line sd."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard log -1 --format=%B 5075aae510b132f25e2433000cd805da70b32c9e",
+        "result": "pass",
+        "output": "Last non-empty line: Risk: none"
+      }
+    ]
+  }
+}

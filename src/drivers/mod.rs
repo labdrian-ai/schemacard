@@ -12,6 +12,7 @@ use anyhow::Result;
 use crate::model::Snapshot;
 
 pub mod postgres;
+pub mod postgres_tls;
 pub mod sqlite;
 
 /// A boxed future, so drivers stay object safe.

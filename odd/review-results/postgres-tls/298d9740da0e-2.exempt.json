@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "56df5468489250a82d8ce901ae583a3b9f2339d1",
+    "head": "298d9740da0e0cf995d6320afa9e7ae9f398c777",
+    "diff_sha256": "7b616f4332436132ec1323c06f2e9e41580c031d96b978f817dbbcec6bf0f23c",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/postgres-tls/decisions.md",
+      "docs/playbook/works/postgres-tls/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only HEAD~1 HEAD",
+        "result": "pass",
+        "output": "docs/playbook/README.md\ndocs/playbook/works/postgres-tls/decisions.md\ndocs/playbook/works/postgres-tls/spec.md"
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh /home/labdrian/schemacard/docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 23 decisions (rc=0)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard log -1 --format=%B",
+        "result": "pass",
+        "output": "Message ends with: \"come from the owner's brief.\\n\\nRisk: none\" (last line is the trailer Risk: none)"
+      }
+    ]
+  }
+}

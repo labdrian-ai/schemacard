@@ -1,0 +1,138 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "56bc929d86ff3b69380cbcca520cee38076b4e72",
+    "head": "0418fa9ee9e0d9aae145f939b7ddeeebb324a830",
+    "diff_sha256": "6eb03f42c797e14efbf8ccfc94816945ceb2e514c6191f52632d2a3daa543620",
+    "paths": [
+      "docs/playbook/works/postgres-tls/spec.md",
+      "odd/review-results/postgres-tls/298d9740da0e-1.sweep.json",
+      "odd/review-results/postgres-tls/298d9740da0e-2.exempt.json",
+      "odd/review-results/postgres-tls/5075aae510b1-1.sweep.json",
+      "odd/review-results/postgres-tls/5075aae510b1-2.exempt.json",
+      "odd/review-results/postgres-tls/56bc929d86ff-1.sweep.json",
+      "odd/review-results/postgres-tls/56bc929d86ff-2.sweeper.json",
+      "odd/review-results/postgres-tls/56bc929d86ff-3.exempt.json",
+      "src/drivers/mod.rs",
+      "src/drivers/postgres.rs",
+      "src/drivers/postgres_tls.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "56bc929d86ff3b69380cbcca520cee38076b4e72",
+      "head": "0418fa9ee9e0d9aae145f939b7ddeeebb324a830",
+      "diff_sha256": "6eb03f42c797e14efbf8ccfc94816945ceb2e514c6191f52632d2a3daa543620"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/postgres-tls/spec.md",
+        "odd/review-results/postgres-tls/298d9740da0e-1.sweep.json",
+        "odd/review-results/postgres-tls/298d9740da0e-2.exempt.json",
+        "odd/review-results/postgres-tls/5075aae510b1-1.sweep.json",
+        "odd/review-results/postgres-tls/5075aae510b1-2.exempt.json",
+        "odd/review-results/postgres-tls/56bc929d86ff-1.sweep.json",
+        "odd/review-results/postgres-tls/56bc929d86ff-2.sweeper.json",
+        "odd/review-results/postgres-tls/56bc929d86ff-3.exempt.json",
+        "src/drivers/mod.rs",
+        "src/drivers/postgres.rs",
+        "src/drivers/postgres_tls.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres_tls.rs:186",
+        "severity": "CRITICAL",
+        "claim": "split_url splits the URL at the first '?' anywhere in the string, but tokio-postgres (and libpq) read userinfo up to the first '@', so a password that contains a literal '?' is accepted by both. Input: postgres://u:pa?ss@db/shop?sslmode=require. The split gives base 'postgres://u:pa' and the single pair 'ss@db/shop?sslmode=require'. That pair's key is 'ss@db/shop?sslmode', so sslmode is never taken: options are empty, the mode resolves to the default Prefer (Use::IfOffered), and the whole string goes to tokio-postgres unchanged. tokio-postgres parses sslmode=require from it, but parse() then overwrites ssl_mode with Prefer (postgres.rs:60-64). connect() only refuses Use::Always, so it connects with NoTls in plaintext. The user asked for require and silently gets a plaintext connection, which goes against S1 and the brief's rule that the intermediate connect() is never weaker than the requested mode. Before this change, tokio-postgres kept sslmode=require and connect(NoTls) would fail rather than downgrade. The same drop happens whenever sslmode is the first query parameter after a '?' in the userinfo. No test covers a '?' in the userinfo.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:186-199 (split_once('?') on the whole dsn)",
+          "src/drivers/postgres.rs:60-64 (ssl_mode overwritten from tls.use_tls)",
+          "src/drivers/postgres.rs:71-76 (only Use::Always or a client cert is refused)",
+          "tokio-postgres-0.7.19/src/config.rs:1034-1051 (credentials end at the first '@'), 1094-1142 (query starts after host/path)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres_tls.rs:240-290",
+        "severity": "WARNING",
+        "claim": "The key=value tokenizer separates tokens with u8::is_ascii_whitespace, while tokio-postgres's Parser uses char::is_whitespace (Unicode White_Space, which also covers \\x0B vertical tab, U+0085, U+00A0 NBSP, U+2028, U+3000). Input: 'host=db<U+00A0>sslmode=require', where the NBSP is easy to pick up by copying from a web page or wiki. The tokenizer reads one pair, host with value 'db\\u00a0sslmode=require', keeps it, and resolves Prefer. tokio-postgres sees host=db and sslmode=require, and parse() then overwrites that with Prefer, so the connection is plaintext. The same applies to 'sslmode<NBSP>=require', which becomes the key 'sslmode\\u00a0' and is kept. Only sslmode values that tokio-postgres accepts (disable, prefer, require) get through; sslrootcert, sslcert and sslkey hit tokio-postgres's unknown-option error. The impact is a silent downgrade from require to prefer, but realistic input is not proven to reach it.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:240,247,251,258,282 (is_ascii_whitespace)",
+          "tokio-postgres-0.7.19/src/config.rs:848-850,894-902,916-923 (char::is_whitespace)",
+          "src/drivers/postgres.rs:60-64"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres_tls.rs:189-199",
+        "severity": "WARNING",
+        "claim": "split_url percent-decodes the key and value of every query pair, not only the TLS ones, and percent_decode errors on a malformed escape or on non-UTF-8 bytes. tokio-postgres leaves a bare '%' or '%zz' as literal text, and for host= it accepts non-UTF-8 socket paths through host_param. So URLs that were valid before are now refused with 'invalid postgres connection string', for example postgres://u@db/shop?application_name=100% or ?options=-c%20x%zz. That affects both source add (normalize_dsn) and sync of sources stored under v0.1. The change refuses rather than weakens anything, so it is a compatibility regression with no test.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:195-196,210-229",
+          "tokio-postgres-0.7.19/src/config.rs:1133-1137,1144-1155,1163-1167"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres_tls.rs:282-290",
+        "severity": "SUGGESTION",
+        "claim": "An unquoted value that ends in a backslash (for example password=abc\\) is now an error in every key, not only the TLS keys. tokio-postgres and libpq accept it and drop the lone backslash. A v0.1 source whose password ends in a backslash would stop parsing after this change. The same applies at line 272 in quoted values, but tokio-postgres also fails there (unterminated), so only the unquoted case is a regression.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:283-285",
+          "tokio-postgres-0.7.19/src/config.rs:925-928"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/drivers/postgres_tls.rs:216-219",
+        "severity": "SUGGESTION",
+        "claim": "percent_decode parses the two bytes after '%' with u8::from_str_radix, which accepts a leading '+'. So '%+f' decodes to 0x0F, where tokio-postgres's percent_encoding leaves it literal. No path to a dropped TLS option was found (the decoded byte cannot spell a TLS key that tokio-postgres would see differently), but the decoder does not match the one it claims to mirror ('as tokio-postgres would make it'). Checking both bytes with is_ascii_hexdigit would make it match.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:208-229"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/drivers/postgres_tls.rs:17-18",
+        "severity": "SUGGESTION",
+        "claim": "TLS_OPTIONS and the public is_tls_option are used only by a test. They duplicate the key list matched in Options::take (lines 164-170), so the two can drift apart without any check catching it.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:362-365",
+          "src/drivers/postgres_tls.rs:164-170",
+          "src/drivers/postgres_tls.rs:516-517"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/drivers/postgres_tls.rs in full: tokenizer, URL split, percent_decode, resolve and tests.",
+      "Read src/drivers/postgres.rs: parse() sets ssl_mode from Use; connect() refuses Use::Always or a client cert and uses NoTls otherwise.",
+      "Grepped src/drivers/mod.rs: the module declaration pub mod postgres_tls.",
+      "Read docs/playbook/works/postgres-tls/spec.md and decisions.md (postgres-tls-1..9) and checked resolve() against -5/-6/-7. Default prefer / verify-full with sslrootcert, require+sslrootcert = verify-ca, system only with verify-full, and the listed refusals all match.",
+      "Compared against tokio-postgres 0.7.19 config.rs Parser (lines 827-977) and UrlParser (lines 979-1168).",
+      "Error messages checked: every bail interpolates only constant key names or mode names, never a value, a path or the input (S2 holds for this module).",
+      "Read all seven odd/review-results/postgres-tls JSON records. Each is well-formed JSON with balanced structure and the expected binding/sweep fields.",
+      "Nothing was run (no cargo, no git); findings come from reading the code."
+    ]
+  }
+}

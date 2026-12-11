@@ -14,8 +14,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use tokio_postgres::config::SslMode;
 use tokio_postgres::{Client, Config, NoTls};
 
+use super::postgres_tls::{self, Split, Tls, Use};
 use super::{BoxFuture, Driver};
 use crate::model::{Column, ForeignKey, Snapshot, Table, TableKind};
 
@@ -44,19 +46,41 @@ impl Driver for PostgresDriver {
     }
 }
 
-/// Parses a connection string. The parse error can quote the input, so it is
+/// Parses a connection string: its TLS options (see `postgres_tls`) and the
+/// rest. The parse error of tokio-postgres can quote the input, so it is
 /// replaced, never shown.
-fn parse(dsn: &str) -> Result<Config> {
+fn parse(dsn: &str) -> Result<(Config, Tls)> {
     if dsn.trim().is_empty() {
         return Err(anyhow!("empty postgres connection string"));
     }
-    dsn.parse()
-        .map_err(|_| anyhow!("invalid postgres connection string"))
+    let Split { rest, tls } = postgres_tls::split(dsn)?;
+    let mut config: Config = rest
+        .parse()
+        .map_err(|_| anyhow!("invalid postgres connection string"))?;
+    // A second guard: had the split missed an sslmode that tokio-postgres
+    // still reads in the rest, overwriting it below could weaken the
+    // connection, so it is refused instead (tokio-postgres's default is
+    // prefer, so only a missed disable or require shows here).
+    if config.get_ssl_mode() != SslMode::Prefer {
+        bail!("sslmode could not be read from the connection string");
+    }
+    config.ssl_mode(match tls.use_tls {
+        Use::Never => SslMode::Disable,
+        Use::IfOffered => SslMode::Prefer,
+        Use::Always => SslMode::Require,
+    });
+    Ok((config, tls))
 }
 
 /// Connects without changing any session setting; see the module comment.
 async fn connect(dsn: &str) -> Result<Client> {
-    let mut config = parse(dsn)?;
+    let (mut config, tls) = parse(dsn)?;
+    if tls.use_tls == Use::Always || tls.client.is_some() {
+        bail!(
+            "sslmode={} is not available yet: this build has no TLS connector",
+            tls.mode_name()
+        );
+    }
     if config.get_application_name().is_none() {
         config.application_name("schemacard");
     }
