@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1282fc06705b8e6544b1e56cdd39dbf6b4dd60b3",
+    "head": "b64887f8019bed91147b0e5fddbe6dc26d229c44",
+    "diff_sha256": "73542f33c114fc493537df279d67393cbf6817fd50663d24a9847c3dfa5f224c",
+    "paths": [
+      ".claude/hooks/no-multiline-sd.py",
+      ".claude/hooks/test_no_multiline_sd.py",
+      "CLAUDE.md"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "1282fc06705b8e6544b1e56cdd39dbf6b4dd60b3",
+      "head": "b64887f8019bed91147b0e5fddbe6dc26d229c44",
+      "diff_sha256": "73542f33c114fc493537df279d67393cbf6817fd50663d24a9847c3dfa5f224c"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".claude/hooks/no-multiline-sd.py",
+        ".claude/hooks/test_no_multiline_sd.py",
+        "CLAUDE.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".claude/hooks/no-multiline-sd.py:33-54",
+        "severity": "WARNING",
+        "claim": "_join_continuations toggles its single-quote state on every apostrophe, including one inside double quotes, so after \"it's\" it keeps later backslash-newlines, which shlex returns as a lone newline token read as a separator; `sd \"it's\" \\<newline>  'it\\nis' f.md` gets through at head (the base joined and blocked it). Also after an apostrophe in a # comment. Rare false positive when the kept backslash-newline is inside a later double-quoted sd argument. Fix: track double quotes and toggle single only outside them.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:41-44",
+          ".claude/hooks/no-multiline-sd.py:96-100"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".claude/hooks/no-multiline-sd.py:41-50",
+        "severity": "SUGGESTION",
+        "claim": "ANSI-C quoting is not known: in $'a\\'b' the escaped quote closes the span in the function's view, so later backslash-newlines are kept and hide sd arguments (`sd $'it\\'s' \\<newline> 'a\\nb' f`). Rare.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:45"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".claude/hooks/no-multiline-sd.py:112-117",
+        "severity": "SUGGESTION",
+        "claim": "After a prefix word, a wrapped non-sd command with sd as a plain argument is read as sd: `xargs rg -n sd -e 'x\\ny' f`, `if rg -q sd 'a\\nb' f; then`, `time grep sd 'x\\ny'` are refused. Documented trade-off; false-positive risk, not a bypass.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:112-117",
+          ".claude/hooks/test_no_multiline_sd.py:48"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": ".claude/hooks/test_no_multiline_sd.py:57-59",
+        "severity": "SUGGESTION",
+        "claim": "No test has an apostrophe inside double quotes before a continuation, $'...\\'...', or a backslash-newline inside double quotes.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/test_no_multiline_sd.py:41-43,57-59"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the hook, the test script and CLAUDE.md line 10 in /home/labdrian/schemacard-worktrees/review-b64887f8019b",
+      "Traced shlex posix backslash-newline handling by hand",
+      "Nothing run"
+    ]
+  }
+}
