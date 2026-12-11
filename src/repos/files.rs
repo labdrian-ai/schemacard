@@ -147,16 +147,18 @@ pub fn list_folder(root: &Path, relative: &str) -> Result<Listing> {
         bail!("{} is not a folder", folder.relative);
     }
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(&folder.real)?.flatten() {
+    // An entry that cannot be read means the folder changed (a refresh
+    // removed the clone): the listing fails rather than come back short.
+    let changed = || anyhow::anyhow!("the clone changed while it was listed; list again");
+    for entry in std::fs::read_dir(&folder.real).map_err(|_| changed())? {
+        let entry = entry.map_err(|_| changed())?;
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
         if is_git(&name) {
             continue;
         }
-        let Ok(meta) = entry.path().symlink_metadata() else {
-            continue;
-        };
+        let meta = entry.path().symlink_metadata().map_err(|_| changed())?;
         let (kind, size) = if meta.file_type().is_symlink() {
             ("link", None)
         } else if meta.is_dir() {

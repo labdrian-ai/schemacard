@@ -483,8 +483,12 @@ impl CatalogServer {
     }
 
     #[tool(
-        description = "List a folder inside a repository's docs folder, with paths relative to the docs folder (at most 1000 entries). Uses a clone at most 5 minutes old, cloning again when it is older.",
-        annotations(read_only_hint = true, open_world_hint = true)
+        description = "List a folder inside a repository's docs folder, with paths relative to the docs folder (at most 1000 entries). Uses a clone at most 5 minutes old, cloning again when it is older; that fresh clone is the one the code tools read too.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
     )]
     async fn list_docs(
         &self,
@@ -501,8 +505,12 @@ impl CatalogServer {
     }
 
     #[tool(
-        description = "Read a UTF-8 text file inside a repository's docs folder (at most 256 KiB), with the commit it was read at. Paths never leave the docs folder. Uses a clone at most 5 minutes old.",
-        annotations(read_only_hint = true, open_world_hint = true)
+        description = "Read a UTF-8 text file inside a repository's docs folder (at most 256 KiB), with the commit it was read at. Paths never leave the docs folder. Uses a clone at most 5 minutes old, cloning again when it is older.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
     )]
     async fn read_doc(
         &self,
