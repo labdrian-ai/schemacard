@@ -43,3 +43,17 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build --release
+
+  # The live TLS tests: a throwaway CA and certificates made in the job, and
+  # a PostgreSQL 17 server that accepts only TLS over TCP.
+  tls:
+    runs-on: ubuntu-latest
+    env:
+      SCHEMACARD_TEST_PG_TLS_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start PostgreSQL with TLS
+        run: sh scripts/pg-tls.sh "$RUNNER_TEMP/pg-tls" 5433 >> "$GITHUB_ENV"
+      - run: cargo test --test postgres_tls
