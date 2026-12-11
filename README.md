@@ -183,6 +183,35 @@ What differs from libpq, on purpose:
 - A client key must be a regular file that other users cannot read, as in libpq: no group or other permission bits, except group read when root owns it (`0600`, or `0640` owned by root). The mode is checked on Unix only; on Windows, keep the key in a folder only you can open.
 - A failed connection names the mode and, for a TLS handshake failure, the reason (such as an unknown issuer or the names the certificate is valid for); it never prints the password, a certificate path or a key.
 
+## Code repositories
+
+Agents document a database better when they can read the code that uses it. Register the repositories next to the databases; agents then study a shallow clone of each branch over MCP and link what they learn to tables and columns, citing evidence.
+
+```sh
+# GitHub: a fine-grained token with read-only Contents (and Pull requests,
+# Issues and Actions for the forge tools), from a file or stdin.
+schemacard repo add shop-app --github acme/shop-app --branch main --token-file ~/.config/schemacard/gh-token
+
+# Bitbucket Cloud: a repository access token with read scopes (repository,
+# pull requests, issues, pipelines).
+schemacard repo add shop-etl --bitbucket acme/shop-etl --branch main --token-file - < bb-token
+
+# Any Git server over HTTPS; public repositories need no token.
+schemacard repo add shop-dbt --url https://git.acme.test/data/shop-dbt.git --branch main
+schemacard repo add private --url https://git.acme.test/x.git --branch main --username ci --token-file -
+
+schemacard repo test shop-app     # reads the branch head without cloning
+schemacard repo list              # study state: needs study, studied commit
+schemacard repo clone shop-app    # a fresh shallow clone, swapped in on success
+schemacard repo remove shop-app   # the repository, its clone and its links
+```
+
+Run `schemacard repo check` from cron once a day: it records each branch head without cloning and marks the repositories whose branch moved as needing study; a failed check keeps the previous head and makes the command fail. It also removes clones idle for 24 hours.
+
+- **Tokens** are sealed with the same key as connection strings and are never printed or returned. There is no flag that takes a token, so it stays out of the shell history and the process list. Use read-only tokens: schemacard only reads.
+- **Clones** are shallow, of one branch, made on demand, limited to about 5 minutes and 1 GiB, and kept in `repos/` beside the store (`--repos-dir`, `SCHEMACARD_REPOS_DIR`). That folder must be empty or made by schemacard: it holds a `.schemacard-clones` marker, and nothing is ever removed from a folder without it. A refresh clones again and swaps the new copy in only on success. Requests for the same repository share one clone.
+- **git** must be installed. It runs with no system, user or repository configuration, no credential helpers, no redirects, and only HTTPS; a stopped command (a limit, Ctrl-C, SIGTERM) kills git and its helpers.
+
 ## Connect an agent
 
 ### stdio
@@ -236,8 +265,32 @@ schemacard serve --http :8080 --token-file ~/.config/schemacard/http-token
 | `propose_description` | Proposes a description for a database, table or column. Stored as *proposed* until a person runs `schemacard review approve`. |
 | `record_note` | Attaches a free-form note to a database, table or column. |
 | `add_sample_query` | Attaches a sample query to a table or column. The SQL is stored, never executed. |
+| `list_repos` | Registered repositories with branch, clone, head and study state. |
+| `clone_repo` | Clones a repository's branch, or with `refresh` makes a fresh clone and swaps it in. |
+| `list_repo_folder` | A folder of the clone: folders first, relative paths, never `.git`, at most 1000 entries. |
+| `read_repo_file` | A UTF-8 file of the clone, at most 256 KiB, with the commit it was read at. |
+| `search_repo_code` | Literal search, case ignored: at most 5000 files and 200 matches, with flags when cut; binaries, links and files over 256 KiB are skipped. |
+| `mark_repo_studied` | Records the clone's commit as studied; refused without a clone made from the configured URL and branch. |
+| `link_code` | Links a file or folder to a table or column, with evidence (required): a line of the current clone, a catalog table, or a note. |
 
-Agents write catalog metadata only, and what they write is attributed as `agent:<name>`, so it never reads as a person's words. No tool connects to a source database, runs SQL, or returns a connection string.
+Agents write catalog metadata only, and what they write is attributed as `agent:<name>`, so it never reads as a person's words. No tool connects to a source database, runs SQL, or returns a connection string, a token or a server path.
+
+**Evidence and review.** Links are stored as *inferred* until a person runs `schemacard review approve L<id>` (*confirmed*) or `review reject L<id>` (*discarded*). A confirmed link is never overwritten: an agent's new text waits beside it as a proposal, with its own evidence. A discarded link, a rejected proposal and a rejected description come back only with evidence they did not cite before. `propose_description` takes evidence too. `review list` shows descriptions (`#id`) and links (`L<id>`) with their evidence.
+
+## Known limits
+
+- Clone operations are shared within one process, not across processes: `repo clone` and a running server may clone the same repository at once (each result is kept whole).
+- Clones left by a crash are recognized by the time in their folder name; a large jump of the system clock can delay or hasten their removal.
+- On Windows git's helper processes are not killed with it, and a signal ends the process without that cleanup.
+- A git that is starting while the process stops is waited for at most 2 seconds; one that takes longer to start can outlive the process.
+- Server paths are hidden in tool errors by replacing the repos folder's spellings; a path git prints in another form (quoted non-ASCII bytes) is not recognized.
+- A refresh can remove the old clone while a read of it runs; a search then fails and asks to run again, but a folder listing may come back short.
+- The one-repository-per-remote rule is checked by schemacard, not by the store, so two `repo add` at the same instant can both succeed.
+- For `--url` repositories a trailing `.git` is ignored when comparing remotes.
+- `review approve L<id>` confirms the text the link holds at that moment; an agent writing between `review list` and `approve` changes an inferred link's text.
+- A confirmed link can be replaced by a proposal, but not deleted, except by removing its repository. `review reject L<id>` on a confirmed link drops only its waiting proposal, though it prints "discarded".
+- On a confirmed link, only the last rejected proposal's text is remembered: an older rejected text can be proposed again with its old evidence, and evidence of any rejected proposal counts as already cited. Rejected evidence is kept, once per rejection.
+- Tool calls that read clones or check evidence do file work on the server's threads; very many at once slow the server.
 
 ## Security model
 
@@ -263,6 +316,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 
 - v0.1: PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
 - v0.2: TLS for PostgreSQL connections; prebuilt binaries, a container image and a Homebrew tap; the acme shop demo. See [CHANGELOG.md](CHANGELOG.md).
+- Unreleased: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables.
 - Next: more drivers behind the `Driver` trait (MySQL, BigQuery), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
 
 ## Development

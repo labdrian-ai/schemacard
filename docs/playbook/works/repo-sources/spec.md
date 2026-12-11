@@ -2,7 +2,7 @@
 
 Type: Feature that adds a technology (Define, Technology, Skills): the system `git` program for repositories.
 
-Status: accepted ([repo-sources-1](decisions.md)).
+Status: accepted ([repo-sources-1](decisions.md)); closed 2026-12-11.
 
 Delivery: commit directly to main, one commit per unit.
 
@@ -51,4 +51,4 @@ None new: `git` is driven through a few fixed commands.
 | U3 | Clone lifecycle: shallow clone, limits, swap, shared operation, idle removal; `repo clone` | Lifecycle tests | 1,4 | Done |
 | U4 | Code-study MCP tools and the CLI equivalents where useful | MCP tests per tool and limit | 2,3 | Done |
 | U5 | Evidence-backed links (store schema 3: links, evidence): `link_code`, evidence on `propose_description`, rejected-text memory, `review` of links, links in `describe_table` | Store and MCP tests | 1,3 | Done |
-| U6 | README (sources, tokens, tools, known limits), CHANGELOG, Dockerfile `git` | Reading; `scripts/image-smoke.sh` | 5 | Pending |
+| U6 | README (sources, tokens, tools, known limits), CHANGELOG, Dockerfile `git` | Reading; `scripts/image-smoke.sh` | 5 | Done |

@@ -2,7 +2,7 @@
 
 Type: Feature on the project's technology (Define); a bug fix.
 
-Status: accepted ([fix-broken-pipe-2](decisions.md)).
+Status: accepted ([fix-broken-pipe-2](decisions.md)); closed 2026-12-11.
 
 Delivery: commit directly to main, one commit per unit.
 

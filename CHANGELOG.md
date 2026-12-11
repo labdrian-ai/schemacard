@@ -4,6 +4,12 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- Code repositories: `schemacard repo add|list|test|check|clone|remove` for GitHub, Bitbucket Cloud and any Git server over HTTPS. Tokens are sealed with the existing key and never printed. `repo test` and `repo check` read the branch head without cloning; `repo check` is meant for cron and marks repositories whose branch moved as needing study. Clones are shallow, made on demand, limited to about 5 minutes and 1 GiB, swapped in only on success, and removed after 24 hours idle. Requires `git`.
+- MCP tools to study code: `list_repos`, `clone_repo`, `list_repo_folder`, `read_repo_file`, `search_repo_code` and `mark_repo_studied`, with paths kept inside the clone and `.git` never read.
+- Evidence-backed links: `link_code` links a file or folder to a table or column and requires evidence (a line of the current clone, a catalog table, or a note). Links are inferred until reviewed; confirmed links are never overwritten; discarded links and rejected texts come back only with new evidence. `propose_description` accepts evidence, `describe_table` lists code links, and `review` handles links by `L<id>`.
+
 ### Changed
 
 - The store's schema moves to a new version the first time this version opens it; earlier versions then refuse the store. Back up the store file before upgrading if you may go back.
