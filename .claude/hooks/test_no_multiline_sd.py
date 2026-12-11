@@ -38,6 +38,16 @@ cases = [
     # A here-string or redirection target is not an sd argument.
     ("sd 'a' 'b' <<< \"x\ny\"", False),
     ("sd 'a' 'b' f > \"out\nfile\"", False),
+    # A backslash-newline continues the same command.
+    ("sd 'foo' \\\n  'bar\\nbaz' f.rs", True),
+    ("sd -F 'a' \\\n  'b' f.rs", False),
+    # Combined shell flags still run a script.
+    ("bash -lc \"sd 'a\\nb' c f\"", True),
+    ("sh -ec 'sd x y f'", False),
+    # An argument word named sd is not the sd command.
+    ("rg -n sd -e 'x\\ny' f", False),
+    ("echo sd 'a\nb'", False),
+    ("xargs -0 sd 'a\nb' c", True),
     # Payloads that are not what Claude Code sends are let through.
     (None, False),
 ]
