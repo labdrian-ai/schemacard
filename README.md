@@ -1,5 +1,9 @@
 # schemacard
 
+[![CI](https://github.com/labdrian-ai/schemacard/actions/workflows/ci.yml/badge.svg)](https://github.com/labdrian-ai/schemacard/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/labdrian-ai/schemacard)](https://github.com/labdrian-ai/schemacard/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A self-hosted knowledge service for your databases, served to AI agents over [MCP](https://modelcontextprotocol.io).
 
 schemacard connects **read-only** to the databases you register, records their structure (schemas, tables, views, columns, keys, relationships), and keeps what people and agents know about them: descriptions, a business glossary, notes and sample queries. Agents query that catalog through MCP tools, over stdio or streamable HTTP. They never get credentials and never run SQL through schemacard.
@@ -10,9 +14,63 @@ One binary, one SQLite file of its own, MIT licensed.
 
 Agents that write SQL or answer data questions fail on the same things people do: which table holds what, how two tables join, what "active customer" means here, and which column is a trap. That knowledge usually lives in a few heads. schemacard keeps it next to the schema, lets agents read it, and lets them propose additions that a person approves.
 
+## Install
+
+**Prebuilt binary.** Each [release](https://github.com/labdrian-ai/schemacard/releases/latest) has an archive per platform, holding the binary, LICENSE and this README, and a `SHA256SUMS` file:
+
+| Platform | Archive |
+|----------|---------|
+| Linux x86_64 (static, musl) | `schemacard-v0.2.0-x86_64-unknown-linux-musl.tar.gz` |
+| Linux arm64 (static, musl) | `schemacard-v0.2.0-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Apple silicon | `schemacard-v0.2.0-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `schemacard-v0.2.0-x86_64-apple-darwin.tar.gz` |
+| Windows x86_64 | `schemacard-v0.2.0-x86_64-pc-windows-msvc.zip` |
+
+```sh
+v=v0.2.0 t=x86_64-unknown-linux-musl
+curl -fsSLO "https://github.com/labdrian-ai/schemacard/releases/download/$v/schemacard-$v-$t.tar.gz"
+curl -fsSLO "https://github.com/labdrian-ai/schemacard/releases/download/$v/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS          # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+tar -xzf "schemacard-$v-$t.tar.gz"
+install "schemacard-$v-$t/schemacard" ~/.local/bin/
+```
+
+The binaries are not signed: on macOS, a binary downloaded with a browser needs `xattr -d com.apple.quarantine schemacard` (curl downloads are not quarantined).
+
+**Homebrew** (macOS and Linux):
+
+```sh
+brew install labdrian-ai/tap/schemacard
+```
+
+**Docker** (`linux/amd64`, `linux/arm64`): the image runs as a non-root user and keeps the store and the key in the `/data` volume.
+
+```sh
+docker run --rm -v schemacard:/data ghcr.io/labdrian-ai/schemacard init
+docker run --rm -v schemacard:/data -v "$PWD/examples:/examples:ro" \
+  ghcr.io/labdrian-ai/schemacard source add shop --driver sqlite --dsn /examples/acme.db
+docker run --rm -v schemacard:/data -v "$PWD/examples:/examples:ro" ghcr.io/labdrian-ai/schemacard sync
+# The default command serves MCP over HTTP on port 8080 and refuses to start without a token:
+export SCHEMACARD_HTTP_TOKEN=$(openssl rand -hex 32)
+docker run --rm -p 127.0.0.1:8080:8080 -e SCHEMACARD_HTTP_TOKEN \
+  -v schemacard:/data -v "$PWD/examples:/examples:ro" ghcr.io/labdrian-ai/schemacard
+```
+
+Mount each SQLite file at the same path for `source add`, `sync` and `serve`. The default command accepts the Host headers `localhost`, `127.0.0.1` and `::1`; arguments after the image name replace the whole command, so to serve other names pass all of it, for example `serve --http 0.0.0.0:8080 --allowed-host catalog.internal`. A token passed with `-e` shows in `docker inspect`; on a shared host, mount a file and pass `--token-file`. A bind mount instead of a named volume must be writable by uid `10001`. Back the volume up: without its key, stored connection strings cannot be read.
+
+**From source** (Rust 1.89 or later):
+
+```sh
+cargo install --locked --git https://github.com/labdrian-ai/schemacard
+```
+
 ## Quickstart in 2 minutes
 
 The repository ships a small demo database, [`examples/acme.db`](examples/acme.db): a fictional acme shop with customers, products, orders and order items, built from [`examples/acme.sql`](examples/acme.sql).
+
+![The quickstart in a terminal](docs/quickstart.gif)
+
+The recording is also in asciinema format, [`docs/quickstart.cast`](docs/quickstart.cast) (`asciinema play docs/quickstart.cast`), made with [`scripts/demo-quickstart.sh`](scripts/demo-quickstart.sh).
 
 **1. Catalog the demo database.**
 
@@ -204,7 +262,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 ## Roadmap
 
 - v0.1: PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
-- Since v0.1: TLS for PostgreSQL connections.
+- v0.2: TLS for PostgreSQL connections; prebuilt binaries, a container image and a Homebrew tap; the acme shop demo. See [CHANGELOG.md](CHANGELOG.md).
 - Next: more drivers behind the `Driver` trait (MySQL, BigQuery), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
 
 ## Development
