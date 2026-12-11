@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "91df55b91de2c366c38cf14f86a2d1ff5b5cdcf4",
+    "head": "903926ee5933d356f3930410284d0e523bed84dc",
+    "diff_sha256": "9263602969e58fcdcced1e9f7583bfcd6d10179a4a3149dd4c1efcc823f79f1d",
+    "paths": [
+      "odd/review-results/s3-source/91df55b91de2-1.sweep.json",
+      "odd/review-results/s3-source/91df55b91de2-2.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 91df55b 903926e",
+        "result": "pass",
+        "output": "odd/review-results/s3-source/91df55b91de2-1.sweep.json\nodd/review-results/s3-source/91df55b91de2-2.exempt.json (both paths under odd/review-results/s3-source/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 903926e --format=%B -s",
+        "result": "pass",
+        "output": "chore: the review records of the s3-source closing commit\n\nRisk: none\n(contains the line 'Risk: none'; no Co-Authored-By or AI attribution)"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard; python3 -I -m json.tool odd/review-results/s3-source/91df55b91de2-1.sweep.json > /dev/null; python3 -I -m json.tool odd/review-results/s3-source/91df55b91de2-2.exempt.json > /dev/null",
+        "result": "pass",
+        "output": "ok odd/review-results/s3-source/91df55b91de2-1.sweep.json\nok odd/review-results/s3-source/91df55b91de2-2.exempt.json (both exited 0)"
+      }
+    ]
+  }
+}
