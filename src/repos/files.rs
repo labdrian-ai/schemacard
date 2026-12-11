@@ -29,6 +29,12 @@ pub struct Inside {
     pub real: PathBuf,
 }
 
+/// The `.git` folder, in any case: macOS and Windows file systems ignore
+/// case, so `.GIT` would reach it there.
+fn is_git(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".git")
+}
+
 /// Checks `relative` ("" or "." for the root) against the clone at `root`.
 pub fn resolve(root: &Path, relative: &str) -> Result<Inside> {
     let trimmed = relative.trim();
@@ -41,7 +47,7 @@ pub fn resolve(root: &Path, relative: &str) -> Result<Inside> {
             Component::CurDir => {}
             Component::Normal(part) => {
                 let part = part.to_str().context("the path is not UTF-8")?;
-                if part == ".git" {
+                if is_git(part) {
                     bail!("the .git folder is not readable");
                 }
                 parts.push(part.to_string());
@@ -59,11 +65,10 @@ pub fn resolve(root: &Path, relative: &str) -> Result<Inside> {
     if !real.starts_with(&root_real) {
         bail!("{} leads outside the repository", parts.join("/"));
     }
-    if real
-        .strip_prefix(&root_real)
-        .ok()
-        .is_some_and(|rest| rest.components().any(|c| c.as_os_str() == ".git"))
-    {
+    if real.strip_prefix(&root_real).ok().is_some_and(|rest| {
+        rest.components()
+            .any(|c| c.as_os_str().to_str().is_some_and(is_git))
+    }) {
         bail!("the .git folder is not readable");
     }
     Ok(Inside {
@@ -101,7 +106,7 @@ pub fn list_folder(root: &Path, relative: &str) -> Result<Listing> {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if name == ".git" {
+        if is_git(&name) {
             continue;
         }
         let Ok(meta) = entry.path().symlink_metadata() else {
@@ -188,8 +193,8 @@ pub struct SearchResult {
 /// Links, binary files (a NUL byte, or not UTF-8) and files over
 /// `MAX_FILE_BYTES` are skipped.
 pub fn search(root: &Path, relative: &str, query: &str) -> Result<SearchResult> {
-    let query = query.trim();
-    if query.is_empty() {
+    // Literal: spaces around the text are part of it.
+    if query.trim().is_empty() {
         bail!("the query is empty");
     }
     if query.chars().count() > MAX_QUERY_CHARS {
@@ -205,31 +210,37 @@ pub fn search(root: &Path, relative: &str, query: &str) -> Result<SearchResult> 
         files_capped: false,
         matches_capped: false,
     };
+    // A file or folder that cannot be read fails the search, so a partial
+    // result (a refresh removing the clone meanwhile) is never reported as
+    // complete.
+    let changed = || anyhow::anyhow!("the clone changed while it was searched; search again");
     let mut pending = vec![start.real];
     let mut files = Vec::new();
     'walk: while let Some(dir) = pending.pop() {
-        let Ok(meta) = dir.symlink_metadata() else {
-            continue;
-        };
+        let meta = dir.symlink_metadata().map_err(|_| changed())?;
         if meta.is_file() {
             files.push(dir);
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut children: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        let mut children = std::fs::read_dir(&dir)
+            .map_err(|_| changed())?
+            .map(|e| e.map(|e| e.path()))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|_| changed())?;
         children.sort();
-        // Reversed, so popping walks in name order.
-        for child in children.into_iter().rev() {
-            if child.file_name().is_some_and(|n| n == ".git") {
+        let mut folders = Vec::new();
+        // Files in name order, so a capped search keeps the first ones.
+        for child in children {
+            if child
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_git)
+            {
                 continue;
             }
-            let Ok(meta) = child.symlink_metadata() else {
-                continue;
-            };
+            let meta = child.symlink_metadata().map_err(|_| changed())?;
             if meta.is_dir() {
-                pending.push(child);
+                folders.push(child);
             } else if meta.is_file() {
                 if files.len() >= MAX_SEARCH_FILES {
                     result.files_capped = true;
@@ -238,18 +249,16 @@ pub fn search(root: &Path, relative: &str, query: &str) -> Result<SearchResult> 
                 files.push(child);
             }
         }
+        // Reversed, so popping walks the folders in name order.
+        pending.extend(folders.into_iter().rev());
     }
     files.sort();
     for file in files {
-        let Ok(meta) = file.symlink_metadata() else {
-            continue;
-        };
+        let meta = file.symlink_metadata().map_err(|_| changed())?;
         if meta.len() > MAX_FILE_BYTES {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&file) else {
-            continue;
-        };
+        let bytes = std::fs::read(&file).map_err(|_| changed())?;
         if bytes.contains(&0) {
             continue;
         }

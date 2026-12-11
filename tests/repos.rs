@@ -369,8 +369,9 @@ fn clone_and_remove_keep_the_clone_folder_in_step() {
     // local transports; the CLI allows https only.
     let repos_dir = ws.path("clones");
     // A clone folder left from an earlier clone, named as schemacard names
-    // them; removal deletes it.
+    // them, in a folder schemacard marked as its own; removal deletes it.
     std::fs::create_dir_all(repos_dir.join("1").join("1700000000000-1")).unwrap();
+    std::fs::write(repos_dir.join(".schemacard-clones"), "").unwrap();
     let url = "https://127.0.0.1:1/acme/shop.git";
     ws.ok(
         &["repo", "add", "shop", "--url", url, "--branch", "main"],
@@ -406,11 +407,45 @@ fn clone_and_remove_keep_the_clone_folder_in_step() {
     assert!(!repos_dir.join("1").exists());
 }
 
-/// Ctrl-C on a repository command stops git too: git runs in a process
-/// group of its own, so the command must kill it on the way out.
+/// A --repos-dir that schemacard did not mark loses nothing, even a
+/// folder named as a clone folder, and no clone is made into it.
+#[test]
+fn a_folder_of_the_users_own_is_left_alone() {
+    let ws = Workspace::new();
+    let repos_dir = ws.path("mine");
+    let theirs = repos_dir.join("1").join("1700000000000-1");
+    std::fs::create_dir_all(&theirs).unwrap();
+    let url = "https://127.0.0.1:1/acme/shop.git";
+    ws.ok(
+        &["repo", "add", "shop", "--url", url, "--branch", "main"],
+        None,
+    );
+    let dir = repos_dir.to_str().unwrap();
+    let out = ws.run(&["--repos-dir", dir, "repo", "clone", "shop"], None);
+    assert!(!out.status.success());
+    assert!(
+        common::stderr(&out).contains("did not make"),
+        "{}",
+        common::stderr(&out)
+    );
+    ws.ok(&["--repos-dir", dir, "repo", "remove", "shop"], None);
+    assert!(theirs.exists());
+    assert!(!repos_dir.join(".schemacard-clones").exists());
+}
+
+/// Ctrl-C and SIGTERM on a repository command stop git too: git runs in a
+/// process group of its own, so the command must kill it on the way out.
+/// The command then exits as killed by the signal (128 + its number).
 #[cfg(unix)]
 #[test]
 fn an_interrupted_repo_command_leaves_no_git_behind() {
+    for (signal, code, text) in [("-INT", 130, "interrupted"), ("-TERM", 143, "terminated")] {
+        interrupt_repo_test(signal, code, text);
+    }
+}
+
+#[cfg(unix)]
+fn interrupt_repo_test(signal: &str, code: i32, text: &str) {
     use std::process::{Command, Stdio};
     // Accepts and never answers, so git waits in the TLS handshake.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -449,14 +484,14 @@ fn an_interrupted_repo_command_leaves_no_git_behind() {
     let pid = child.id().to_string();
     assert!(
         Command::new("kill")
-            .args(["-INT", &pid])
+            .args([signal, &pid])
             .status()
             .unwrap()
             .success()
     );
     let out = child.wait_with_output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("interrupted"));
+    assert_eq!(out.status.code(), Some(code), "{signal}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains(text));
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!running(&url), "git was left running");
 }

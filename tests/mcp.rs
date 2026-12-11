@@ -252,6 +252,45 @@ async fn repository_tools_clone_read_search_and_mark_studied() {
     assert_eq!(marked["studied_commit"], commit);
     let (_, listed) = call(&client, "list_repos", json!({})).await;
     assert_eq!(listed[0]["studied_commit"], commit);
+
+    let long = "x".repeat(201);
+    let (err, text) = call(
+        &client,
+        "search_repo_code",
+        json!({"repo": "models", "query": long}),
+    )
+    .await;
+    assert!(err && text.as_str().unwrap().contains("200"), "{text}");
+    let (err, _) = call(
+        &client,
+        "read_repo_file",
+        json!({"repo": "models", "path": ".GIT/config"}),
+    )
+    .await;
+    assert!(err, ".git in another case is not readable");
+
+    let (err, refreshed) = call(
+        &client,
+        "clone_repo",
+        json!({"repo": "models", "refresh": true}),
+    )
+    .await;
+    assert!(!err, "{refreshed}");
+    assert_eq!(refreshed["fresh"], true);
+
+    // An error that names the server's folders shows them as <repos folder>.
+    std::fs::remove_dir_all(clones.join("1")).unwrap();
+    std::fs::write(clones.join("1"), "in the way").unwrap();
+    let (err, text) = call(
+        &client,
+        "clone_repo",
+        json!({"repo": "models", "refresh": true}),
+    )
+    .await;
+    let text = text.as_str().unwrap().to_string();
+    assert!(err, "{text}");
+    assert!(text.contains("<repos folder>"), "{text}");
+    assert!(!text.contains(dir.path().to_str().unwrap()), "{text}");
 }
 
 #[tokio::test]

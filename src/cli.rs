@@ -299,20 +299,36 @@ async fn until_interrupted<T>(work: impl std::future::Future<Output = Result<T>>
         let mut interrupt = listen(SignalKind::interrupt(), libc::SIGINT)?;
         let mut term = listen(SignalKind::terminate(), libc::SIGTERM)?;
         let mut hangup = listen(SignalKind::hangup(), libc::SIGHUP)?;
-        tokio::select! {
-            result = work => result,
-            _ = received(&mut interrupt) => bail!("interrupted"),
-            _ = received(&mut term) => bail!("terminated"),
-            _ = received(&mut hangup) => bail!("hung up"),
-        }
+        let mut quit = listen(SignalKind::quit(), libc::SIGQUIT)?;
+        let mut work = Box::pin(work);
+        let (number, what) = tokio::select! {
+            result = &mut work => return result,
+            _ = received(&mut interrupt) => (libc::SIGINT, "interrupted"),
+            _ = received(&mut term) => (libc::SIGTERM, "terminated"),
+            _ = received(&mut hangup) => (libc::SIGHUP, "hung up"),
+            _ = received(&mut quit) => (libc::SIGQUIT, "quit"),
+        };
+        stop_after_signal(work, number, what)
     }
     #[cfg(not(unix))]
     {
+        let mut work = Box::pin(work);
         tokio::select! {
-            result = work => result,
-            _ = tokio::signal::ctrl_c() => bail!("interrupted"),
+            result = &mut work => return result,
+            _ = tokio::signal::ctrl_c() => {}
         }
+        stop_after_signal(work, 2, "interrupted")
     }
+}
+
+/// Drops the work, which kills the git commands it runs, then exits as a
+/// shell expects of a process stopped by a signal (128 + its number), so a
+/// script looping over repositories stops too. Exiting here also spares
+/// the wait for a blocking stdin read when the runtime is dropped.
+fn stop_after_signal<W>(work: W, number: i32, what: &str) -> ! {
+    drop(work);
+    eprintln!("error: {what}");
+    std::process::exit(128 + number)
 }
 
 /// True when the process started with `number` ignored, as `nohup` does
@@ -387,7 +403,7 @@ impl Paths {
         crate::repos::service::Repos::new(
             store,
             cipher,
-            crate::repos::git::Git::new(&dir.join(".git-config")),
+            crate::repos::git::Git::new(&dir.join(crate::repos::service::GIT_SETTINGS_DIR)),
             dir,
         )
     }

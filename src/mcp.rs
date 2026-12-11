@@ -215,6 +215,29 @@ impl CatalogServer {
             .ok_or_else(|| anyhow::anyhow!("code repositories are not available in this server"))
     }
 
+    /// Like `respond`, for the repository tools: an error never shows the
+    /// server's repos folder (an IO error, or git's own message, can name
+    /// it); it reads `<repos folder>` instead.
+    fn respond_repo<T: Serialize>(&self, result: Result<T>) -> Result<CallToolResult, ErrorData> {
+        let Err(e) = result else {
+            return respond(result);
+        };
+        let mut text = format!("{e:#}");
+        if let Some(repos) = &self.repos {
+            let dir = repos.clones_dir();
+            let mut spellings = vec![dir.to_string_lossy().into_owned()];
+            if let Ok(real) = dir.canonicalize() {
+                spellings.push(real.to_string_lossy().into_owned());
+            }
+            // Longest first, so a spelling inside another is not left half done.
+            spellings.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            for spelling in spellings.iter().filter(|s| !s.is_empty()) {
+                text = text.replace(spelling.as_str(), "<repos folder>");
+            }
+        }
+        Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
+    }
+
     /// Runs a read of the current clone off the async threads.
     async fn read_clone<T: Serialize + Send + 'static>(
         &self,
@@ -263,7 +286,7 @@ impl CatalogServer {
             };
             repos.clone_repo(&p.repo, max_age).await
         };
-        respond(result.await)
+        self.respond_repo(result.await)
     }
 
     #[tool(
@@ -275,7 +298,7 @@ impl CatalogServer {
         Parameters(p): Parameters<RepoPathParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let path = p.path.unwrap_or_default();
-        respond(
+        self.respond_repo(
             self.read_clone(p.repo, move |root| files::list_folder(root, &path))
                 .await,
         )
@@ -290,7 +313,7 @@ impl CatalogServer {
         Parameters(p): Parameters<RepoFileParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let path = p.path;
-        respond(
+        self.respond_repo(
             self.read_clone(p.repo, move |root| files::read_file(root, &path))
                 .await,
         )
@@ -306,7 +329,7 @@ impl CatalogServer {
     ) -> Result<CallToolResult, ErrorData> {
         let path = p.path.unwrap_or_default();
         let query = p.query;
-        respond(
+        self.respond_repo(
             self.read_clone(p.repo, move |root| files::search(root, &path, &query))
                 .await,
         )
@@ -320,7 +343,7 @@ impl CatalogServer {
         &self,
         Parameters(p): Parameters<RepoParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        respond(self.repos().and_then(|r| r.mark_studied(&p.repo)))
+        self.respond_repo(self.repos().and_then(|r| r.mark_studied(&p.repo)))
     }
 
     #[tool(

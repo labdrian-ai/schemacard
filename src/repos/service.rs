@@ -163,7 +163,11 @@ impl Repos {
         let mut last_done = op.lock().await;
         let repo = self.record(name)?;
         if let Some(clone) = self.usable_clone(&repo)? {
-            let shared = last_done.as_ref().is_some_and(|l| l.at >= asked);
+            // Only a successful clone made while this request waited counts
+            // as its answer; a failed one falls to the check below.
+            let shared = last_done
+                .as_ref()
+                .is_some_and(|l| l.at >= asked && l.error.is_none());
             let fresh = match max_age {
                 Some(max_age) => lock(&self.store)?
                     .clone_age_seconds(repo.id)?
@@ -187,14 +191,9 @@ impl Repos {
         }
 
         let auth = self.auth(&repo)?;
+        self.claim_clones_dir()?;
         let parent = self.clones_dir.join(repo.id.to_string());
         crate::crypto::create_private_dir(&parent)?;
-        // Marks the folder as schemacard's: nothing is ever removed from a
-        // clones directory without it.
-        let marker = self.clones_dir.join(OWNER_MARKER);
-        if !marker.exists() {
-            std::fs::write(&marker, b"clones made by schemacard; removed when idle\n")?;
-        }
         self.attempts
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dest = parent.join(format!("{}-{}", now_millis(), rand::random::<u32>()));
@@ -332,14 +331,19 @@ impl Repos {
                 }
                 // Read now, not before the loop: a clone recorded meanwhile
                 // is current.
+                // Compared by folder name: the folder is under this id, and
+                // names are unique, so another spelling of the clones
+                // directory (a link, a relative --db) cannot hide the clone.
                 let current = lock(&self.store)?
                     .repo_records()?
                     .into_iter()
                     .find(|r| r.id == id)
                     .and_then(|r| r.clone.map(|c| PathBuf::from(c.path)));
-                if current.as_deref() != Some(child.as_path())
-                    && self.remove_folder(&child.to_string_lossy())
-                {
+                let is_current = current
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| Some(name) == child.file_name());
+                if !is_current && self.remove_folder(&child.to_string_lossy()) {
                     removed += 1;
                 }
             }
@@ -400,6 +404,32 @@ impl Repos {
             })
     }
 
+    /// Makes the clones directory schemacard's before the first clone: it
+    /// is created, or it is empty but for git's private settings folder,
+    /// and then gets the marker. A folder that already holds anything else
+    /// is refused, so cleaning never reaches files schemacard did not make.
+    fn claim_clones_dir(&self) -> Result<()> {
+        let marker = self.clones_dir.join(OWNER_MARKER);
+        if marker.is_file() {
+            return Ok(());
+        }
+        crate::crypto::create_private_dir(&self.clones_dir)
+            .map_err(|_| anyhow!("the repos folder cannot be created"))?;
+        let foreign = std::fs::read_dir(&self.clones_dir)
+            .map_err(|_| anyhow!("the repos folder cannot be read"))?
+            .flatten()
+            .any(|e| e.file_name() != GIT_SETTINGS_DIR);
+        if foreign {
+            bail!(
+                "the repos folder holds files schemacard did not make and has no {OWNER_MARKER} file; \
+                 point --repos-dir at an empty folder"
+            );
+        }
+        std::fs::write(&marker, b"clones made by schemacard; removed when idle\n")
+            .map_err(|_| anyhow!("the repos folder cannot be written"))?;
+        Ok(())
+    }
+
     /// Deletes a clone folder, but only one that `is_clone_folder`.
     fn remove_folder(&self, path: &str) -> bool {
         if !self.clones_dir.join(OWNER_MARKER).is_file() {
@@ -430,10 +460,15 @@ impl Repos {
 /// by no repository, is left from a crash and removed.
 const ORPHAN_MARGIN: Duration = Duration::from_secs(10 * 60);
 
-/// The file that marks a clones directory as schemacard's. Without it no
-/// folder there is removed, so a --repos-dir pointed at a folder of the
-/// user's own never loses anything.
+/// The file that marks a clones directory as schemacard's. It is written
+/// only into a folder schemacard made or found empty (see
+/// `claim_clones_dir`), and without it no folder there is removed, so a
+/// --repos-dir pointed at a folder of the user's own never loses anything.
 const OWNER_MARKER: &str = ".schemacard-clones";
+
+/// The folder of git's private settings inside the clones directory (see
+/// `Paths::repos` in the CLI).
+pub const GIT_SETTINGS_DIR: &str = ".git-config";
 
 /// How the last clone of a repository ended, for requests that waited.
 #[derive(Debug)]
@@ -804,6 +839,11 @@ mod tests {
         let repos = repos_for(&repo.url, repo.dir.path());
         let theirs = repos.clones_dir().join("12").join("20240101-1");
         std::fs::create_dir_all(&theirs).unwrap();
+        assert_eq!(repos.remove_idle(Duration::ZERO).await.unwrap(), 0);
+        // A clone does not make the folder schemacard's: it is refused.
+        let err = repos.clone_repo("shop", None).await.unwrap_err();
+        assert!(format!("{err:#}").contains("did not make"), "{err:#}");
+        assert!(!repos.clones_dir().join(OWNER_MARKER).exists());
         assert_eq!(repos.remove_idle(Duration::ZERO).await.unwrap(), 0);
         assert!(theirs.exists());
     }
