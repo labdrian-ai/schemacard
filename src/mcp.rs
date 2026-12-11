@@ -17,8 +17,8 @@ use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 
 use crate::joinpath;
-use crate::repos::files;
 use crate::repos::service::Repos;
+use crate::repos::{files, forge};
 use crate::store::Store;
 use crate::sync::lock;
 
@@ -29,7 +29,8 @@ joins and glossary_lookup for business terms. Objects are referenced as table, s
 source:schema.table; pass source when a name exists in more than one database. You cannot run SQL \
 here. Share what you learn with propose_description, record_note and add_sample_query. \
 Code repositories: list_repos, clone_repo, then list_repo_folder, read_repo_file and \
-search_repo_code; mark_repo_studied when you have studied one.";
+search_repo_code; mark_repo_studied when you have studied one. For GitHub and Bitbucket repositories, \
+follow development with list_pull_requests, list_issues and list_ci_runs (read-only).";
 
 #[derive(Clone)]
 pub struct CatalogServer {
@@ -78,6 +79,48 @@ pub struct RepoSearchParams {
     pub query: String,
     #[schemars(description = "Only search under this folder, relative to the root")]
     pub path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ForgeListParams {
+    #[schemars(description = "Repository name, as list_repos gives it (GitHub or Bitbucket)")]
+    pub repo: String,
+    #[schemars(description = "open (default), closed or all")]
+    pub state: Option<String>,
+    #[schemars(description = "Page number from 1 (default 1, at most 1000)")]
+    pub page: Option<u32>,
+    #[schemars(description = "Items per page, 1-50 (default 20)")]
+    pub per_page: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ForgeItemParams {
+    #[schemars(description = "Repository name, as list_repos gives it (GitHub or Bitbucket)")]
+    pub repo: String,
+    #[schemars(description = "The pull request's or issue's number")]
+    pub number: u64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RunListParams {
+    #[schemars(description = "Repository name, as list_repos gives it (GitHub or Bitbucket)")]
+    pub repo: String,
+    #[schemars(description = "Only runs of this branch (GitHub only)")]
+    pub branch: Option<String>,
+    #[schemars(description = "Page number from 1 (default 1, at most 1000)")]
+    pub page: Option<u32>,
+    #[schemars(description = "Items per page, 1-50 (default 20)")]
+    pub per_page: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RunParams {
+    #[schemars(description = "Repository name, as list_repos gives it (GitHub or Bitbucket)")]
+    pub repo: String,
+    #[schemars(
+        description = "The run's id as list_ci_runs gives it: a number on GitHub, a {uuid} on Bitbucket"
+    )]
+    pub id: String,
 }
 
 /// A clone's reply carries the commit it was read at.
@@ -393,6 +436,101 @@ impl CatalogServer {
         Parameters(p): Parameters<RepoParams>,
     ) -> Result<CallToolResult, ErrorData> {
         self.respond_repo(self.repos().and_then(|r| r.mark_studied(&p.repo)))
+    }
+
+    #[tool(
+        description = "List a GitHub or Bitbucket repository's pull requests, newest first, one page at a time (has_more says whether another page exists): number, title, state, author, branches and times. Read one with read_pull_request.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_pull_requests(
+        &self,
+        Parameters(p): Parameters<ForgeListParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = async {
+            let state = forge::State::parse(p.state.as_deref())?;
+            let page = forge::PageRequest::new(p.page, p.per_page)?;
+            let (forge, target) = self.repos()?.forge_target(&p.repo)?;
+            forge.list_pull_requests(&target, state, page).await
+        };
+        self.respond_repo(result.await)
+    }
+
+    #[tool(
+        description = "Read one pull request of a GitHub or Bitbucket repository, with its description (cut at 16 KiB; body_truncated says so), branches and commits.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn read_pull_request(
+        &self,
+        Parameters(p): Parameters<ForgeItemParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = async {
+            let (forge, target) = self.repos()?.forge_target(&p.repo)?;
+            forge.read_pull_request(&target, p.number).await
+        };
+        self.respond_repo(result.await)
+    }
+
+    #[tool(
+        description = "List a GitHub or Bitbucket repository's issues, one page at a time (has_more says whether another page exists). On GitHub pull requests are left out, so a page can hold fewer items. Read one with read_issue.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_issues(
+        &self,
+        Parameters(p): Parameters<ForgeListParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = async {
+            let state = forge::State::parse(p.state.as_deref())?;
+            let page = forge::PageRequest::new(p.page, p.per_page)?;
+            let (forge, target) = self.repos()?.forge_target(&p.repo)?;
+            forge.list_issues(&target, state, page).await
+        };
+        self.respond_repo(result.await)
+    }
+
+    #[tool(
+        description = "Read one issue of a GitHub or Bitbucket repository, with its text (cut at 16 KiB; body_truncated says so).",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn read_issue(
+        &self,
+        Parameters(p): Parameters<ForgeItemParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = async {
+            let (forge, target) = self.repos()?.forge_target(&p.repo)?;
+            forge.read_issue(&target, p.number).await
+        };
+        self.respond_repo(result.await)
+    }
+
+    #[tool(
+        description = "List a repository's CI runs, newest first, one page at a time: GitHub Actions workflow runs or Bitbucket Pipelines, with status, conclusion, branch and commit.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_ci_runs(
+        &self,
+        Parameters(p): Parameters<RunListParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = async {
+            let page = forge::PageRequest::new(p.page, p.per_page)?;
+            let (forge, target) = self.repos()?.forge_target(&p.repo)?;
+            forge.list_ci_runs(&target, p.branch.as_deref(), page).await
+        };
+        self.respond_repo(result.await)
+    }
+
+    #[tool(
+        description = "Read one CI run of a GitHub or Bitbucket repository by the id list_ci_runs gives. Logs and artifacts are not read.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn read_ci_run(
+        &self,
+        Parameters(p): Parameters<RunParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = async {
+            let (forge, target) = self.repos()?.forge_target(&p.repo)?;
+            forge.read_ci_run(&target, &p.id).await
+        };
+        self.respond_repo(result.await)
     }
 
     #[tool(

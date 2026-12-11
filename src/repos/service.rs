@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 
+use super::forge::{Forge, Target};
 use super::git::{Auth, CloneLimits, Git, Probe};
 use crate::crypto::Cipher;
 use crate::store::{CloneRecord, RepoRecord, Store};
@@ -28,6 +29,8 @@ pub struct Repos {
     ops: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<Option<LastClone>>>>>,
     /// Clone attempts started, for tests.
     attempts: std::sync::atomic::AtomicUsize,
+    /// The forge API client, made on first use.
+    forge: Mutex<Option<Arc<Forge>>>,
 }
 
 /// What `repo check` found for one repository.
@@ -59,7 +62,48 @@ impl Repos {
             limits: CloneLimits::default(),
             ops: Mutex::new(HashMap::new()),
             attempts: std::sync::atomic::AtomicUsize::new(0),
+            forge: Mutex::new(None),
         }
+    }
+
+    /// Another forge client, such as one pointed at a local server. For tests.
+    pub fn with_forge(self, forge: Forge) -> Self {
+        *self.forge.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(forge));
+        self
+    }
+
+    /// The forge client and what it reads for repository `name`: refused
+    /// for a generic Git repository, which has no forge API.
+    pub fn forge_target(&self, name: &str) -> Result<(Arc<Forge>, Target)> {
+        let repo = self.record(name)?;
+        let Some((owner, path)) = super::forge_path(repo.provider, &repo.url) else {
+            bail!(
+                "{} is a Git repository with no forge API; pull requests, issues and CI runs are read from GitHub and Bitbucket only",
+                repo.name
+            );
+        };
+        let token = self.auth(&repo)?.map(|a| a.token);
+        let forge = {
+            let mut slot = self.forge.lock().unwrap_or_else(|e| e.into_inner());
+            match &*slot {
+                Some(forge) => forge.clone(),
+                None => {
+                    let forge = Arc::new(Forge::new()?);
+                    *slot = Some(forge.clone());
+                    forge
+                }
+            }
+        };
+        Ok((
+            forge,
+            Target {
+                name: repo.name,
+                provider: repo.provider,
+                owner,
+                repo: path,
+                token,
+            },
+        ))
     }
 
     /// Other clone limits. For tests.

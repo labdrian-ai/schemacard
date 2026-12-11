@@ -87,17 +87,119 @@ async fn tools_are_listed_with_their_names() {
             "find_join_path",
             "glossary_lookup",
             "link_code",
+            "list_ci_runs",
             "list_databases",
+            "list_issues",
+            "list_pull_requests",
             "list_repo_folder",
             "list_repos",
             "mark_repo_studied",
             "propose_description",
+            "read_ci_run",
+            "read_issue",
+            "read_pull_request",
             "read_repo_file",
             "record_note",
             "search_catalog",
             "search_repo_code"
         ]
     );
+}
+
+/// The forge tools read a GitHub repository's pull requests with its sealed
+/// token from a local stand-in for the API; the token is never in a reply,
+/// and a generic Git repository is refused.
+#[tokio::test]
+async fn forge_tools_read_with_the_sealed_token() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use schemacard::repos::forge::Forge;
+    use schemacard::repos::git::Git;
+    use schemacard::repos::service::Repos;
+    use schemacard::repos::{Location, Provider, token_context};
+    use schemacard::store::NewRepo;
+
+    const TOKEN: &str = "acme-sealed-token";
+    let app = axum::Router::new().route(
+        "/repos/acme/shop-app/pulls",
+        axum::routing::get(|headers: HeaderMap| async move {
+            if headers.get("authorization").and_then(|v| v.to_str().ok())
+                != Some(&format!("Bearer {TOKEN}"))
+            {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            axum::Json(json!([{"number": 1, "title": "Add orders view", "state": "open",
+                "user": {"login": "dev-a"}, "head": {"ref": "orders", "sha": "a"}, "base": {"ref": "main"}}]))
+            .into_response()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (_shop, store) = shop().await;
+    let cipher = Arc::new(Cipher::from_key(&[7; 32]));
+    let github = Location::github("acme/shop-app").unwrap();
+    let sealed = cipher
+        .seal(&token_context("shop-app"), TOKEN.as_bytes())
+        .unwrap();
+    {
+        let mut s = store.lock().unwrap();
+        s.add_repo(&NewRepo {
+            name: "shop-app",
+            provider: github.provider,
+            url: &github.url,
+            username: &github.username,
+            branch: "main",
+            token_sealed: Some(&sealed),
+        })
+        .unwrap();
+        s.add_repo(&NewRepo {
+            name: "plain",
+            provider: Provider::Git,
+            url: "https://git.acme.test/plain.git",
+            username: "",
+            branch: "main",
+            token_sealed: None,
+        })
+        .unwrap();
+    }
+    let clones = dir.path().join("clones");
+    let repos = Repos::new(
+        store.clone(),
+        Some(cipher),
+        Git::new(&clones.join(".git-config")),
+        clones,
+    )
+    .with_forge(
+        Forge::with_bases(&format!("http://{addr}"), &format!("http://{addr}/bb")).unwrap(),
+    );
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let server = CatalogServer::new(store).with_repos(Arc::new(repos));
+    tokio::spawn(async move {
+        let server = server.serve(server_io).await.unwrap();
+        let _ = server.waiting().await;
+    });
+    let client = ().serve(client_io).await.unwrap();
+
+    let (err, page) = call(&client, "list_pull_requests", json!({"repo": "shop-app"})).await;
+    assert!(!err, "{page}");
+    assert_eq!(page["items"][0]["title"], "Add orders view");
+    assert_eq!(page["has_more"], false);
+    assert!(!page.to_string().contains(TOKEN));
+
+    let (err, text) = call(&client, "list_issues", json!({"repo": "plain"})).await;
+    assert!(err);
+    assert!(text.as_str().unwrap().contains("no forge API"), "{text}");
+    let (err, text) = call(
+        &client,
+        "list_pull_requests",
+        json!({"repo": "shop-app", "per_page": 51}),
+    )
+    .await;
+    assert!(err);
+    assert!(text.as_str().unwrap().contains("per_page"), "{text}");
 }
 
 /// A bare "acme shop" repository on disk, its file URL and its commit.
