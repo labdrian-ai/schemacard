@@ -2,7 +2,9 @@
 //!
 //! Tools read the catalog and write only catalog metadata (proposed
 //! descriptions, notes, sample queries). No tool connects to a source
-//! database, runs SQL against one, or returns a connection string.
+//! database, runs SQL against one, or returns a connection string. The
+//! repository tools clone registered repositories read-only and read their
+//! files; they never return a token or a path on the server's disk.
 
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +17,8 @@ use rmcp::{ErrorData, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 
 use crate::joinpath;
+use crate::repos::files;
+use crate::repos::service::Repos;
 use crate::store::Store;
 use crate::sync::lock;
 
@@ -23,12 +27,66 @@ const INSTRUCTIONS: &str = "schemacard is a catalog of the organization's databa
 Start with search_catalog or list_databases, then describe_table. Use find_join_path before writing \
 joins and glossary_lookup for business terms. Objects are referenced as table, schema.table or \
 source:schema.table; pass source when a name exists in more than one database. You cannot run SQL \
-here. Share what you learn with propose_description, record_note and add_sample_query.";
+here. Share what you learn with propose_description, record_note and add_sample_query. \
+Code repositories: list_repos, clone_repo, then list_repo_folder, read_repo_file and \
+search_repo_code; mark_repo_studied when you have studied one.";
 
 #[derive(Clone)]
 pub struct CatalogServer {
     store: Arc<Mutex<Store>>,
+    repos: Option<Arc<Repos>>,
     tool_router: ToolRouter<Self>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RepoParams {
+    #[schemars(description = "Repository name, as list_repos gives it")]
+    pub repo: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CloneParams {
+    #[schemars(description = "Repository name, as list_repos gives it")]
+    pub repo: String,
+    #[schemars(
+        description = "True to make a fresh clone of the branch even when one exists (default false: reuse the current clone)"
+    )]
+    pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RepoPathParams {
+    #[schemars(description = "Repository name, as list_repos gives it")]
+    pub repo: String,
+    #[schemars(description = "Path relative to the repository root; omit or '.' for the root")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RepoFileParams {
+    #[schemars(description = "Repository name, as list_repos gives it")]
+    pub repo: String,
+    #[schemars(description = "File path relative to the repository root")]
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RepoSearchParams {
+    #[schemars(description = "Repository name, as list_repos gives it")]
+    pub repo: String,
+    #[schemars(description = "Literal text to find, case ignored, at most 200 characters")]
+    pub query: String,
+    #[schemars(description = "Only search under this folder, relative to the root")]
+    pub path: Option<String>,
+}
+
+/// A clone's reply carries the commit it was read at.
+#[derive(Serialize)]
+struct AtCommit<T> {
+    repo: String,
+    commit: String,
+    #[serde(flatten)]
+    body: T,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -140,8 +198,129 @@ impl CatalogServer {
     pub fn new(store: Arc<Mutex<Store>>) -> Self {
         Self {
             store,
+            repos: None,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// The code repositories the repository tools read.
+    pub fn with_repos(mut self, repos: Arc<Repos>) -> Self {
+        self.repos = Some(repos);
+        self
+    }
+
+    fn repos(&self) -> Result<Arc<Repos>> {
+        self.repos
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("code repositories are not available in this server"))
+    }
+
+    /// Runs a read of the current clone off the async threads.
+    async fn read_clone<T: Serialize + Send + 'static>(
+        &self,
+        repo: String,
+        read: impl FnOnce(&std::path::Path) -> Result<T> + Send + 'static,
+    ) -> Result<AtCommit<T>> {
+        let repos = self.repos()?;
+        tokio::task::spawn_blocking(move || {
+            let (record, clone) = repos.current_clone(&repo)?;
+            let body = read(std::path::Path::new(&clone.path))?;
+            Ok(AtCommit {
+                repo: record.name,
+                commit: clone.commit,
+                body,
+            })
+        })
+        .await?
+    }
+
+    #[tool(
+        description = "List the code repositories with their branch, clone state and study state. needs_study is true when the repository was never studied or its branch moved past the studied commit.",
+        annotations(read_only_hint = true)
+    )]
+    fn list_repos(&self) -> Result<CallToolResult, ErrorData> {
+        respond(lock(&self.store).and_then(|s| s.repos()))
+    }
+
+    #[tool(
+        description = "Clone a repository's branch (shallow) so its files can be read, or with refresh make a fresh clone and swap it in. Reuses the current clone by default. Can take minutes; limited to 5 minutes and 1 GiB.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn clone_repo(
+        &self,
+        Parameters(p): Parameters<CloneParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = async {
+            let repos = self.repos()?;
+            let max_age = if p.refresh.unwrap_or(false) {
+                None
+            } else {
+                Some(std::time::Duration::MAX)
+            };
+            repos.clone_repo(&p.repo, max_age).await
+        };
+        respond(result.await)
+    }
+
+    #[tool(
+        description = "List a folder of a cloned repository: folders first, then files, with paths relative to the root (at most 1000 entries; truncated says when there were more). Clone it first with clone_repo.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_repo_folder(
+        &self,
+        Parameters(p): Parameters<RepoPathParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = p.path.unwrap_or_default();
+        respond(
+            self.read_clone(p.repo, move |root| files::list_folder(root, &path))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Read a UTF-8 text file of a cloned repository (at most 256 KiB), with the commit it was read at. Cite repo, path and line when you link code to tables.",
+        annotations(read_only_hint = true)
+    )]
+    async fn read_repo_file(
+        &self,
+        Parameters(p): Parameters<RepoFileParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = p.path;
+        respond(
+            self.read_clone(p.repo, move |root| files::read_file(root, &path))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Search a cloned repository for a literal text, case ignored: returns path, line and the line's text (at most 200 matches over 5000 files; matches_capped and files_capped say when the search was cut). Binary files, links and files over 256 KiB are skipped.",
+        annotations(read_only_hint = true)
+    )]
+    async fn search_repo_code(
+        &self,
+        Parameters(p): Parameters<RepoSearchParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = p.path.unwrap_or_default();
+        let query = p.query;
+        respond(
+            self.read_clone(p.repo, move |root| files::search(root, &path, &query))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Record that you studied the repository at its current clone's commit, which clears needs_study until the branch moves. Refused without a clone, or when the clone was made from another URL or branch.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    fn mark_repo_studied(
+        &self,
+        Parameters(p): Parameters<RepoParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        respond(self.repos().and_then(|r| r.mark_studied(&p.repo)))
     }
 
     #[tool(
@@ -327,11 +506,9 @@ fn respond<T: Serialize>(result: Result<T>) -> Result<CallToolResult, ErrorData>
 }
 
 /// Serves the tools over stdin and stdout until the client disconnects.
-pub async fn serve_stdio(store: Arc<Mutex<Store>>) -> Result<()> {
+pub async fn serve_stdio(server: CatalogServer) -> Result<()> {
     use rmcp::ServiceExt;
-    let service = CatalogServer::new(store)
-        .serve(rmcp::transport::stdio())
-        .await?;
+    let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
 }
@@ -357,6 +534,16 @@ pub fn http_router(
     token: Option<String>,
     ct: tokio_util::sync::CancellationToken,
 ) -> Result<axum::Router> {
+    http_router_for(CatalogServer::new(store), allowed_hosts, token, ct)
+}
+
+/// `http_router` for a server already built, such as one with repositories.
+pub fn http_router_for(
+    server: CatalogServer,
+    allowed_hosts: Vec<String>,
+    token: Option<String>,
+    ct: tokio_util::sync::CancellationToken,
+) -> Result<axum::Router> {
     use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
     use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 
@@ -374,7 +561,6 @@ pub fn http_router(
         None => None,
     };
 
-    let server = CatalogServer::new(store);
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts(allowed_hosts)
         .with_cancellation_token(ct);
@@ -416,9 +602,9 @@ fn bearer_token(header: &str) -> Option<&str> {
 }
 
 /// Serves the tools over streamable HTTP at `/mcp` until Ctrl-C.
-pub async fn serve_http(store: Arc<Mutex<Store>>, options: HttpOptions) -> Result<()> {
+pub async fn serve_http(server: CatalogServer, options: HttpOptions) -> Result<()> {
     let ct = tokio_util::sync::CancellationToken::new();
-    let router = http_router(store, options.allowed_hosts, options.token, ct.clone())?;
+    let router = http_router_for(server, options.allowed_hosts, options.token, ct.clone())?;
     let listener = tokio::net::TcpListener::bind(options.addr).await?;
     tracing::info!(
         "serving MCP over HTTP at http://{}/mcp",

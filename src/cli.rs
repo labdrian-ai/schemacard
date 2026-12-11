@@ -738,8 +738,31 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
 
 async fn serve(paths: &Paths, args: ServeArgs) -> Result<()> {
     let store = Arc::new(Mutex::new(paths.store()?));
+    // The catalog tools need no key: a missing or damaged key only stops
+    // the repositories that have a token, with a clear error when used.
+    let cipher = match paths.optional_cipher() {
+        Ok(cipher) => cipher.map(Arc::new),
+        Err(e) => {
+            tracing::warn!("repository tokens cannot be opened: {e:#}");
+            None
+        }
+    };
+    let repos = Arc::new(paths.repos_with(store.clone(), cipher));
+    // Clones not used for 24 h are removed while the server runs.
+    let sweeper = repos.clone();
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+        loop {
+            every.tick().await;
+            if let Err(e) = sweeper.remove_idle(crate::repos::service::CLONE_IDLE).await {
+                tracing::warn!("removing idle clones: {e:#}");
+            }
+        }
+    });
+    let server = mcp::CatalogServer::new(store).with_repos(repos);
     if args.transport.stdio {
-        return mcp::serve_stdio(store).await;
+        // Ctrl-C drops the session, which stops the git commands it runs.
+        return until_interrupted(mcp::serve_stdio(server)).await;
     }
     let addr = parse_addr(args.transport.http.as_deref().unwrap_or(":8080"))?;
     // An empty list means the loopback defaults (see mcp::http_router).
@@ -769,7 +792,7 @@ async fn serve(paths: &Paths, args: ServeArgs) -> Result<()> {
     let token = http_token(from_file, from_env)?;
     check_exposure(addr, token.is_some(), args.insecure_no_auth)?;
     mcp::serve_http(
-        store,
+        server,
         mcp::HttpOptions {
             addr,
             allowed_hosts,

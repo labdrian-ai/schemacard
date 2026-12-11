@@ -82,15 +82,185 @@ async fn tools_are_listed_with_their_names() {
         names,
         [
             "add_sample_query",
+            "clone_repo",
             "describe_table",
             "find_join_path",
             "glossary_lookup",
             "list_databases",
+            "list_repo_folder",
+            "list_repos",
+            "mark_repo_studied",
             "propose_description",
+            "read_repo_file",
             "record_note",
-            "search_catalog"
+            "search_catalog",
+            "search_repo_code"
         ]
     );
+}
+
+/// A bare "acme shop" repository on disk, its file URL and its commit.
+fn shop_repository(dir: &std::path::Path) -> (String, String) {
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(cwd)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let work = dir.join("work");
+    std::fs::create_dir_all(work.join("models")).unwrap();
+    std::fs::write(
+        work.join("models/orders.sql"),
+        "select id, customer_id\nfrom orders\n",
+    )
+    .unwrap();
+    std::fs::write(work.join("README.md"), "Acme shop models\n").unwrap();
+    git(dir, &["init", "-q", "--bare", "-b", "main", "shop.git"]);
+    git(&work, &["init", "-q", "-b", "main"]);
+    git(&work, &["add", "."]);
+    git(
+        &work,
+        &[
+            "-c",
+            "user.name=acme",
+            "-c",
+            "user.email=dev@acme.test",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+    );
+    let bare = dir.join("shop.git");
+    git(&work, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    let commit = git(&work, &["rev-parse", "HEAD"]);
+    (format!("file://{}", bare.display()), commit)
+}
+
+#[tokio::test]
+async fn repository_tools_clone_read_search_and_mark_studied() {
+    use schemacard::repos::Provider;
+    use schemacard::repos::git::Git;
+    use schemacard::repos::service::Repos;
+    use schemacard::store::NewRepo;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (url, commit) = shop_repository(dir.path());
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .add_repo(&NewRepo {
+            name: "models",
+            provider: Provider::Git,
+            url: &url,
+            username: "",
+            branch: "main",
+            token_sealed: None,
+        })
+        .unwrap();
+    let store = Arc::new(Mutex::new(store));
+    let clones = dir.path().join("clones");
+    let repos = Repos::new(
+        store.clone(),
+        None,
+        Git::new(&clones.join(".git-config")).allow_local_transports(),
+        clones.clone(),
+    );
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let server = CatalogServer::new(store).with_repos(Arc::new(repos));
+    tokio::spawn(async move {
+        let server = server.serve(server_io).await.unwrap();
+        let _ = server.waiting().await;
+    });
+    let client = ().serve(client_io).await.unwrap();
+
+    let (err, listed) = call(&client, "list_repos", json!({})).await;
+    assert!(!err);
+    assert_eq!(listed[0]["name"], "models");
+    assert_eq!(listed[0]["needs_study"], true);
+
+    // Reading before a clone says what to do.
+    let (err, text) = call(
+        &client,
+        "read_repo_file",
+        json!({"repo": "models", "path": "README.md"}),
+    )
+    .await;
+    assert!(err);
+    assert!(text.as_str().unwrap().contains("clone_repo"), "{text}");
+
+    let (err, cloned) = call(&client, "clone_repo", json!({"repo": "models"})).await;
+    assert!(!err, "{cloned}");
+    assert_eq!(cloned["commit"], commit);
+    assert!(cloned.get("path").is_none(), "no server path is shown");
+
+    let (err, folder) = call(&client, "list_repo_folder", json!({"repo": "models"})).await;
+    assert!(!err, "{folder}");
+    let paths: Vec<_> = folder["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(paths, ["models", "README.md"]);
+    assert_eq!(folder["commit"], commit);
+
+    let (err, file) = call(
+        &client,
+        "read_repo_file",
+        json!({"repo": "models", "path": "models/orders.sql"}),
+    )
+    .await;
+    assert!(!err, "{file}");
+    assert_eq!(file["text"], "select id, customer_id\nfrom orders\n");
+
+    let (err, found) = call(
+        &client,
+        "search_repo_code",
+        json!({"repo": "models", "query": "CUSTOMER_ID"}),
+    )
+    .await;
+    assert!(!err, "{found}");
+    assert_eq!(found["matches"][0]["path"], "models/orders.sql");
+    assert_eq!(found["matches"][0]["line"], 1);
+
+    let (err, _) = call(
+        &client,
+        "read_repo_file",
+        json!({"repo": "models", "path": "../shop.git/config"}),
+    )
+    .await;
+    assert!(err, "a path outside the clone");
+    let (err, _) = call(
+        &client,
+        "list_repo_folder",
+        json!({"repo": "models", "path": ".git"}),
+    )
+    .await;
+    assert!(err, ".git is not readable");
+
+    let (err, marked) = call(&client, "mark_repo_studied", json!({"repo": "models"})).await;
+    assert!(!err, "{marked}");
+    assert_eq!(marked["studied_commit"], commit);
+    let (_, listed) = call(&client, "list_repos", json!({})).await;
+    assert_eq!(listed[0]["studied_commit"], commit);
+}
+
+#[tokio::test]
+async fn repository_tools_say_when_no_repositories_are_served() {
+    let (_dir, store) = shop().await;
+    let client = connect(store).await;
+    let (err, text) = call(&client, "clone_repo", json!({"repo": "x"})).await;
+    assert!(err);
+    assert!(text.as_str().unwrap().contains("not available"), "{text}");
 }
 
 #[tokio::test]

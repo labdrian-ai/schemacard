@@ -7,6 +7,7 @@
 use anyhow::{Result, bail};
 use serde::Serialize;
 
+pub mod files;
 pub mod git;
 pub mod service;
 
