@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "01a3d072402302b2258179d4d0cd68bb4ae93577",
+    "head": "fde3786706769d2a6abd5ca331aadab0b179e721",
+    "diff_sha256": "585a3b0a7afe662ce74766433b5cd3f5fead40d14965c284b529fc393798420a",
+    "paths": [
+      ".claude/hooks/no-multiline-sd.py",
+      ".claude/hooks/test_no_multiline_sd.py",
+      "CLAUDE.md"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "01a3d072402302b2258179d4d0cd68bb4ae93577",
+      "head": "fde3786706769d2a6abd5ca331aadab0b179e721",
+      "diff_sha256": "585a3b0a7afe662ce74766433b5cd3f5fead40d14965c284b529fc393798420a"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".claude/hooks/no-multiline-sd.py",
+        ".claude/hooks/test_no_multiline_sd.py",
+        "CLAUDE.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".claude/hooks/no-multiline-sd.py:82-90",
+        "severity": "WARNING",
+        "claim": "After a prefix word, a '-' option that takes a separate value makes the value the command word, so the real sd is never examined: `xargs -d '\\n' sd 'a\\nb' c`, `xargs -I {} sd`, `xargs -n 1 sd`, `env -u FOO sd`, `sudo -u u sd`, `nice -n 5 sd`; wrappers missing from PREFIX_WORDS (timeout, parallel, stdbuf, watch, doas) behave the same. The base armed on any word named sd, so these are newly allowed; tests cover only value-less forms.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:84-90",
+          ".claude/hooks/no-multiline-sd.py:24-27",
+          ".claude/hooks/test_no_multiline_sd.py:30,50"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".claude/hooks/no-multiline-sd.py:34",
+        "severity": "WARNING",
+        "claim": "The backslash-newline replace ignores quoting: inside single quotes bash keeps it literally, so `sd 'a\\<newline>b' c f` passes a real line break to sd but the hook sees 'a b' and allows it (the base refused it). It also eats the second backslash of an escaped backslash at line end, joining two commands so a next-line sd is not armed.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:34",
+          ".claude/hooks/test_no_multiline_sd.py:42-43"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".claude/hooks/no-multiline-sd.py:70-78",
+        "severity": "WARNING",
+        "claim": "Separator and redirection checks look only at token characters after shlex strips quotes, so a quoted ')' ';' '(' '<' '>' argument is treated as an operator: `sd ')' ')\\n' f`, `sd ';' $';\\n' f`, `sd '(' '(\\n    ' f` are not refused, and `echo '|' sd 'a<newline>b'` is refused. Likely predates this commit.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:70",
+          ".claude/hooks/no-multiline-sd.py:75-77"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": ".claude/hooks/no-multiline-sd.py:92-93",
+        "severity": "SUGGESTION",
+        "claim": "EXEC_FLAGS re-enter command position for every non-sd command (`bash -x`, `rg -x`, `xargs -x`), so `rg -x sd 'x<newline>y'` is refused; unlikely shape.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      }
+    ],
+    "evidence": [
+      "Read the hook and the 34-case test script in /home/labdrian/schemacard-worktrees/review-fde378670676 and traced the state machine by hand",
+      "CLAUDE.md:10 coverage statement matches the code",
+      "bash -lc/-ec, do/then/env/xargs -0, find -exec, fd -x, assignments, empty arguments, $'..', here-strings, git commit -m, rg -n sd, single-line sd behave as tested",
+      "Nothing was run"
+    ]
+  }
+}
