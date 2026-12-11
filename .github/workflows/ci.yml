@@ -71,3 +71,40 @@ jobs:
       - name: Start PostgreSQL with TLS
         run: sh scripts/pg-tls.sh "$RUNNER_TEMP/pg-tls" 5433 >> "$GITHUB_ENV"
       - run: cargo test --test postgres_tls
+
+  # The live S3 tests against MinIO, and the static musl build of the binary
+  # with the S3 dependencies (as release.yml builds it). The MinIO image is
+  # Chainguard's build: minio/minio is no longer published on Docker Hub.
+  # The tests make their own bucket and files.
+  s3:
+    runs-on: ubuntu-latest
+    env:
+      SCHEMACARD_TEST_S3_REQUIRED: "1"
+      SCHEMACARD_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+      SCHEMACARD_TEST_S3_ACCESS_KEY: schemacard
+      SCHEMACARD_TEST_S3_SECRET_KEY: schemacard-test-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Start MinIO
+        run: |
+          docker run -d --name minio --tmpfs /data -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER="$SCHEMACARD_TEST_S3_ACCESS_KEY" \
+            -e MINIO_ROOT_PASSWORD="$SCHEMACARD_TEST_S3_SECRET_KEY" \
+            cgr.dev/chainguard/minio:latest server /data
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live; then exit 0; fi
+            sleep 1
+          done
+          docker logs minio
+          exit 1
+      - run: cargo test --test s3_live
+      - name: Install musl tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Static musl build
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          ls -l target/x86_64-unknown-linux-musl/release/schemacard

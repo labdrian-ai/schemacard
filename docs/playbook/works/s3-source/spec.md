@@ -33,7 +33,7 @@ Teams keep data as Parquet and CSV files in object storage. A source with the dr
 | Parquet footer | `parquet` 60 with no default features (no Arrow, no codecs) ([s3-source-7](decisions.md)) | `cargo info parquet`, 60.2.0, MSRV 1.88, 2026-12-11 |
 | CSV parsing | `csv` 1.4 | `cargo info csv`, 1.4.0, 2026-12-11 |
 | `.csv.gz` | `flate2` 1 with its default pure-Rust backend | `cargo info flate2`, 1.1.11, 2026-12-11 |
-| Live tests | MinIO in a CI job (`minio/minio`, fixed test credentials); the tests make the bucket and upload the fixtures with a test-only signed PUT | |
+| Live tests | MinIO in the CI job `s3` (`cgr.dev/chainguard/minio`, fixed test credentials), which also builds the static musl binary; the tests make the bucket and upload the fixtures with a test-only signed PUT ([s3-source-11](decisions.md), [s3-source-12](decisions.md)) | MinIO RELEASE.2026-12-10 locally in docker, 2026-12-11 |
 
 ## Skills
 
@@ -51,5 +51,5 @@ None new.
 |------|------|-------|------|--------|
 | U1 | S3 client: source URL, SigV4 signer, ListObjectsV2 with pagination, ranged GET, error mapping, GET only | Signer vectors, URL tests, mocked-server tests | 2,3 | Done |
 | U2 | Store schema 5 (properties); Parquet footer and CSV inference; the `s3` driver and sync; `describe_table`/`describe` show properties | Fixture and mocked-server tests; idempotent re-sync | 1,3 | Done |
-| U3 | MinIO CI job and live tests | Live tests locally against MinIO in docker; CI green | 5 | Pending |
+| U3 | MinIO CI job and live tests | Live tests locally against MinIO in docker; CI green | 5 | Done |
 | U4 | README "S3 and compatible storage", CHANGELOG, wiki | Reading; wiki check | none | Pending |
