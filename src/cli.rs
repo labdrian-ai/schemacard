@@ -763,7 +763,7 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
                     p.id,
                     shown(&p.reference),
                     shown(&p.author),
-                    p.created_at,
+                    shown(&p.created_at),
                     shown(&p.text)
                 );
                 for e in store.description_evidence(p.id)? {
@@ -789,7 +789,7 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
                         shown(&l.repo),
                         shown(&l.path),
                         shown(&l.author),
-                        l.updated_at,
+                        shown(&l.updated_at),
                         shown(&l.explanation)
                     ),
                 }
@@ -839,19 +839,37 @@ fn shown(text: &str) -> String {
         .collect()
 }
 
-/// Invisible characters that change how text around them is shown: bidi
-/// controls, zero-width characters and the byte-order mark.
+/// Invisible characters that hide text or change how text around them is
+/// shown: the format characters (Unicode category Cf: bidi controls,
+/// zero-width characters, the byte-order mark, the tag characters that can
+/// carry hidden ASCII), line and paragraph separators, variation
+/// selectors, and blank-looking fillers.
 fn is_format(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
             | '\u{061C}'
-            | '\u{180E}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
+            | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
 }
 
@@ -1099,6 +1117,10 @@ mod tests {
         let text = "a\u{1b}[31mb\nc\u{202e}d\u{200b}e\u{feff}f\u{2066}g";
         assert_eq!(shown(text), "a [31mb c d e f g");
         assert_eq!(shown("orders · ñandú"), "orders · ñandú");
+        // Tag characters spell hidden ASCII; variation selectors and
+        // separators are invisible too.
+        assert_eq!(shown("ok\u{E0041}\u{E0042}"), "ok  ");
+        assert_eq!(shown("a\u{FE0F}b\u{2028}c\u{E0100}"), "a b c ");
     }
 
     #[test]

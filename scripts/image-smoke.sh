@@ -1,5 +1,5 @@
 #!/bin/sh
-# Smoke-tests a schemacard container image: it runs, as uid 10001, refuses to
+# Smoke-tests a schemacard container image: it runs as uid 10001, has git for HTTPS, refuses to
 # serve HTTP without a token, answers 401 without the bearer token, and stops
 # cleanly on docker stop. The release workflow runs it on the exact build it
 # pushes.
@@ -18,6 +18,11 @@ fail() {
 }
 
 docker run --rm "$image" --version
+
+# Code repositories need git with its HTTPS helper, run as the image's user.
+docker run --rm --entrypoint sh "$image" -c \
+    'git --version && test -x "$(git --exec-path)/git-remote-https"' \
+    || fail "git or its HTTPS helper is missing from the image"
 
 uid=$(docker run --rm --entrypoint id "$image" -u)
 [ "$uid" = 10001 ] || fail "runs as uid $uid, not 10001"
