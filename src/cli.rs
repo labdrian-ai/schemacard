@@ -344,7 +344,7 @@ async fn run(cli: Cli) -> Result<()> {
         } => {
             let store = paths.store()?;
             let from = store.resolve_table(source.as_deref(), &from)?;
-            let to = store.resolve_table(Some(&from.source), &to)?;
+            let to = store.resolve_join_target(source.as_deref(), &from, &to)?;
             let keys = store.foreign_keys(from.source_id)?;
             let found = joinpath::find_paths(
                 &keys,

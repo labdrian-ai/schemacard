@@ -148,16 +148,21 @@ async fn read_catalog(client: &Client) -> Result<Snapshot> {
     }
 
     // Partitions are left out: their root table stands for them. A
-    // partitioned table is rarely analyzed itself, so when its own estimate
-    // is unknown it is the sum of its analyzed leaf partitions.
+    // partitioned table holds no rows itself, so its estimate is the sum of
+    // its leaf partitions, on every server version; it is unknown while any
+    // leaf is unknown, never a partial sum.
     let tables_sql = format!(
         "SELECT n.nspname::text, c.relname::text, c.relkind::text,
-                CASE WHEN c.relkind = 'p' AND c.reltuples < 0 THEN
-                     (SELECT sum(l.reltuples)::bigint FROM pg_partition_tree(c.oid) t
-                      JOIN pg_class l ON l.oid = t.relid
-                      WHERE t.isleaf AND l.reltuples >= 0)
+                CASE WHEN c.relkind = 'p' THEN
+                     (SELECT CASE WHEN bool_and(l.reltuples >= 0) THEN sum(l.reltuples)::bigint END
+                      FROM pg_partition_tree(c.oid) t JOIN pg_class l ON l.oid = t.relid
+                      WHERE t.isleaf)
                      ELSE c.reltuples::bigint END,
-                c.relpages::bigint
+                CASE WHEN c.relkind = 'p' THEN
+                     (SELECT coalesce(sum(l.relpages), 0)::bigint
+                      FROM pg_partition_tree(c.oid) t JOIN pg_class l ON l.oid = t.relid
+                      WHERE t.isleaf)
+                     ELSE c.relpages::bigint END
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT c.relispartition AND {USER_SCHEMAS}
          ORDER BY 1, 2"

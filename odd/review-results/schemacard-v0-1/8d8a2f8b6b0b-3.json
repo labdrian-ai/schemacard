@@ -1,0 +1,212 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "8379a13e0c81ca4a1b0c5ca35cca7a880a5de687",
+    "head": "8d8a2f8b6b0b14110f849be0468d7b9a759d7594",
+    "diff_sha256": "2a256478b7499ffccc8b6b940eda35987c498308280790fe62d9153590309ae2",
+    "paths": [
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "odd/review-results/schemacard-v0-1/16b49583adab-2.json",
+      "odd/review-results/schemacard-v0-1/2f1153ed3525-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/2f1153ed3525-2.json",
+      "odd/review-results/schemacard-v0-1/2f1153ed3525-3.sweeper.json",
+      "odd/review-results/schemacard-v0-1/8379a13e0c81-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/8379a13e0c81-2.json",
+      "odd/review-results/schemacard-v0-1/88491fe94ed2-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/88491fe94ed2-2.json",
+      "odd/review-results/schemacard-v0-1/8c0c8d3535cd-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/8c0c8d3535cd-2.json",
+      "odd/review-results/schemacard-v0-1/986f5382c45c-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/de3fd8b381b1-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/de3fd8b381b1-2.json",
+      "odd/review-results/schemacard-v0-1/de3fd8b381b1-2.verifier.json",
+      "odd/review-results/schemacard-v0-1/f9a8c3535c94-1.sweep.json",
+      "src/cli.rs",
+      "src/config.rs",
+      "src/crypto.rs",
+      "src/drivers/postgres.rs",
+      "src/drivers/sqlite.rs",
+      "src/mcp.rs",
+      "src/store.rs",
+      "src/sync.rs",
+      "tests/cli.rs",
+      "tests/http.rs",
+      "tests/mcp.rs",
+      "tests/postgres.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "8379a13e0c81ca4a1b0c5ca35cca7a880a5de687",
+      "head": "8d8a2f8b6b0b14110f849be0468d7b9a759d7594",
+      "diff_sha256": "2a256478b7499ffccc8b6b940eda35987c498308280790fe62d9153590309ae2"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/schemacard-v0-1/spec.md",
+        "odd/review-results/schemacard-v0-1/16b49583adab-2.json",
+        "odd/review-results/schemacard-v0-1/2f1153ed3525-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/2f1153ed3525-2.json",
+        "odd/review-results/schemacard-v0-1/2f1153ed3525-3.sweeper.json",
+        "odd/review-results/schemacard-v0-1/8379a13e0c81-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/8379a13e0c81-2.json",
+        "odd/review-results/schemacard-v0-1/88491fe94ed2-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/88491fe94ed2-2.json",
+        "odd/review-results/schemacard-v0-1/8c0c8d3535cd-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/8c0c8d3535cd-2.json",
+        "odd/review-results/schemacard-v0-1/986f5382c45c-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/de3fd8b381b1-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/de3fd8b381b1-2.json",
+        "odd/review-results/schemacard-v0-1/de3fd8b381b1-2.verifier.json",
+        "odd/review-results/schemacard-v0-1/f9a8c3535c94-1.sweep.json",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/crypto.rs",
+        "src/drivers/postgres.rs",
+        "src/drivers/sqlite.rs",
+        "src/mcp.rs",
+        "src/store.rs",
+        "src/sync.rs",
+        "tests/cli.rs",
+        "tests/http.rs",
+        "tests/mcp.rs",
+        "tests/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store.rs:1500-1525",
+        "severity": "WARNING",
+        "claim": "The comment at 1508-1509 says a path that reads both as a table and as a column 'stays ambiguous, so a write never lands on the wrong object'. pick_one still runs the exact-case filter and then the present-over-dropped filter on a mixed pool of tables and columns, and either filter can silently keep only one kind. Example: a table \"Sales\".orders (schema Sales) and a column main.sales.orders. For the path 'sales.orders', the reading (None, 'sales', 'orders') matches the column exactly, while the reading (Some('sales'), 'orders', '') matches the table only through COLLATE NOCASE. The exact-case filter keeps only the column, so annotate, propose_description and record_note write to the column with no ambiguity error. A dropped table against a present column, or the reverse, is decided silently in the same way. The test at 1762-1781 covers only the case where both candidates are exact-case and present. This touches Risk 1: catalog writes landing on the resolved object.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:1506 exact_case closure applied regardless of kind",
+          "src/store.rs:1508-1517 filter loop retains when any candidate passes",
+          "src/store.rs:1457-1461 matches_exactly is case-sensitive while the query at 688-690 is NOCASE",
+          "src/store.rs:1762-1781 test covers only the same-case, both-present pool"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:153-160",
+        "severity": "WARNING",
+        "claim": "The commit says 'partitions shown as root with summed estimates', and the driver supports PostgreSQL 12 and later (MIN_SERVER_VERSION 120000). The sum over leaf partitions runs only when the partitioned root has reltuples < 0. Before PostgreSQL 14 a partitioned table never has reltuples -1: it is 0 on 0 pages. So on 12 and 13 the CASE takes the ELSE branch and returns 0, and row_estimate (lines 118-127) treats 0 tuples on 0 pages as never analyzed on servers older than 14. Every partitioned table, often the largest tables, therefore reports no estimate on 12 and 13, even when its leaf partitions are analyzed. The live test runs only on whatever server SCHEMACARD_TEST_PG_DSN names, and no test covers the version split for partitioned roots.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:155 CASE WHEN c.relkind = 'p' AND c.reltuples < 0",
+          "src/drivers/postgres.rs:124-126 never_analyzed for version < 140000 when reltuples == 0 && relpages == 0",
+          "src/drivers/postgres.rs:95 MIN_SERVER_VERSION 120000",
+          "src/drivers/postgres.rs:402-406 the only assertion of the summed estimate is in the live test"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:155-158",
+        "severity": "SUGGESTION",
+        "claim": "When only some leaf partitions have been analyzed, the leaves with reltuples < 0 are left out of the sum, and the partial sum is reported as the estimate for the whole partitioned table. Nothing marks it as partial, so an agent sees a confident undercount instead of 'unknown'. For example, with one analyzed leaf of 30 rows and one never-analyzed leaf of 1M rows, the estimate is 30.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:156-158 WHERE t.isleaf AND l.reltuples >= 0"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/cli.rs:346-347",
+        "severity": "SUGGESTION",
+        "claim": "`schemacard join customers other:orders`, with no --source, resolves `to` with Some(&from.source), so resolve_as fails with '\"other:orders\" names source other, but source shop was given'. The user gave no source. The MCP tool reports the same input as '... are in different sources' (src/mcp.rs:195-207), so the CLI and MCP contracts disagree, and the CLI message blames an input that was never given.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:347 store.resolve_table(Some(&from.source), &to)",
+          "src/store.rs:646-650 bail names the implicit source as 'given'",
+          "src/mcp.rs:195-207 MCP handles the same case differently"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/mcp.rs:195-199",
+        "severity": "SUGGESTION",
+        "claim": "When an agent passes source: \"\" to find_join_path, the first match arm yields Some(\"\"), and resolve_as then turns it into no source. So to_table is looked up across all sources instead of being narrowed to from's source, which is what happens when source is omitted. A to_table name that exists both in from's source and in another source then fails as ambiguous, or reports 'different sources', while the same call without the source field succeeds. An empty value is treated as a given source.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:196 (Some(given), _) => Some(given) with no empty check",
+          "src/store.rs:640 source.map(str::trim).filter(|s| !s.is_empty())"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "tests/http.rs:30-46",
+        "severity": "SUGGESTION",
+        "claim": "The Host checks only send Host headers without a port ('localhost', 'evil.example', 'catalog.example'). Any real client of `serve --http :8080` sends 'Host: 127.0.0.1:8080' or 'localhost:8080'. No test shows that the loopback default list (localhost, 127.0.0.1, ::1) accepts a Host header with a port, including the bracketed IPv6 form '[::1]:8080'. If the allow-list compared the whole header, every real client would get 403 and the suite would still pass. I could not check how rmcp matches the header, because its source is outside the worktree.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/http.rs:35-38 Host: {host} built from port-less names",
+          "tests/http.rs:68-76",
+          "src/mcp.rs:363 DEFAULT_ALLOWED_HOSTS without ports"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/store.rs:686-698",
+        "severity": "SUGGESTION",
+        "claim": "Each reading runs one objects_where query that compares table_name and column_name with COLLATE NOCASE. The UNIQUE index on objects (store.rs:48) uses BINARY collation, so it cannot serve these comparisons, and with no source given every reading likely scans the whole objects table. An 8-part path gives 36 readings, so 36 scans per resolve while the store mutex is held, and any MCP client can repeat this. The cap prevents the earlier blow-up, but on a large catalog the cost per call can still be high.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/store.rs:48 UNIQUE (source_id, schema_name, table_name, column_name) with default collation",
+          "src/store.rs:688-690 COLLATE NOCASE predicates with ?1 = '' allowed",
+          "src/store.rs:1442-1444 MAX_REFERENCE_PARTS 8 gives n(n+1)/2 = 36 readings"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/config.rs:20-28",
+        "severity": "SUGGESTION",
+        "claim": "On macOS and Windows the default key path moves from the platform config directory (the same folder as the store) to ~/.config/schemacard/key, with no migration and no warning. An install made before this change keeps its key next to the store, which is the exposure the change meant to remove. After upgrading, sync and source add fail with 'key file ... not found' until the operator finds the old key and passes it with --key-file. The new existing_cipher check makes this fail loudly instead of silently splitting keys. No test covers default_key_path.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/config.rs:21-25",
+          "src/cli.rs:271-280 existing_cipher errors when the default path is missing"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/drivers/postgres.rs:10",
+        "severity": "SUGGESTION",
+        "claim": "The module comment sends operators to 'the README' to learn that the role in the connection string is the real read-only boundary. The repository has no root README: the only READMEs are docs/playbook/README.md and odd/review-results/README.md, and U7 README is Pending in spec.md:49. So the guidance on granting only read access, which S2/S3 rely on, cannot be found where the code says it is.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/drivers/postgres.rs:8-10",
+          "Glob of the worktree: no top-level README",
+          "docs/playbook/works/schemacard-v0-1/spec.md:49"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read in full in the head worktree: src/store.rs (1-2115), src/sync.rs, src/crypto.rs, src/config.rs, src/cli.rs, src/drivers/sqlite.rs, src/drivers/postgres.rs, src/mcp.rs, tests/cli.rs, tests/http.rs, tests/mcp.rs",
+      "Glob of the worktree: tests/postgres.rs is absent (deletion confirmed); the live Postgres tests are in the src/drivers/postgres.rs tests module (lines 339-499)",
+      "Grep of spec.md table rows 41-49: U3 names the live tests in src/drivers/postgres.rs; U5 names the tests/mcp.rs and HTTP smoke test (tests/http.rs exists)",
+      "Read all 15 listed odd/review-results/*.json records: each is well-formed JSON with the expected shape (sweep, sweeper, verifier verdicts, or version/binding/rows/reply); I did not review them as code",
+      "Checked each earlier-round finding recorded in those files against head. Fixed at head: the unbounded-readings CRITICAL (MAX_REFERENCE_PARTS/LEN at store.rs:674-679), the pooler session-SET CRITICAL (SET LOCAL in one READ ONLY transaction at postgres.rs:80-88), the empty-token fail-open (cli.rs:631-642, mcp.rs:385-389), and the trailing-dot acceptance (store.rs:1480-1482, test at 1741-1760). Still present: the mixed-pool silent pick (F1) and the macOS key-path move (F8)",
+      "Grep Cargo.toml: rusqlite uses the bundled feature, so pragma_table_list is available",
+      "Base file versions and the diff were not readable (no git access); dispositions come from the head code, the commit message in the prompt and the earlier review records",
+      "Not run: cargo build, cargo test, clippy, fmt, the live Postgres tests and the HTTP tests (read-only review)"
+    ]
+  }
+}

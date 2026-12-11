@@ -699,6 +699,36 @@ impl Store {
         pick_one(candidates, &readings, path)
     }
 
+    /// Resolves the far end of a join from `from`. With no source given, it
+    /// is looked up in `from`'s source unless it names its own source; a
+    /// table in another source is an error, since joins stay in one source.
+    pub fn resolve_join_target(
+        &self,
+        source: Option<&str>,
+        from: &ObjectRow,
+        to: &str,
+    ) -> Result<ObjectRow> {
+        let source = source.map(str::trim).filter(|s| !s.is_empty());
+        let names_own_source = match to.split_once(':') {
+            Some((prefix, _)) => self.source(prefix)?.is_some(),
+            None => false,
+        };
+        let look_in = match source {
+            Some(given) => Some(given),
+            None if names_own_source => None,
+            None => Some(from.source.as_str()),
+        };
+        let to = self.resolve_table(look_in, to)?;
+        if from.source != to.source {
+            bail!(
+                "{} and {} are in different sources; a join stays in one source",
+                from.reference(),
+                to.reference()
+            );
+        }
+        Ok(to)
+    }
+
     /// Resolves a reference that must name a table or view.
     pub fn resolve_table(&self, source: Option<&str>, table: &str) -> Result<ObjectRow> {
         let object = self.resolve_as(source, table, true)?;
@@ -1506,13 +1536,18 @@ fn pick_one(candidates: Vec<ObjectRow>, readings: &[Reading], path: &str) -> Res
     let exact_case = |o: &ObjectRow| readings.iter().any(|r| r.matches_exactly(o));
     let mut pool = candidates;
     // No preference between a table and a column: a path that reads as both
-    // stays ambiguous, so a write never lands on the wrong object.
-    for filter in [
-        &exact_case as &dyn Fn(&ObjectRow) -> bool,
-        &|o: &ObjectRow| !o.dropped,
-    ] {
-        if pool.len() > 1 && pool.iter().any(filter) {
-            pool.retain(filter);
+    // is ambiguous before any other rule runs, so neither case nor a dropped
+    // flag can send a write to the wrong kind of object.
+    let has_table = pool.iter().any(|o| o.column.is_empty());
+    let has_column = pool.iter().any(|o| !o.column.is_empty());
+    if !(has_table && has_column) {
+        for filter in [
+            &exact_case as &dyn Fn(&ObjectRow) -> bool,
+            &|o: &ObjectRow| !o.dropped,
+        ] {
+            if pool.len() > 1 && pool.iter().any(filter) {
+                pool.retain(filter);
+            }
         }
     }
     if pool.len() == 1 {
@@ -1769,14 +1804,45 @@ mod tests {
         let mut in_sales = table("orders", &["id"]);
         in_sales.schema = "sales".into();
         snapshot.tables.push(in_sales);
+        // The same shape with a schema whose case differs from the path.
+        snapshot.tables.push(table("billing", &["id", "invoices"]));
+        let mut in_billing = table("invoices", &["id"]);
+        in_billing.schema = "Billing".into();
+        snapshot.tables.push(in_billing);
         store
             .apply_snapshot(id, generation(&store, id), &snapshot)
             .unwrap();
-        let err = store.resolve(None, "sales.orders").unwrap_err().to_string();
-        assert!(err.contains("ambiguous"), "{err}");
+        for path in ["sales.orders", "billing.invoices"] {
+            let err = store.resolve(None, path).unwrap_err().to_string();
+            assert!(err.contains("ambiguous"), "{path}: {err}");
+        }
         assert_eq!(
             store.resolve_table(None, "sales.orders").unwrap().schema,
             "sales"
+        );
+    }
+
+    #[test]
+    fn a_join_stays_in_one_source() {
+        let (mut store, _) = store_with_shop();
+        let other = store.add_source("other", "sqlite", b"sealed").unwrap();
+        store
+            .apply_snapshot(other, generation(&store, other), &shop_snapshot())
+            .unwrap();
+        let from = store.resolve_table(Some("shop"), "orders").unwrap();
+        let to = store.resolve_join_target(None, &from, "customers").unwrap();
+        assert_eq!(to.source, "shop");
+        let err = store
+            .resolve_join_target(None, &from, "other:main.customers")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("different sources"), "{err}");
+        assert_eq!(
+            store
+                .resolve_join_target(Some(""), &from, "customers")
+                .unwrap()
+                .source,
+            "shop"
         );
     }
 

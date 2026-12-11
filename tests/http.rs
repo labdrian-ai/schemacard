@@ -68,7 +68,12 @@ async fn the_token_is_required_when_set() {
 async fn an_empty_host_list_means_loopback_only() {
     let addr = serve(&[], None).await;
     assert_eq!(status(addr, "localhost", None).await, 200);
+    // Real clients send the port too.
+    assert_eq!(status(addr, "localhost:8080", None).await, 200);
+    assert_eq!(status(addr, "127.0.0.1:8080", None).await, 200);
+    assert_eq!(status(addr, "[::1]:8080", None).await, 200);
     assert_eq!(status(addr, "evil.example", None).await, 403);
+    assert_eq!(status(addr, "evil.example:8080", None).await, 403);
 
     let addr = serve(&["catalog.example"], None).await;
     assert_eq!(status(addr, "catalog.example", None).await, 200);

@@ -190,21 +190,7 @@ impl CatalogServer {
     ) -> Result<CallToolResult, ErrorData> {
         respond(lock(&self.store).and_then(|s| {
             let from = s.resolve_table(p.source.as_deref(), &p.from_table)?;
-            // A to_table that names its own source is resolved there, so a
-            // join across sources is reported rather than silently narrowed.
-            let to_source = match (p.source.as_deref(), p.to_table.split_once(':')) {
-                (Some(given), _) => Some(given),
-                (None, Some((prefix, _))) if s.source(prefix)?.is_some() => None,
-                (None, _) => Some(from.source.as_str()),
-            };
-            let to = s.resolve_table(to_source, &p.to_table)?;
-            if from.source != to.source {
-                bail!(
-                    "{} and {} are in different sources",
-                    from.reference(),
-                    to.reference()
-                );
-            }
+            let to = s.resolve_join_target(p.source.as_deref(), &from, &p.to_table)?;
             let keys = s.foreign_keys(from.source_id)?;
             let paths = joinpath::find_paths(
                 &keys,
