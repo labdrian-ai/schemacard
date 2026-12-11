@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "352ea3a605251699bc2846e0f995661587d445d9",
+    "head": "634e40ae5a760e6c08a6ffcb7f536f927609776c",
+    "diff_sha256": "b4adfc512c78d898e6f91a522f2a4762960b2da01a97bba8ed18236d4bb2b676",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "odd/review-results/schemacard-v0-1/352ea3a60525-1.sweep.json",
+      "src/drivers/mod.rs",
+      "src/drivers/sqlite.rs",
+      "src/lib.rs",
+      "src/sync.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "352ea3a605251699bc2846e0f995661587d445d9",
+      "head": "634e40ae5a760e6c08a6ffcb7f536f927609776c",
+      "diff_sha256": "b4adfc512c78d898e6f91a522f2a4762960b2da01a97bba8ed18236d4bb2b676"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/README.md",
+        "docs/playbook/works/schemacard-v0-1/spec.md",
+        "odd/review-results/schemacard-v0-1/352ea3a60525-1.sweep.json",
+        "src/drivers/mod.rs",
+        "src/drivers/sqlite.rs",
+        "src/lib.rs",
+        "src/sync.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/sqlite.rs:49-70",
+        "severity": "WARNING",
+        "claim": "open_read_only accepts an empty DSN, ':memory:' or 'file::memory:'-style targets. With an empty string, SQLite opens a private temporary database, and ':memory:' opens an in-memory one. Both succeed and contain no tables, so introspect returns an empty Snapshot. sync_source (src/sync.rs:25-30) then passes it to apply_snapshot, which marks every catalogued object of the source as dropped (store.rs:510-514) and deletes all of its foreign keys (store.rs:516), and the sync reports success. Only normalize_dsn rejects these values, and sync_source never calls it. Any stored DSN that skipped normalize_dsn reaches this path, as does a file: URI, which normalize_dsn passes through unchecked. A missing or blank source therefore counts as a valid empty database instead of an error.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:63-65 non-URI dsn passed verbatim to Connection::open_with_flags",
+          "src/drivers/sqlite.rs:34-36 file: URIs skip validation",
+          "src/sync.rs:25-30 no normalize/emptiness guard before apply_snapshot",
+          "src/store.rs:510-516 objects not in snapshot flagged dropped, FKs deleted"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/sqlite.rs:74-78",
+        "severity": "WARNING",
+        "claim": "The filter `name NOT LIKE 'sqlite_%'` is meant to exclude SQLite's internal tables, but in LIKE `_` matches any single character and the match ignores case. User tables and views such as 'SqliteVersions', 'sqlites' or 'sqlitebrowser_rename_column_new_table' are therefore silently left out of the snapshot. On re-sync, any of them already in the catalog would be flagged as dropped. The filter needs an escaped underscore (`LIKE 'sqlite\\_%' ESCAPE '\\'`) or a case-sensitive prefix check (`substr(name,1,7) = 'sqlite_'`).",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:76 `name NOT LIKE 'sqlite_%'` (unescaped `_` wildcard, case-insensitive LIKE)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/sqlite.rs:155-205",
+        "severity": "WARNING",
+        "claim": "SQLite stores foreign keys to a parent table that does not exist, and implicit-target foreign keys (`REFERENCES t` with no column) whose parent has no declared PRIMARY KEY. It only rejects them when data is changed. For such a key, primary_key_column reads an empty PK list and bails with 'foreign key to X has no matching primary key column'. The `?` at line 170 then aborts the whole introspection, so one dangling foreign key prevents the entire source from syncing. Likewise, pragma_table_info on a view whose underlying table was dropped, or on a virtual table whose module is unavailable, raises an error at line 99 that aborts the whole sync. Skipping and logging the bad object would degrade more gracefully.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:170 `primary_key_column(...)?` propagates",
+          "src/drivers/sqlite.rs:200-205 empty pk -> error",
+          "src/drivers/sqlite.rs:99 read_columns(conn,&name)? for every table/view"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/sqlite.rs:185",
+        "severity": "WARNING",
+        "claim": "to_table is copied verbatim from pragma_foreign_key_list, which returns the parent name exactly as written in the REFERENCES clause. SQLite table names are case-insensitive, so `REFERENCES Customers` resolves to the table 'customers'. Store::describe compares `to_schema.to_table` with the table's qualified name by exact string match (store.rs:1049-1061), so such a key never appears in foreign_keys_in of the referenced table. The upcoming join-path work (U4) would also see a foreign key to a table name that does not exist in the catalog. The parent name should be resolved to its canonical name from sqlite_schema.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:157-163 to_table read from pragma as-is",
+          "src/store.rs:1049-1061 exact string comparison"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/drivers/sqlite.rs:146",
+        "severity": "SUGGESTION",
+        "claim": "`nullable: !not_null && pk_pos == 0` reports every PRIMARY KEY column as NOT NULL. In SQLite, however, non-INTEGER PRIMARY KEY columns of rowid tables accept NULL unless NOT NULL is declared (a documented legacy quirk). A `TEXT PRIMARY KEY` column without NOT NULL is therefore advertised to agents as non-nullable when it can hold NULLs. This conflicts with S3's requirement of accurate nullability.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:146"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/drivers/sqlite.rs:33-42",
+        "severity": "WARNING",
+        "claim": "The trait contract says normalize_dsn turns a relative SQLite path into an absolute one (src/drivers/mod.rs:27-31), but any DSN beginning with 'file:' is returned unchanged. A relative URI such as 'file:shop.db' is stored as-is, without an existence check, and resolves against whatever working directory the server has at sync time. Such a URI may also carry a forbidden mode (for example 'file:x?mode=rw'), which is accepted at add time and only rejected at every later sync. In addition, the plain-path error at line 39 interpolates the DSN, `bail!(\"sqlite database file {dsn} does not exist\")`. That conflicts with the S4 rule that driver errors must not contain the connection string, even though the trait states the rule only for introspect.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:34-36 early return for file: URIs",
+          "src/drivers/sqlite.rs:39 dsn in error text",
+          "src/drivers/mod.rs:27-31 documented contract"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/drivers/sqlite.rs:53-58",
+        "severity": "SUGGESTION",
+        "claim": "The URI mode guard checks substrings: `dsn.contains(\"mode=\")` and `dsn.contains(\"mode=ro\")`. A path segment containing 'mode=' (for example file:/srv/mode=x/db) is wrongly refused, and a URI such as 'file:/srv/mode=ro/db?mode=rw' passes the check. Writes stay impossible only because SQLITE_OPEN_READ_ONLY is also set and SQLite rejects a less restrictive mode, so the code guard does not itself enforce S1. The query parameters should be parsed instead of matched as substrings.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:53-54"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/sync.rs:13-31",
+        "severity": "WARNING",
+        "claim": "sync_source reads the source record under the lock, releases it during introspection, and re-locks to apply the snapshot using the earlier record.id, with no generation or freshness check. If two syncs of the same source overlap (for example a scheduled sync and a manual one), they can finish in either order. A slower sync that started earlier can then overwrite a newer catalog state with an older snapshot, and the dropped/restored flags flip accordingly. Applying a snapshot is not serialized per source.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/sync.rs:18-20 lock released after reading record",
+          "src/sync.rs:30 apply_snapshot(record.id, ...) with no staleness check"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/sync.rs:56-87",
+        "severity": "SUGGESTION",
+        "claim": "The tests do not check S4 at the sync level. No test makes a driver failure happen through sync_source (for example a missing file, or a URI with mode=rw) and then asserts that the formatted error chain (`{err:#}`) does not contain the decrypted DSN or path. No test covers the empty or ':memory:' DSN case from F1, the LIKE false positive from F2, or the dangling foreign key from F3.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/sync.rs:60-86 only success-twice and wrong-key/unknown-source tests",
+          "src/drivers/sqlite.rs:296-318 tests"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read full diff /tmp/claude-1000/s/281335529516/scratchpad/reviews/u2.diff (Cargo.lock, Cargo.toml, README, spec, sweep.json, drivers/mod.rs, drivers/sqlite.rs, lib.rs, sync.rs)",
+      "Read src/store.rs:450-549 (apply_snapshot drop/FK replace semantics) and src/store.rs:1040-1064 (exact-match FK in/out resolution) in the head worktree",
+      "Grepped src/crypto.rs: Cipher::open error text 'stored secret cannot be decrypted with this key' contains no secret",
+      "No commands, builds or tests were run; all behavior claims are from reading source"
+    ]
+  }
+}

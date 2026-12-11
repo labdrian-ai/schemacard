@@ -44,6 +44,6 @@ Proposed by Claude, within the brief, not decided by the owner: `source add --ds
 | U2 | SQLite driver, driver interface, sync of a source | Unit tests in `drivers::sqlite`, `drivers`, `sync` | Done |
 | U3 | Postgres driver | `tests/postgres.rs` against a real Postgres | Done |
 | U4 | Join paths over foreign keys | Unit tests in `joinpath` | Done |
-| U5 | MCP server, stdio and streamable HTTP | `tests/mcp.rs` over an in-process transport; HTTP smoke test | Pending |
+| U5 | MCP server, stdio and streamable HTTP | `tests/mcp.rs` over an in-process transport; HTTP smoke test | Done |
 | U6 | CLI | Unit tests in `cli`; the smoke test | Pending |
 | U7 | README, CONTRIBUTING, CI | CI green on main | Pending |

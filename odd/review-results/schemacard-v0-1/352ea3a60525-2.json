@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "e95f1a8315ae83853e8d2b4e1bcb9a501aad749a",
+    "head": "352ea3a605251699bc2846e0f995661587d445d9",
+    "diff_sha256": "82230c8229a6a16f4ffeabdc4ab3bf9c3b267549359cda24a4b4458fe54384a9",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "src/config.rs",
+      "src/crypto.rs",
+      "src/lib.rs",
+      "src/model.rs",
+      "src/store.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "e95f1a8315ae83853e8d2b4e1bcb9a501aad749a",
+      "head": "352ea3a605251699bc2846e0f995661587d445d9",
+      "diff_sha256": "82230c8229a6a16f4ffeabdc4ab3bf9c3b267549359cda24a4b4458fe54384a9"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/README.md",
+        "docs/playbook/works/schemacard-v0-1/spec.md",
+        "src/config.rs",
+        "src/crypto.rs",
+        "src/lib.rs",
+        "src/model.rs",
+        "src/store.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store.rs:884-914",
+        "severity": "WARNING",
+        "claim": "glossary_lookup treats an empty or whitespace-only term as a match for every term. After trim the term is \"\". The exact query finds nothing and fts_query returns None, but the substring query `instr(lower(term), lower(?1)) > 0` is true for every row when ?1 is '' (SQLite instr returns 1 for an empty needle). Up to `limit` glossary terms come back labelled match \"fuzzy\" instead of an empty result or an error. No test covers empty input.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:885",
+          "src/store.rs:908-914"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/store.rs:591-647",
+        "severity": "WARNING",
+        "claim": "resolve cannot address an object whose schema, table or column name contains '.' or ':'. Both are legal quoted identifiers in PostgreSQL and SQLite. The path is split on the first ':' as a source prefix and then on every '.', so a table such as \"v1.2\" is read as schema.table and a column of such a table hits the >3-parts error. resolve_target rebuilds the path with format!(\"{}.{}.{}\") (lines 678-681), so it fails the same way, and the object can never be described, annotated or noted.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:592-596",
+          "src/store.rs:622-625",
+          "src/store.rs:678-681"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/store.rs:1165-1230",
+        "severity": "WARNING",
+        "claim": "The object identity uses column_name '' as the sentinel for table rows (UNIQUE source_id, schema_name, table_name, column_name). A column whose name is the empty string (SQLite accepts `CREATE TABLE t(\"\" INTEGER)`) therefore matches its table's row in upsert_object. That UPDATE rewrites the table row to kind 'column' with column data, so the table loses its table kind. An empty table name likewise makes object_ref print the reference as the bare source name. This needs a driver to pass such names through, and U2 is not in this change.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:32-49",
+          "src/store.rs:1173-1202",
+          "src/store.rs:147-153"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/config.rs:8-20",
+        "severity": "WARNING",
+        "claim": "The default key path and store path are meant to be kept apart (doc comment line 15, S1). dirs::data_dir and dirs::config_dir resolve to the same folder on macOS (~/Library/Application Support) and Windows (RoamingAppData). On those platforms the key and the store both land in <dir>/schemacard/, so copying or backing up that one directory captures the ciphertext and its key together. Only Linux keeps them in separate trees.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/config.rs:9-10",
+          "src/config.rs:17-18"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/store.rs:592-597",
+        "severity": "SUGGESTION",
+        "claim": "When the caller passes source Some(\"\") (an empty optional argument) and a prefixed path like \"shop:main.orders\", the prefix is not stripped because \"shop\" != \"\". The source is then filtered to None, but the path keeps \"shop:main.orders\" as a table name, so resolution fails with 'nothing in the catalog matches'. With source None the same path would resolve.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:594-597"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/store.rs:712-739",
+        "severity": "SUGGESTION",
+        "claim": "set_description is documented as recording an approved description, but it runs as two separate writes: insert_description autocommits a 'proposed' row, then review opens its own transaction. If review fails (busy timeout, I/O error), a person's description is left as a pending proposal and the error reaches the caller anyway. The `status` parameter of insert_description is always \"proposed\" (dead parameter), which hides this two-step path.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:713-714",
+          "src/store.rs:720",
+          "src/store.rs:733-737"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/crypto.rs:42-54",
+        "severity": "SUGGESTION",
+        "claim": "Key creation is not atomic: write_private_file creates the final path with create_new, then writes and syncs. If write_all or sync_all fails (disk full, crash), an empty or partial key file stays at the key path. Every later run takes the path.exists() branch and fails with 'not valid hex' or 'must hold 32 bytes' until the user deletes it by hand. Writing to a temp file and renaming it into place would avoid this.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/crypto.rs:43-44",
+          "src/crypto.rs:134-146"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/crypto.rs:169-178",
+        "severity": "SUGGESTION",
+        "claim": "hex_decode passes each 2-character slice to u8::from_str_radix, which accepts a leading '+' sign. A key file containing pairs like \"+f\" is therefore accepted as valid hex instead of being rejected as malformed.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/crypto.rs:176"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/store.rs:536-544",
+        "severity": "SUGGESTION",
+        "claim": "Every apply_snapshot rewrites the FTS row of every object in the source, including unchanged ones. reindex_object runs about 7 statements per object, each prepared fresh (no prepare_cached), inside a single write transaction. On a catalog with tens of thousands of columns this holds the write lock long enough that a concurrent writer (MCP propose or note) can exceed the 5 s busy_timeout and fail with 'database is locked'.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:330",
+          "src/store.rs:1233-1304",
+          "src/store.rs:1437-1446"
+        ]
+      },
+      {
+        "id": "F10",
+        "location": "src/store.rs:1028-1041",
+        "severity": "SUGGESTION",
+        "claim": "describe_table leaves a dropped column out of the primary_key list but still reports primary_key: true on it, because pk_position keeps its last-seen value. The two fields of one description disagree for dropped key columns.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:1030-1032",
+          "src/store.rs:1039"
+        ]
+      },
+      {
+        "id": "F11",
+        "location": "src/crypto.rs:49-66",
+        "severity": "SUGGESTION",
+        "claim": "Key material is not zeroized. The stack array `key`, the hex String read from the key file, the decoded Vec<u8>, and the Aes256Gcm state (the zeroize feature is not enabled in Cargo.toml) stay in freed memory after use.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/crypto.rs:49-53",
+          "src/crypto.rs:59-66",
+          "Cargo.toml:13"
+        ]
+      },
+      {
+        "id": "F12",
+        "location": "src/store.rs:351-365",
+        "severity": "SUGGESTION",
+        "claim": "add_source stores any driver string without checking it against the known set (sqlite, postgres). An unknown driver is accepted silently and only fails later when a sync tries to use it.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:351-352",
+          "src/store.rs:362-365"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/store.rs in full (1809 lines, schema, sync, resolver, meaning, glossary, search, describe, unit tests) in the head worktree",
+      "Read src/crypto.rs, src/config.rs, src/model.rs, src/lib.rs and Cargo.toml in full",
+      "Read docs/playbook/works/schemacard-v0-1/spec.md in full and grepped docs/playbook/README.md for the work entry",
+      "Skimmed Cargo.lock for the resolved versions: aes-gcm 0.11.1, rusqlite 0.44.0, libsqlite3-sys 0.41.0, rand 0.9.5, dirs 7.0.0",
+      "Read the head files in the worktree rather than /tmp/claude-1000/s/281335529516/scratchpad/reviews/u1.diff, which lies outside the worktree path the contract allows; that file and decisions.md were not read",
+      "Checked S1-S5 against the code: AES-256-GCM with source-name AAD; key file created with create_new and mode 0600; resync keeps object ids and flags dropped objects; proposals stay out of the index until approved; FTS5 indexes names, descriptions, notes, sample query titles and glossary terms; rusqlite has the bundled feature",
+      "No tests or builds were run (read-only review)"
+    ]
+  }
+}

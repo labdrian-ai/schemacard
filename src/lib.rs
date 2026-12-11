@@ -8,6 +8,7 @@ pub mod config;
 pub mod crypto;
 pub mod drivers;
 pub mod joinpath;
+pub mod mcp;
 pub mod model;
 pub mod store;
 pub mod sync;
