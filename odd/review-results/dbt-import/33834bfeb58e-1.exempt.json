@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "9c55198bd0a05b9c35feeec629a50f8a498337e2",
+    "head": "33834bfeb58eea45c6066ceb8c303bc405cd468b",
+    "diff_sha256": "02cd1655b9f9302740c289e0642b738d243cb6961a5c82951414d067be3971e2",
+    "paths": [
+      "CHANGELOG.md",
+      "README.md",
+      "docs/playbook/README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/works/dbt-import/spec.md",
+      "odd/review-results/dbt-import/5ebf7c8298a9-1.sweep.json",
+      "odd/review-results/dbt-import/5ebf7c8298a9-2.json",
+      "odd/review-results/dbt-import/5ebf7c8298a9-3.json",
+      "odd/review-results/dbt-import/84471d47742b-1.sweep.json",
+      "odd/review-results/dbt-import/84471d47742b-2.json",
+      "odd/review-results/dbt-import/84471d47742b-3.json",
+      "odd/review-results/dbt-import/9a5344696728-1.sweep.json",
+      "odd/review-results/dbt-import/9a5344696728-2.sweep.json",
+      "odd/review-results/dbt-import/9a5344696728-3.json",
+      "odd/review-results/dbt-import/9c55198bd0a0-1.sweep.json",
+      "odd/review-results/dbt-import/9c55198bd0a0-2.json",
+      "odd/review-results/forge-apis/7198cf76c0b8-1.sweep.json",
+      "odd/review-results/forge-apis/7198cf76c0b8-2.json",
+      "odd/review-results/forge-apis/e7e4d8173390-1.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git diff --name-only 9c55198bd0a05b9c35feeec629a50f8a498337e2 33834bfeb58eea45c6066ceb8c303bc405cd468b",
+        "result": "pass",
+        "output": "19 paths: CHANGELOG.md, README.md, docs/playbook/README.md, docs/playbook/product.md, docs/playbook/works/dbt-import/spec.md, plus 14 files under odd/review-results/ (dbt-import/5ebf7c8298a9-1.sweep.json, -2.json, -3.json; 84471d47742b-1.sweep.json, -2.json, -3.json; 9a5344696728-1.sweep.json, -2.sweep.json, -3.json; 9c55198bd0a0-1.sweep.json, -2.json; forge-apis/7198cf76c0b8-1.sweep.json, -2.json; forge-apis/e7e4d8173390-1.exempt.json). Every path is README.md, CHANGELOG.md, under docs/ or under odd/review-results/. None are code, scripts, a Dockerfile or a workflow."
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 67 decisions (exit=0)"
+      },
+      {
+        "command": "git log -1 --format=%B 33834bfeb58eea45c6066ceb8c303bc405cd468b",
+        "result": "pass",
+        "output": "Subject 'docs: dbt import in the README, changelog and wiki, and phase 2 closed'. The body ends with the trailer 'Risk: none'. It has no Co-Authored-By line and no AI attribution."
+      }
+    ]
+  }
+}
