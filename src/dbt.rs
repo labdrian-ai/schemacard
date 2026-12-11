@@ -27,6 +27,10 @@ const MAX_MANIFEST_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_YAML_BYTES: u64 = 1024 * 1024;
 /// At most this many YAML files are read.
 const MAX_YAML_FILES: usize = 5000;
+/// At most this many files and folders are listed.
+const MAX_ENTRIES: usize = 100_000;
+/// The longest description imported, in characters, as for notes.
+const MAX_DESCRIPTION_CHARS: usize = 4000;
 /// Folders are walked at most this deep.
 const MAX_DEPTH: usize = 32;
 /// Folders that hold no project models of their own.
@@ -90,27 +94,78 @@ pub fn read_project(root: &Path) -> Result<Project> {
     if !meta.is_dir() {
         bail!("{} is not a folder", root.display());
     }
-    let manifest = root.join(MANIFEST);
-    match std::fs::symlink_metadata(&manifest) {
-        Ok(meta) if meta.is_file() => {
-            if meta.len() > MAX_MANIFEST_BYTES {
-                bail!(
-                    "{MANIFEST} is larger than {} MiB",
-                    MAX_MANIFEST_BYTES / 1024 / 1024
-                );
-            }
-            let text =
-                std::fs::read(&manifest).with_context(|| format!("cannot read {MANIFEST}"))?;
-            let json: Value =
-                serde_json::from_slice(&text).with_context(|| format!("{MANIFEST} is not JSON"))?;
-            Ok(Project {
-                input: Input::Manifest,
-                models: manifest_models(&json)?,
-                skipped: Vec::new(),
-            })
+    if !has_manifest(root)? {
+        return yaml_project(root);
+    }
+    let text = read_limited(&root.join(MANIFEST), MAX_MANIFEST_BYTES)
+        .with_context(|| format!("cannot read {MANIFEST}"))?;
+    let json: Value =
+        serde_json::from_slice(&text).with_context(|| format!("{MANIFEST} is not JSON"))?;
+    let (models, skipped) = manifest_models(&json)?;
+    Ok(Project {
+        input: Input::Manifest,
+        models,
+        skipped,
+    })
+}
+
+/// Whether the project has a manifest, checking each part of its path
+/// without following a link: a link there is refused, not followed.
+fn has_manifest(root: &Path) -> Result<bool> {
+    let mut path = root.to_path_buf();
+    let parts: Vec<&str> = MANIFEST.split('/').collect();
+    for (i, part) in parts.iter().enumerate() {
+        path.push(part);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {MANIFEST}")),
+        };
+        if meta.file_type().is_symlink() {
+            bail!(
+                "{} is a link; links are not followed",
+                parts[..=i].join("/")
+            );
         }
-        Ok(_) => bail!("{MANIFEST} is not a regular file"),
-        Err(_) => yaml_project(root),
+        let last = i + 1 == parts.len();
+        if last && !meta.is_file() {
+            bail!("{MANIFEST} is not a regular file");
+        }
+        if !last && !meta.is_dir() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Reads a regular file of at most `limit` bytes, refusing a link at the
+/// file itself even if one replaced it after the folder was listed.
+fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        bail!("not a regular file");
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        bail!("larger than {}", size(limit));
+    }
+    Ok(bytes)
+}
+
+fn size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{} MiB", bytes / 1024 / 1024)
+    } else {
+        format!("{} KiB", bytes / 1024)
     }
 }
 
@@ -122,18 +177,23 @@ fn text_of(value: Option<&Value>) -> String {
         .to_string()
 }
 
-fn manifest_models(json: &Value) -> Result<Vec<Model>> {
+fn manifest_models(json: &Value) -> Result<(Vec<Model>, Vec<SkippedFile>)> {
     let nodes = json
         .get("nodes")
         .and_then(Value::as_object)
         .ok_or_else(|| anyhow!("{MANIFEST} has no nodes"))?;
     let mut models = Vec::new();
+    let mut unnamed = Vec::new();
     for (id, node) in nodes {
         if node.get("resource_type").and_then(Value::as_str) != Some("model") {
             continue;
         }
         let name = text_of(node.get("name"));
         if name.is_empty() {
+            unnamed.push(SkippedFile {
+                path: MANIFEST.to_string(),
+                reason: format!("model node {id} has no name"),
+            });
             continue;
         }
         let columns = node
@@ -164,19 +224,25 @@ fn manifest_models(json: &Value) -> Result<Vec<Model>> {
             file: MANIFEST.to_string(),
         });
     }
-    Ok(models)
+    Ok((models, unnamed))
 }
 
 fn yaml_project(root: &Path) -> Result<Project> {
-    let mut files = Vec::new();
-    let mut skipped = Vec::new();
-    walk(root, root, 0, &mut files, &mut skipped)?;
+    let mut walked = Walk::default();
+    walk(root, root, 0, &mut walked)?;
+    let Walk {
+        mut files,
+        mut skipped,
+        ..
+    } = walked;
     files.sort();
     let mut models: Vec<Model> = Vec::new();
     let mut seen: HashMap<String, String> = HashMap::new();
     for path in files {
         let relative = relative(root, &path);
-        let text = match std::fs::read_to_string(&path) {
+        let text = match read_limited(&path, MAX_YAML_BYTES)
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|_| anyhow!("not UTF-8 text")))
+        {
             Ok(text) => text,
             Err(e) => {
                 skipped.push(SkippedFile {
@@ -207,6 +273,10 @@ fn yaml_project(root: &Path) -> Result<Project> {
         for entry in entries {
             let name = text_of(entry.get("name"));
             if name.is_empty() {
+                skipped.push(SkippedFile {
+                    path: relative.clone(),
+                    reason: "a model entry has no name".into(),
+                });
                 continue;
             }
             let key = name.to_lowercase();
@@ -269,49 +339,79 @@ fn relative(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+#[derive(Default)]
+struct Walk {
+    files: Vec<PathBuf>,
+    skipped: Vec<SkippedFile>,
+    /// Entries listed so far, files and folders alike.
+    entries: usize,
+}
+
 /// Collects `.yml` and `.yaml` files, without following links and leaving
-/// out hidden folders and dbt's own output and packages.
-fn walk(
-    root: &Path,
-    folder: &Path,
-    depth: usize,
-    files: &mut Vec<PathBuf>,
-    skipped: &mut Vec<SkippedFile>,
-) -> Result<()> {
+/// out hidden folders and dbt's own output and packages. A folder or entry
+/// that cannot be read is reported and the walk goes on.
+fn walk(root: &Path, folder: &Path, depth: usize, walked: &mut Walk) -> Result<()> {
+    let skip = |walked: &mut Walk, path: &Path, reason: String| {
+        walked.skipped.push(SkippedFile {
+            path: relative(root, path),
+            reason,
+        })
+    };
     if depth > MAX_DEPTH {
-        skipped.push(SkippedFile {
-            path: relative(root, folder),
-            reason: format!("is nested deeper than {MAX_DEPTH} folders"),
-        });
+        skip(
+            walked,
+            folder,
+            format!("is nested deeper than {MAX_DEPTH} folders"),
+        );
         return Ok(());
     }
-    let mut entries: Vec<_> = std::fs::read_dir(folder)
-        .with_context(|| format!("cannot list {}", relative(root, folder)))?
-        .collect::<std::io::Result<_>>()?;
+    let listed =
+        std::fs::read_dir(folder).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>());
+    let mut entries = match listed {
+        Ok(entries) => entries,
+        Err(e) => {
+            skip(walked, folder, format!("cannot be listed: {e}"));
+            return Ok(());
+        }
+    };
+    walked.entries += entries.len();
+    if walked.entries > MAX_ENTRIES {
+        bail!("the project has more than {MAX_ENTRIES} files and folders");
+    }
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
+        let path = entry.path();
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            skip(walked, &path, "has a name that is not UTF-8".into());
             continue;
         };
-        let path = entry.path();
-        let kind = entry.file_type()?;
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(e) => {
+                skip(walked, &path, format!("cannot be read: {e}"));
+                continue;
+            }
+        };
         if kind.is_dir() {
             if name.starts_with('.') || (depth == 0 && SKIPPED_FOLDERS.contains(&name.as_str())) {
                 continue;
             }
-            walk(root, &path, depth + 1, files, skipped)?;
+            walk(root, &path, depth + 1, walked)?;
         } else if kind.is_file() && (name.ends_with(".yml") || name.ends_with(".yaml")) {
-            if files.len() >= MAX_YAML_FILES {
+            if walked.files.len() >= MAX_YAML_FILES {
                 bail!("the project has more than {MAX_YAML_FILES} YAML files");
             }
-            if entry.metadata()?.len() > MAX_YAML_BYTES {
-                skipped.push(SkippedFile {
-                    path: relative(root, &path),
-                    reason: format!("is larger than {} KiB", MAX_YAML_BYTES / 1024),
-                });
-                continue;
+            match entry.metadata() {
+                Ok(meta) if meta.len() > MAX_YAML_BYTES => {
+                    skip(
+                        walked,
+                        &path,
+                        format!("is larger than {}", size(MAX_YAML_BYTES)),
+                    );
+                }
+                Ok(_) => walked.files.push(path),
+                Err(e) => skip(walked, &path, format!("cannot be read: {e}")),
             }
-            files.push(path);
         }
     }
     Ok(())
@@ -397,8 +497,17 @@ pub fn import(
             path: model.file.clone(),
             node: model.node.clone(),
         }];
+        let too_long = |text: &str| text.chars().count() > MAX_DESCRIPTION_CHARS;
+        let long_reason =
+            format!("the description is longer than {MAX_DESCRIPTION_CHARS} characters");
         let mut writes = Vec::new();
-        if !model.description.is_empty() {
+        if too_long(&model.description) {
+            report.unmatched.push(Unmatched {
+                node: model.node.clone(),
+                column: None,
+                reason: long_reason.clone(),
+            });
+        } else if !model.description.is_empty() {
             writes.push(store.import_description(
                 table.id,
                 &model.description,
@@ -408,6 +517,14 @@ pub fn import(
         }
         for column in &model.columns {
             if column.description.is_empty() {
+                continue;
+            }
+            if too_long(&column.description) {
+                report.unmatched.push(Unmatched {
+                    node: model.node.clone(),
+                    column: Some(column.name.clone()),
+                    reason: long_reason.clone(),
+                });
                 continue;
             }
             let found = pick(
@@ -725,7 +842,79 @@ mod tests {
         )
         .unwrap();
         let err = read_project(project.path()).unwrap_err();
-        assert!(err.to_string().contains("not a regular file"), "{err}");
+        assert!(
+            err.to_string().contains("target/manifest.json is a link"),
+            "{err}"
+        );
+
+        // A link at the target folder is refused too, not followed.
+        let linked = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), linked.path().join("target")).unwrap();
+        let err = read_project(linked.path()).unwrap_err();
+        assert!(err.to_string().contains("target is a link"), "{err}");
+        assert!(read_limited(&linked.path().join("target/manifest.json"), 1024).is_ok());
+        assert!(read_limited(&project.path().join(MANIFEST), 1024).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_folder_is_reported_and_the_rest_is_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let project = tempfile::tempdir().unwrap();
+        let locked = project.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(
+            project.path().join("schema.yml"),
+            "models:\n  - name: customers\n    description: ok\n  - description: no name\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let read = read_project(project.path());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let read = read.unwrap();
+        assert_eq!(read.models.len(), 1);
+        let reasons: Vec<(&str, &str)> = read
+            .skipped
+            .iter()
+            .map(|s| (s.path.as_str(), s.reason.as_str()))
+            .collect();
+        assert!(
+            reasons.contains(&("schema.yml", "a model entry has no name")),
+            "{reasons:?}"
+        );
+        // Root can list any folder; elsewhere the locked one is reported.
+        let root = unsafe { libc::geteuid() } == 0;
+        assert_eq!(
+            reasons
+                .iter()
+                .any(|(p, r)| *p == "locked" && r.starts_with("cannot be listed")),
+            !root,
+            "{reasons:?}"
+        );
+    }
+
+    #[test]
+    fn a_description_too_long_is_reported_not_imported() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            project.path().join("schema.yml"),
+            format!(
+                "models:\n  - name: customers\n    description: \"{}\"\n",
+                "x".repeat(MAX_DESCRIPTION_CHARS + 1)
+            ),
+        )
+        .unwrap();
+        let read = read_project(project.path()).unwrap();
+        let mut store = shop();
+        let report = import(&mut store, "shop", &read, None).unwrap();
+        assert_eq!(report.proposed, 0);
+        assert!(
+            report.unmatched[0]
+                .reason
+                .contains("longer than 4000 characters"),
+            "{:?}",
+            report.unmatched
+        );
     }
 
     #[test]
