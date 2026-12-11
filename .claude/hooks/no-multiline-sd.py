@@ -4,9 +4,10 @@
 The project rule (CLAUDE.md) is to use the Edit tool for multi-line
 replacements and never multi-line sd. The command is split the way a shell
 splits it; an unquoted line break ends a command and a backslash-newline
-continues it. sd counts when it is the command: first, or after keywords,
-wrappers, their options and assignments (`do`, `env X=1`, `xargs -0`), or
-after `-exec`/`-x` (find, fd). Then a later argument is refused when it holds
+continues it. sd counts when it is the command: first or after assignments,
+any word named sd after a keyword or wrapper (`do`, `env`, `xargs -d '\\n'`),
+or after `-exec`/`-x` (find, fd). Known limits: a quoted argument made only of
+`;&|()<>` is read as an operator, and `$(...)` output is not seen. Then a later argument is refused when it holds
 a line break, a `$'...'` string with `\\n`, or, unless sd runs with -F, the
 `\\n` escape that sd expands itself. The script of `bash -c` (or `-lc`, `-ec`)
 is checked the same way. A here-string or redirection target is not an
@@ -24,14 +25,39 @@ SEPARATOR_CHARS = set(";&|()\n")
 PREFIX_WORDS = {
     "!", "{", "do", "then", "else", "elif", "if", "while", "until", "time",
     "env", "command", "sudo", "exec", "nice", "nohup", "xargs",
+    "timeout", "parallel", "stdbuf", "watch", "doas",
 }
 EXEC_FLAGS = {"-exec", "-execdir", "-x", "--exec", "-X", "--exec-batch"}
 
 
+def _join_continuations(command: str) -> str:
+    """Drop each backslash-newline the shell drops: outside single quotes,
+    when the backslash is not itself escaped."""
+    out = []
+    i = 0
+    single = False
+    while i < len(command):
+        char = command[i]
+        if char == "'" and not single:
+            single = True
+        elif char == "'" and single:
+            single = False
+        elif char == "\\" and not single and i + 1 < len(command):
+            if command[i + 1] == "\n":
+                i += 2
+                continue
+            out.append(command[i : i + 2])
+            i += 2
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
 def _tokens(command: str) -> list[str] | None:
-    # A backslash-newline continues the command; shlex would return it as a
-    # lone newline, the same token as a real command break.
-    command = command.replace("\\\n", " ")
+    # shlex would return a backslash-newline as a lone newline, the same
+    # token as a real command break, so continuations are joined first.
+    command = _join_continuations(command)
     lexer = shlex.shlex(command, posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
@@ -83,8 +109,12 @@ def multiline_sd(command: str) -> bool:
                 after_prefix = True
             elif "=" in token and not token.startswith(("-", "=")):
                 pass
-            elif after_prefix and token.startswith("-"):
-                pass
+            elif after_prefix:
+                # A wrapper's options may take values (xargs -d '\n', sudo -u
+                # u), so after a prefix word any word named sd is the command.
+                if os.path.basename(token) == "sd":
+                    in_sd = True
+                    at_command = False
             else:
                 in_sd = os.path.basename(token) == "sd"
                 at_command = False

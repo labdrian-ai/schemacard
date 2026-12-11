@@ -48,6 +48,15 @@ cases = [
     ("rg -n sd -e 'x\\ny' f", False),
     ("echo sd 'a\nb'", False),
     ("xargs -0 sd 'a\nb' c", True),
+    # A wrapper option with a value does not hide sd.
+    ("rg -l foo | xargs -d '\\n' sd 'a\\nb' c", True),
+    ("xargs -I {} sd 'a\nb' c {}", True),
+    ("sudo -u u sd 'a\nb' c f", True),
+    ("timeout 5 sd 'a\nb' c f", True),
+    ("xargs -d '\\n' sd -F 'a' 'b'", False),
+    # A backslash-newline inside single quotes is a real line break.
+    ("sd 'a\\\nb' c f", True),
+    ("echo foo\\\\\nsd 'a\\nb' c f", True),
     # Payloads that are not what Claude Code sends are let through.
     (None, False),
 ]
