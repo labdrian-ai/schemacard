@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1bd627d28174fbd4486940a8fa50b09784b16def",
+    "head": "eaee26c035027fb8b62c57211d86535cbc937d15",
+    "diff_sha256": "5e7a7ff845f96b4777eb48873da4cf34d0119e15c775f156049576a4deda7fd2",
+    "paths": [
+      "CLAUDE.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 1bd627d28174fbd4486940a8fa50b09784b16def eaee26c035027fb8b62c57211d86535cbc937d15",
+        "result": "pass",
+        "output": "CLAUDE.md (the only path)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard log -1 --format=%B eaee26c035027fb8b62c57211d86535cbc937d15",
+        "result": "pass",
+        "output": "Subject 'docs: list the known limits of the sd hook' (conventional commit, docs type). Body describes the last hook review findings and the owner's choice to document the remaining cases. Last line 'Risk: none'. No Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff 1bd627d28174fbd4486940a8fa50b09784b16def eaee26c035027fb8b62c57211d86535cbc937d15",
+        "result": "pass",
+        "output": "One hunk in CLAUDE.md (@@ -7,7 +7,7 @@), one line replaced: the multi-line sd rule line. Text up to the covered forms is identical; only the sentence after it changed, from 'It is a guard, not a parser of all shell: it misses some forms ...' to 'It is a convenience guard, not security, and not a parser of all shell. Known limits: ...'. Surrounding lines unchanged."
+      },
+      {
+        "command": "python3 /home/labdrian/schemacard/.claude/hooks/test_no_multiline_sd.py",
+        "result": "pass",
+        "output": "47 lines, all 'ok:'; no failures; exit=0."
+      }
+    ]
+  }
+}
