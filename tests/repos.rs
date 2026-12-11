@@ -444,6 +444,72 @@ fn an_interrupted_repo_command_leaves_no_git_behind() {
     }
 }
 
+/// A signal to the stdio server stops the git command a tool call started,
+/// although the call runs on a task of its own.
+#[cfg(unix)]
+#[test]
+fn a_stopped_server_leaves_no_git_behind() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for socket in listener.incoming() {
+            held.push(socket);
+        }
+    });
+    let ws = Workspace::new();
+    let url = format!("https://127.0.0.1:{port}/acme/served.git");
+    ws.ok(
+        &["repo", "add", "served", "--url", &url, "--branch", "main"],
+        None,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_schemacard"))
+        .args(["serve", "--stdio"])
+        .env("SCHEMACARD_DB", ws.path("data/schemacard.db"))
+        .env("SCHEMACARD_KEY_FILE", ws.path("cfg/key"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for message in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"clone_repo","arguments":{"repo":"served"}}}"#,
+    ] {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    stdin.flush().unwrap();
+    let running = |url: &str| {
+        let ps = Command::new("ps").args(["-eo", "args"]).output().unwrap();
+        String::from_utf8_lossy(&ps.stdout)
+            .lines()
+            .any(|l| l.contains(url) && !l.contains("schemacard"))
+    };
+    let started = std::time::Instant::now();
+    while !running(&url) {
+        assert!(started.elapsed().as_secs() < 10, "git never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let pid = child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    // stdin stays open: the exit must not wait for it.
+    let out = child.wait_with_output().unwrap();
+    drop(stdin);
+    assert_eq!(out.status.code(), Some(143));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!running(&url), "git was left running");
+}
+
 #[cfg(unix)]
 fn interrupt_repo_test(signal: &str, code: i32, text: &str) {
     use std::process::{Command, Stdio};

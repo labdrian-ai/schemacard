@@ -409,6 +409,10 @@ impl Repos {
     /// and then gets the marker. A folder that already holds anything else
     /// is refused, so cleaning never reaches files schemacard did not make.
     fn claim_clones_dir(&self) -> Result<()> {
+        // One claim at a time in this process, so two first clones of
+        // different repositories do not take each other's marker as foreign.
+        static CLAIM: Mutex<()> = Mutex::new(());
+        let _claim = CLAIM.lock().unwrap_or_else(|e| e.into_inner());
         let marker = self.clones_dir.join(OWNER_MARKER);
         if marker.is_file() {
             return Ok(());

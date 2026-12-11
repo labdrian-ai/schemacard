@@ -390,14 +390,43 @@ struct Group {
     pid: Option<u32>,
 }
 
+/// Every git group still running in this process, so a signal that ends the
+/// process can kill them all, wherever the requests that started them run
+/// (a server runs tool calls on tasks of their own).
+static LIVE_GROUPS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+fn live_groups() -> std::sync::MutexGuard<'static, Vec<u32>> {
+    // A panic while holding it leaves the list itself valid.
+    LIVE_GROUPS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Kills every git command of this process that is still running, with its
+/// helpers. Called before the process exits on a signal.
+pub fn kill_running_commands() {
+    let pids: Vec<u32> = live_groups().clone();
+    for pid in pids {
+        Group { pid: Some(pid) }.kill_now();
+    }
+}
+
 impl Group {
     fn of(child: &tokio::process::Child) -> Self {
-        Self { pid: child.id() }
+        let pid = child.id();
+        if let Some(pid) = pid {
+            live_groups().push(pid);
+        }
+        Self { pid }
+    }
+
+    fn forget(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            live_groups().retain(|p| *p != pid);
+        }
     }
 
     /// The command ended by itself; nothing to kill.
     fn done(&mut self) {
-        self.pid = None;
+        self.forget();
     }
 
     /// Kills the whole group now. Call it before the leader is killed or
@@ -420,7 +449,7 @@ impl Group {
                 libc::killpg(pid, libc::SIGKILL);
             }
         }
-        self.pid = None;
+        self.forget();
     }
 }
 

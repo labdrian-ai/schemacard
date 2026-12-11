@@ -327,6 +327,9 @@ async fn until_interrupted<T>(work: impl std::future::Future<Output = Result<T>>
 /// the wait for a blocking stdin read when the runtime is dropped.
 fn stop_after_signal<W>(work: W, number: i32, what: &str) -> ! {
     drop(work);
+    // Tool calls of a server run on tasks of their own, which exit() does
+    // not drop: kill every git command still running.
+    crate::repos::git::kill_running_commands();
     eprintln!("error: {what}");
     std::process::exit(128 + number)
 }
