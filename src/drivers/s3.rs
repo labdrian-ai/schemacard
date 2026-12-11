@@ -156,6 +156,12 @@ pub async fn snapshot(client: Arc<S3Client>) -> Result<Snapshot> {
                 properties.extend(file.properties);
                 (file.columns, file.row_count)
             }
+            // A request that failed (network, throttling, credentials, a
+            // file changed or gone) says nothing about the file: recording
+            // it would drop the table's columns, so the sync fails instead.
+            Err(e) if e.downcast_ref::<Fetch>().is_some() => {
+                return Err(e.context(format!("reading {:?}", object.key)));
+            }
             Err(e) => {
                 tracing::warn!("{}: {e:#}", object.key);
                 properties.insert("error".into(), json!(format!("{e:#}")));
@@ -177,6 +183,27 @@ pub async fn snapshot(client: Arc<S3Client>) -> Result<Snapshot> {
         tables,
         foreign_keys: Vec::new(),
     })
+}
+
+/// A read error that came from the request, not from the file's bytes. It
+/// shows as the error it wraps.
+#[derive(Debug)]
+struct Fetch(anyhow::Error);
+
+impl std::fmt::Display for Fetch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for Fetch {}
+
+fn fetch(e: anyhow::Error) -> anyhow::Error {
+    anyhow::Error::new(Fetch(e))
+}
+
+fn changed() -> anyhow::Error {
+    fetch(anyhow!("the object changed while it was read; sync again"))
 }
 
 #[derive(Debug)]
@@ -206,9 +233,10 @@ async fn read_parquet(
     let first = first_read.min(size as usize);
     let end = client
         .get_range(&object.key, size - first as u64, first)
-        .await?;
+        .await
+        .map_err(fetch)?;
     if end.len() != first {
-        bail!("the object changed while it was read; sync again");
+        return Err(changed());
     }
     let len = parquet::metadata_len(&end)?;
     if len as u64 + parquet::TAIL as u64 + 4 > size {
@@ -218,9 +246,12 @@ async fn read_parquet(
         end[end.len() - parquet::TAIL - len..end.len() - parquet::TAIL].to_vec()
     } else {
         let start = size - (len + parquet::TAIL) as u64;
-        let bytes = client.get_range(&object.key, start, len).await?;
+        let bytes = client
+            .get_range(&object.key, start, len)
+            .await
+            .map_err(fetch)?;
         if bytes.len() != len {
-            bail!("the object changed while it was read; sync again");
+            return Err(changed());
         }
         bytes
     };
@@ -244,7 +275,10 @@ async fn read_parquet(
 
 async fn read_csv(client: &S3Client, object: &ObjectInfo, format: Format) -> Result<FileRead> {
     let want = csv::MAX_HEAD.min(object.size as usize);
-    let head = client.get_range(&object.key, 0, want).await?;
+    let head = client
+        .get_range(&object.key, 0, want)
+        .await
+        .map_err(fetch)?;
     let cut = (head.len() as u64) < object.size;
     let file = csv::infer(
         &head,
@@ -324,6 +358,14 @@ pub mod tests {
             .into_response();
         }
         let key = path.replace("%20", " ");
+        // A key with "denied" in it can be listed but not read.
+        if key.contains("denied") {
+            return (
+                StatusCode::FORBIDDEN,
+                "<Error><Code>AccessDenied</Code></Error>",
+            )
+                .into_response();
+        }
         let Some(data) = objects.get(&key) else {
             return (
                 StatusCode::NOT_FOUND,
@@ -431,6 +473,23 @@ pub mod tests {
                 .as_str()
                 .unwrap()
                 .contains("not a Parquet file")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_fails_the_sync_instead_of_dropping_columns() {
+        let bucket = shop_bucket();
+        bucket
+            .0
+            .lock()
+            .unwrap()
+            .insert("shop/denied.csv".into(), b"a\n1\n".to_vec());
+        let dsn = start(bucket, "shop").await;
+        let err = S3Driver.introspect(&dsn).await.unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("denied.csv") && err.contains("access denied"),
+            "{err}"
         );
     }
 

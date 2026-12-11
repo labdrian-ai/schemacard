@@ -1,0 +1,53 @@
+{
+  "verdicts": [
+    {
+      "id": "F1",
+      "result": "reproduced",
+      "command": "In the scratch copy /tmp/claude-1000/s/963805169271/scratchpad/verify-u2 (head 67cc6ce), added a test module verifier_tests to src/s3/csv.rs with the tests verifier_f1_kind_of (Kind::of(\"Descripci\u00f3n larga\")) and verifier_f1_infer (infer(\"name,Descripci\u00f3n larga\\n1,x\\n\".as_bytes(), false, false, false, 10)), then ran: export PATH=$HOME/.cargo/bin:$PATH; cargo test --lib verifier_ -- --nocapture --test-threads=1",
+      "output": "Both tests panicked at src/s3/csv.rs:343:35 with \"end byte index 10 is not a char boundary; it is inside '\u00f3' (bytes 9..11 of string)\". Result: verifier_f1_infer FAILED, verifier_f1_kind_of FAILED.",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F2",
+      "result": "reproduced",
+      "command": "Code reading only, no test run: bat -pp src/drivers/s3.rs lines 85-125 in the scratch copy",
+      "output": "src/drivers/s3.rs:117-118 reads `while let Some(done) = reads.join_next().await { let (object, format, read) = done?;`. A JoinError from a panicking read task (the F1 panic, for example) is returned through `?` from snapshot, so the whole sync fails instead of one file being marked unreadable. This was confirmed by reading the code. The end-to-end abort was not run.",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F3",
+      "result": "reproduced",
+      "command": "Same run (cargo test --lib verifier_ -- --nocapture --test-threads=1). The test verifier_f3 builds a headerless CSV of 10001 lines (\"1\\n\" through \"10001\\n\"), calls infer(.., false, false, false, 10).unwrap() and prints header, sampled_rows and whole_file",
+      "output": "F3 header=false sampled_rows=10000 whole_file=true (test ok)",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F4",
+      "result": "reproduced",
+      "command": "Code reading only, no test run: bat -pp -r 300:325 src/s3/parquet.rs; rg -n is_exact src/",
+      "output": "src/s3/parquet.rs:304-325 min_max takes min_opt()/max_opt() for every variant, and the ByteArray arm is at :321. `rg is_exact src/` printed nothing: min_is_exact and max_is_exact are never checked. That a writer truncates statistics by default was not checked against the parquet docs or a real file.",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F5",
+      "result": "reproduced",
+      "command": "Code reading only, no test run: bat -pp -r 965:980 src/cli.rs; bat -pp -r 1176:1230 src/cli.rs",
+      "output": "property_text (cli.rs ~1179-1189) maps only c.is_control() to '?'. shown() (cli.rs ~968-978) also strips is_format characters. print_table writes d.reference raw at `outln!(\"{} ({}){flag}\", d.reference, d.kind)` and c.name raw at `outln!(\"  {:<24} {:<18} {}\", c.name, ...)`. No ESC sequence was sent to a terminal.",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F6",
+      "result": "reproduced",
+      "command": "Same run (cargo test --lib verifier_ -- --nocapture --test-threads=1). The test verifier_f6 prints Kind::of(\"2024-+1-+5\") == Kind::Date",
+      "output": "F6 kind=true (test ok). The cause is at csv.rs:325, where month and day go through parse::<u32>, which accepts a '+'. Only b[..4] is checked for ASCII digits, at csv.rs:337.",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F7",
+      "result": "reproduced",
+      "command": "Code reading only, no test run: rg on src/drivers/s3.rs lines 85-125; bat -pp -r 200:215 src/store.rs; rg -n 'counted and skipped' docs/playbook/works/s3-source/decisions.md",
+      "output": "src/drivers/s3.rs:91-95 filter_map(Format::of) drops keys of other formats without a counter. SyncReport (src/store.rs:204-213) has tables, views, columns, foreign_keys, added, restored, dropped and unreadable, but no skipped field. decisions.md:12 (s3-source-6) says 'other objects are counted and skipped'.",
+      "base_result": "not-run"
+    }
+  ]
+}

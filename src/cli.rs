@@ -572,8 +572,8 @@ async fn run(cli: Cli) -> Result<()> {
                 outln!(
                     "{:<7} {}\n        {}",
                     hit.kind,
-                    hit.reference,
-                    hit.snippet.replace('\n', " ")
+                    shown(&hit.reference),
+                    shown(&hit.snippet)
                 );
             }
         }
@@ -611,8 +611,8 @@ async fn run(cli: Cli) -> Result<()> {
             if found.is_empty() {
                 outln!(
                     "no join path between {} and {}",
-                    from.reference(),
-                    to.reference()
+                    shown(&from.reference()),
+                    shown(&to.reference())
                 );
             }
             for (i, path) in found.iter().enumerate() {
@@ -627,7 +627,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mut store = paths.store()?;
             let object = resolve_target(&store, &target)?;
             store.set_description(object.id, &text, &author_or_user(author))?;
-            outln!("described {}", object.reference());
+            outln!("described {}", shown(&object.reference()));
         }
         Command::Note {
             target,
@@ -637,7 +637,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mut store = paths.store()?;
             let object = resolve_target(&store, &target)?;
             store.add_note(object.id, &text, &author_or_user(author))?;
-            outln!("noted {}", object.reference());
+            outln!("noted {}", shown(&object.reference()));
         }
         Command::Glossary(GlossaryCommand::Add {
             term,
@@ -1264,7 +1264,12 @@ fn print_table(d: &crate::store::TableDescription) -> Result<()> {
         );
     }
     for n in &d.notes {
-        outln!("  note on {} by {}: {}", n.reference, n.author, n.text);
+        outln!(
+            "  note on {} by {}: {}",
+            shown(&n.reference),
+            shown(&n.author),
+            shown(&n.text)
+        );
     }
     for q in &d.sample_queries {
         let verified = if q.verified { "verified" } else { "unverified" };

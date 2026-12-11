@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "75ea860e84e907dcc6e1adba27630c8127f47334",
+    "head": "a08c7a4659de4d447beb5e2ffdc78685ef1e829b",
+    "diff_sha256": "ebb25f09a31e27ddad215b830f82455cec64f85a6e9adc8f958e011c10d6654e",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml",
+      "README.md",
+      "docs/playbook/README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/s3-source/decisions.md",
+      "docs/playbook/works/s3-source/spec.md",
+      "odd/review-results/s3-source/03000f3fb3ba-1.sweep.json",
+      "odd/review-results/s3-source/03000f3fb3ba-2.json",
+      "odd/review-results/s3-source/06a348f5a60d-1.sweep.json",
+      "odd/review-results/s3-source/06a348f5a60d-2.json",
+      "odd/review-results/s3-source/1ad3daece028-1.sweep.json",
+      "odd/review-results/s3-source/1ad3daece028-2.json",
+      "odd/review-results/s3-source/67cc6ce1f494-1.sweep.json",
+      "odd/review-results/s3-source/67cc6ce1f494-2.json",
+      "odd/review-results/s3-source/75ea860e84e9-1.sweep.json",
+      "odd/review-results/s3-source/75ea860e84e9-2.json",
+      "odd/review-results/s3-source/e39929f55338-1.sweep.json",
+      "odd/review-results/s3-source/e39929f55338-2.exempt.json",
+      "src/cli.rs",
+      "src/dbt.rs",
+      "src/drivers/mod.rs",
+      "src/drivers/postgres.rs",
+      "src/drivers/s3.rs",
+      "src/drivers/sqlite.rs",
+      "src/model.rs",
+      "src/s3/csv.rs",
+      "src/s3/mod.rs",
+      "src/s3/parquet.rs",
+      "src/s3/sigv4.rs",
+      "src/store.rs",
+      "src/sync.rs",
+      "tests/s3_live.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "75ea860e84e907dcc6e1adba27630c8127f47334",
+      "head": "a08c7a4659de4d447beb5e2ffdc78685ef1e829b",
+      "diff_sha256": "ebb25f09a31e27ddad215b830f82455cec64f85a6e9adc8f958e011c10d6654e"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "Cargo.toml",
+        "README.md",
+        "docs/playbook/README.md",
+        "docs/playbook/product.md",
+        "docs/playbook/technology.md",
+        "docs/playbook/works/s3-source/decisions.md",
+        "docs/playbook/works/s3-source/spec.md",
+        "odd/review-results/s3-source/03000f3fb3ba-1.sweep.json",
+        "odd/review-results/s3-source/03000f3fb3ba-2.json",
+        "odd/review-results/s3-source/06a348f5a60d-1.sweep.json",
+        "odd/review-results/s3-source/06a348f5a60d-2.json",
+        "odd/review-results/s3-source/1ad3daece028-1.sweep.json",
+        "odd/review-results/s3-source/1ad3daece028-2.json",
+        "odd/review-results/s3-source/67cc6ce1f494-1.sweep.json",
+        "odd/review-results/s3-source/67cc6ce1f494-2.json",
+        "odd/review-results/s3-source/75ea860e84e9-1.sweep.json",
+        "odd/review-results/s3-source/75ea860e84e9-2.json",
+        "odd/review-results/s3-source/e39929f55338-1.sweep.json",
+        "odd/review-results/s3-source/e39929f55338-2.exempt.json",
+        "src/cli.rs",
+        "src/dbt.rs",
+        "src/drivers/mod.rs",
+        "src/drivers/postgres.rs",
+        "src/drivers/s3.rs",
+        "src/drivers/sqlite.rs",
+        "src/model.rs",
+        "src/s3/csv.rs",
+        "src/s3/mod.rs",
+        "src/s3/parquet.rs",
+        "src/s3/sigv4.rs",
+        "src/store.rs",
+        "src/sync.rs",
+        "tests/s3_live.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/s3.rs:154-163",
+        "severity": "WARNING",
+        "claim": "Every per-file read error becomes an 'unreadable' table with no columns, not just errors caused by the file's contents. That includes transport, throttling and authorization errors from get_range: a 503 SlowDown under the 8 parallel reads, an STS session token that expires partway through a sync, a network failure, or credentials that have s3:ListBucket but not s3:GetObject. When the listing succeeds and then the file GETs fail, the sync still reports success. Store::sync then marks every previously stored column of those tables as dropped, because they are not seen in this generation (src/store.rs:599-603). It also replaces their stored properties (etag, size, stats) with only an 'error' property. In the store, a transient endpoint failure looks the same as every file losing its schema. The next good sync restores the columns, so this is reversible, but the dropped counts and drop state recorded in between are wrong. Possible fixes: fail the sync on non-content errors (network, auth, 5xx), or keep the previous columns of a table whose read failed.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "corr.diff lines 1803-1813: the Err(e) arm turns any read error into properties['error'] with columns Vec::new() and row_estimate None",
+          "src/store.rs:599-603 (worktree): UPDATE objects SET dropped_at for rows whose seen_generation differs, so columns that were not upserted are dropped",
+          "src/s3/client.rs:119-136, 210-222 (worktree): get_range returns network_error/status_error, including credential rejection and access denied, as an ordinary Err that the driver handles like a file error",
+          "src/sync.rs test syncs_an_s3_source_idempotently_and_flags_removed_files (third sync: the 2 columns of a removed table count as dropped) shows the same drop path"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli.rs:571-577",
+        "severity": "WARNING",
+        "claim": "The candidate routes describe's table name, column names and properties through shown(), because S3 object keys and CSV header cells are untrusted text. Other terminal outputs that carry the same text were left raw. `schemacard search` prints hit.reference (bucket, object-key table name, CSV/Parquet column name) and hit.snippet with only '\\n' replaced (cli.rs:571-577). `join` prints from/to references raw (cli.rs:612-616), and so do `annotate`/`note` (cli.rs:630, 640). print_table prints note references and foreign-key references raw (cli.rs:1240-1267). S3 keys and CSV headers can contain bidi overrides and zero-width or other format characters, which are valid in XML listings and in UTF-8 CSV, plus control characters in CSV. The S3 driver makes these new terminal paths reachable by anyone with write access to the bucket.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "corr.diff lines 1536-1538: the candidate states table and column names from S3 are attacker-chosen and must go through shown()",
+          "src/cli.rs:571-577 (worktree): outln!(\"{:<7} {}\\n        {}\", hit.kind, hit.reference, hit.snippet.replace('\\n', \" \")) without shown()",
+          "src/drivers/s3.rs:139-145 (worktree, diff 1788-1792): the table name is the raw object key minus the prefix",
+          "src/s3/csv.rs column_names (diff 2409-2426): column names are trimmed header cells and are not otherwise filtered"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/s3.rs:118-130",
+        "severity": "WARNING",
+        "claim": "The per-file tokio::spawn turns a panic in the Parquet decoder into a per-file error. It cannot contain process-level failures: allocation failure (which aborts the process) or stack overflow while decoding an untrusted footer of up to MAX_FOOTER = 16 MiB (src/s3/parquet.rs:21, decode at :61). Up to 8 such footers can be decoded at once. MAX_COLUMNS is only checked after the whole footer is decoded (parquet.rs:70-75). If parquet 60.2's thrift/schema decoding preallocates from declared lengths or recurses on nesting depth without a limit, a crafted file in the bucket would end the whole sync process, or an MCP server that runs syncs. This is not verified: the parquet crate source is outside the worktree and was not read.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "corr.diff lines 1767-1780: panic isolation via tokio::spawn + JoinError::is_panic only",
+          "corr.diff line 2831: MAX_FOOTER = 16 << 20; line 2871: ParquetMetaDataReader::decode_metadata on untrusted bytes",
+          "Cargo.lock: parquet 60.2.0"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/s3/parquet.rs:77-106",
+        "severity": "SUGGESTION",
+        "claim": "Top-level Parquet fields with duplicate names are not de-duplicated, while CSV column names are (column_names). Without de-duplication, the `leaves` HashMap keeps only one leaf index per name, so statistics can be attached to the wrong same-named field. Store::sync upserts both columns onto the same (schema, table, column) row, so the last one silently wins, and report.columns counts both. This depends on whether parquet 60.2 accepts duplicate field names in a footer, which was not verified.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "corr.diff lines 2887-2893 (leaves HashMap keyed by name) and 2894-2916 (one Column per field with no name de-duplication)",
+          "src/store.rs:1395-1402 (worktree): upsert matches on exact (source_id, schema_name, table_name, column_name)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/963805169271/scratchpad/corr.diff (36 paths). The odd/review-results JSON files and the docs were treated as records and not reviewed as code.",
+      "Read src/drivers/s3.rs, src/s3/csv.rs and src/s3/parquet.rs in full from the diff and checked slicing and indexing for panics on file contents and keys. is_date, is_timestamp (zone and byte-10 slicing), metadata_len, the read_parquet range arithmetic and inflate's room math found no reachable panic. Any remaining panic is caught by the inner spawn.",
+      "Worktree src/s3/client.rs:60-320: get_range returns early when len == 0, so empty files are handled. Transport, auth and status errors come back as plain Err.",
+      "Worktree src/store.rs:520-630 and 1385-1454: sync upsert/drop logic. properties is fully replaced on UPDATE (set to NULL when empty), so stale properties are not kept on re-sync.",
+      "Worktree Cargo.toml: no [profile] panic=abort, so the spawn-based panic isolation works in release builds.",
+      "Worktree src/cli.rs:530-660, 960-990, 1236-1288: which outputs use shown() and which do not.",
+      "Cargo.lock: csv 1.4.0, parquet 60.2.0, tracing-subscriber 0.3.23.",
+      "tests/s3_live.rs and the ci.yml s3 job: test-only signed PUT/DELETE, MinIO pinned by digest, required-mode env. No defect found.",
+      "Nothing was run: no cargo fmt, clippy, test or live S3 commands."
+    ]
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1ad3daece0282f130e13812a10b77c7ee3bcf3e3",
+    "head": "a08c7a4659de4d447beb5e2ffdc78685ef1e829b",
+    "diff_sha256": "7061336831655ba1efb894e4cc506bff2ea86b4e4dfa304b0e266b28fa69c144",
+    "paths": [
+      "odd/review-results/s3-source/1ad3daece028-1.sweep.json",
+      "odd/review-results/s3-source/1ad3daece028-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 1ad3dae a08c7a4",
+        "result": "pass",
+        "output": "odd/review-results/s3-source/1ad3daece028-1.sweep.json\nodd/review-results/s3-source/1ad3daece028-2.json (both paths are under odd/review-results/s3-source/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show a08c7a4 --format=%B -s",
+        "result": "pass",
+        "output": "chore: the review records of the second s3 fix commit\n\nRisk: none\n(has the Risk: none line; no Co-Authored-By line and no AI attribution)"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard; python3 -I -m json.tool odd/review-results/s3-source/1ad3daece028-1.sweep.json > /dev/null; python3 -I -m json.tool odd/review-results/s3-source/1ad3daece028-2.json > /dev/null",
+        "result": "pass",
+        "output": "rc=0 for both files. The worktree copies are byte-identical to the a08c7a4 blobs (checked with git show a08c7a4:FILE | cmp -s - FILE)."
+      }
+    ]
+  }
+}
