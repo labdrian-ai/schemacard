@@ -1,0 +1,515 @@
+//! Runs the system `git` program, isolated from the user's configuration.
+//!
+//! Every run starts from a clean slate: no system or global config, no
+//! credential helper, no terminal prompt, only the allowed transports, and
+//! LFS smudging off. A token travels as an `http.extraHeader` set through
+//! `GIT_CONFIG_*` environment variables, so it is never on a command line,
+//! and it is cut out of anything git prints before that text goes further.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Serialize;
+use tokio::process::Command;
+
+/// How long a check of the remote may take.
+pub const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The user name and token git sends, when the repository has a token.
+#[derive(Clone)]
+pub struct Auth {
+    pub username: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for Auth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Auth")
+            .field("username", &self.username)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// What a check of the remote found, without cloning.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Probe {
+    Connected { commit: String },
+    CredentialRejected { detail: String },
+    BranchMissing,
+    Unreachable { detail: String },
+    Timeout,
+}
+
+impl Probe {
+    /// The short name stored as a repository's last test result.
+    pub fn outcome(&self) -> &'static str {
+        match self {
+            Probe::Connected { .. } => "connected",
+            Probe::CredentialRejected { .. } => "credential_rejected",
+            Probe::BranchMissing => "branch_missing",
+            Probe::Unreachable { .. } => "unreachable",
+            Probe::Timeout => "timeout",
+        }
+    }
+}
+
+/// The `git` program and the settings every run gets.
+#[derive(Debug, Clone)]
+pub struct Git {
+    program: PathBuf,
+    /// Holds the empty file that stands in for the global config.
+    config_dir: PathBuf,
+    /// Transports git may use: `https`, plus `file` and `http` in tests.
+    protocols: &'static str,
+    test_timeout: Duration,
+}
+
+impl Git {
+    /// A runner that keeps its empty config file under `config_dir`.
+    pub fn new(config_dir: &Path) -> Self {
+        Self {
+            program: PathBuf::from("git"),
+            config_dir: config_dir.to_path_buf(),
+            protocols: "https",
+            test_timeout: TEST_TIMEOUT,
+        }
+    }
+
+    /// Also allows `file://` and `http://` remotes. For tests only: the
+    /// command line never calls it, and stored URLs are `https://`.
+    pub fn allow_local_transports(mut self) -> Self {
+        self.protocols = "https:http:file";
+        self
+    }
+
+    /// Changes the limit of [`Git::probe`]. For tests.
+    pub fn with_test_timeout(mut self, timeout: Duration) -> Self {
+        self.test_timeout = timeout;
+        self
+    }
+
+    fn empty_config(&self) -> Result<PathBuf> {
+        crate::crypto::create_private_dir(&self.config_dir)?;
+        let path = self.config_dir.join("empty-gitconfig");
+        if !path.exists() {
+            std::fs::write(&path, b"").with_context(|| format!("creating {}", path.display()))?;
+        }
+        Ok(path)
+    }
+
+    /// A `git` command with the isolated environment and, when given, the
+    /// token header.
+    pub fn command(&self, auth: Option<&Auth>) -> Result<Command> {
+        let empty = self.empty_config()?;
+        let mut cmd = Command::new(&self.program);
+        for (key, _) in std::env::vars_os() {
+            let name = key.to_string_lossy();
+            if name.starts_with("GIT_") || name == "SSH_ASKPASS" {
+                cmd.env_remove(&key);
+            }
+        }
+        let mut config: Vec<(&str, String)> = vec![
+            // An empty helper list: no stored credential is ever used.
+            ("credential.helper", String::new()),
+            ("core.askPass", String::new()),
+            ("protocol.allow", "never".into()),
+        ];
+        for protocol in self.protocols.split(':') {
+            let key = match protocol {
+                "https" => "protocol.https.allow",
+                "http" => "protocol.http.allow",
+                _ => "protocol.file.allow",
+            };
+            config.push((key, "always".into()));
+        }
+        if let Some(auth) = auth {
+            let basic = base64(format!("{}:{}", auth.username, auth.token).as_bytes());
+            config.push(("http.extraHeader", format!("Authorization: Basic {basic}")));
+        }
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &empty)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ALLOW_PROTOCOL", self.protocols)
+            .env("GIT_LFS_SKIP_SMUDGE", "1")
+            .env("LC_ALL", "C")
+            .env("LANGUAGE", "C")
+            .env("GIT_CONFIG_COUNT", config.len().to_string());
+        for (i, (key, value)) in config.iter().enumerate() {
+            cmd.env(format!("GIT_CONFIG_KEY_{i}"), key)
+                .env(format!("GIT_CONFIG_VALUE_{i}"), value);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        Ok(cmd)
+    }
+
+    /// Asks the remote for the head of `branch` without cloning.
+    pub async fn probe(&self, url: &str, branch: &str, auth: Option<&Auth>) -> Result<Probe> {
+        super::check_branch(branch)?;
+        let mut cmd = self.command(auth)?;
+        cmd.args(["ls-remote", "--heads", "--exit-code", url])
+            .arg(format!("refs/heads/{branch}"));
+        let child = cmd.spawn().map_err(spawn_error)?;
+        let output = match tokio::time::timeout(self.test_timeout, child.wait_with_output()).await {
+            Err(_) => return Ok(Probe::Timeout),
+            Ok(output) => output?,
+        };
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let wanted = format!("refs/heads/{branch}");
+            let commit = stdout.lines().find_map(|line| {
+                let (commit, name) = line.split_once('\t')?;
+                (name == wanted).then(|| commit.to_string())
+            });
+            return Ok(match commit {
+                Some(commit) if is_commit_id(&commit) => Probe::Connected { commit },
+                _ => Probe::BranchMissing,
+            });
+        }
+        // `--exit-code`: 2 means the remote answered but has no such ref.
+        if output.status.code() == Some(2) {
+            return Ok(Probe::BranchMissing);
+        }
+        let detail = redact(&String::from_utf8_lossy(&output.stderr), auth);
+        Ok(classify(detail))
+    }
+}
+
+fn spawn_error(e: std::io::Error) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        anyhow!("the git program was not found; install git to use repositories")
+    } else {
+        anyhow!("running git: {e}")
+    }
+}
+
+/// Sorts a failed `ls-remote` by what git said.
+fn classify(detail: String) -> Probe {
+    let lower = detail.to_ascii_lowercase();
+    let rejected = [
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "invalid username or password",
+        "invalid credentials",
+        "the requested url returned error: 401",
+        "the requested url returned error: 403",
+        "repository not found",
+        "access denied",
+        "permission denied",
+    ];
+    if rejected.iter().any(|needle| lower.contains(needle)) {
+        Probe::CredentialRejected { detail }
+    } else {
+        Probe::Unreachable { detail }
+    }
+}
+
+/// git's message, without the token (in case a server echoes it), cut to
+/// a length worth showing.
+pub fn redact(text: &str, auth: Option<&Auth>) -> String {
+    let mut text = text.trim().to_string();
+    if let Some(auth) = auth
+        && !auth.token.is_empty()
+    {
+        text = text.replace(&auth.token, "<token>");
+        let basic = base64(format!("{}:{}", auth.username, auth.token).as_bytes());
+        text = text.replace(&basic, "<token>");
+    }
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.to_ascii_lowercase().contains("authorization"))
+        .collect();
+    let mut text = lines.join("; ");
+    if text.len() > 500 {
+        let mut cut = 500;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push('…');
+    }
+    text
+}
+
+/// 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
+pub fn is_commit_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Standard base64 with padding, for the Basic authorization header.
+fn base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if i <= chunk.len() {
+                out.push(TABLE[((n >> shift) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Runs `git` with `args` in `dir` and returns its trimmed stdout.
+pub async fn run_in(git: &Git, dir: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = git.command(None)?;
+    cmd.current_dir(dir).args(args);
+    let output = cmd.spawn().map_err(spawn_error)?.wait_with_output().await?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.first().unwrap_or(&""),
+            redact(&String::from_utf8_lossy(&output.stderr), None)
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A bare repository with one commit on `main`, served as `file://`.
+    pub(crate) struct Fixture {
+        pub dir: tempfile::TempDir,
+        pub url: String,
+        pub commit: String,
+    }
+
+    pub(crate) fn sync_git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "acme")
+            .env("GIT_AUTHOR_EMAIL", "dev@acme.test")
+            .env("GIT_COMMITTER_NAME", "acme")
+            .env("GIT_COMMITTER_EMAIL", "dev@acme.test")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Writes `files` into a work tree, commits them on `main` and pushes
+    /// to a bare repository; returns the fixture.
+    pub(crate) fn fixture(files: &[(&str, &str)]) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        let bare = dir.path().join("shop.git");
+        std::fs::create_dir_all(&work).unwrap();
+        sync_git(
+            dir.path(),
+            &["init", "-q", "--bare", "-b", "main", "shop.git"],
+        );
+        sync_git(&work, &["init", "-q", "-b", "main"]);
+        for (path, text) in files {
+            let path = work.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        sync_git(&work, &["add", "-A"]);
+        sync_git(&work, &["commit", "-q", "-m", "first"]);
+        sync_git(&work, &["push", "-q", bare.to_str().unwrap(), "main"]);
+        let commit = sync_git(&work, &["rev-parse", "HEAD"]);
+        Fixture {
+            url: format!("file://{}", bare.display()),
+            commit,
+            dir,
+        }
+    }
+
+    impl Fixture {
+        /// Adds a commit on `main` and returns its id.
+        pub(crate) fn commit_file(&self, path: &str, text: &str) -> String {
+            let work = self.dir.path().join("work");
+            let full = work.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+            sync_git(&work, &["add", "-A"]);
+            sync_git(&work, &["commit", "-q", "-m", "more"]);
+            let bare = self.dir.path().join("shop.git");
+            sync_git(&work, &["push", "-q", bare.to_str().unwrap(), "main"]);
+            sync_git(&work, &["rev-parse", "HEAD"])
+        }
+    }
+
+    pub(crate) fn test_git(dir: &Path) -> Git {
+        Git::new(&dir.join("git-config")).allow_local_transports()
+    }
+
+    #[test]
+    fn base64_matches_the_standard_alphabet() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"x-token-auth:abc"), "eC10b2tlbi1hdXRoOmFiYw==");
+    }
+
+    #[test]
+    fn git_messages_lose_the_token() {
+        let auth = Auth {
+            username: "x-access-token".into(),
+            token: "s3cret-token".into(),
+        };
+        let basic = base64(b"x-access-token:s3cret-token");
+        let text = format!("fatal: bad s3cret-token\nAuthorization: Basic {basic}\nmore {basic}");
+        let clean = redact(&text, Some(&auth));
+        assert!(
+            !clean.contains("s3cret") && !clean.contains(&basic),
+            "{clean}"
+        );
+        assert!(redact(&"x".repeat(2000), None).len() < 600);
+    }
+
+    #[test]
+    fn failures_are_sorted_by_what_git_said() {
+        for text in [
+            "fatal: Authentication failed for 'https://h/r.git/'",
+            "fatal: could not read Username for 'https://h': terminal prompts disabled",
+            "remote: Repository not found.",
+            "fatal: unable to access 'https://h/r.git/': The requested URL returned error: 403",
+        ] {
+            assert_eq!(
+                classify(text.into()).outcome(),
+                "credential_rejected",
+                "{text}"
+            );
+        }
+        for text in [
+            "fatal: unable to access 'https://nohost/': Could not resolve host: nohost",
+            "fatal: unable to access 'http://127.0.0.1:1/': Failed to connect",
+        ] {
+            assert_eq!(classify(text.into()).outcome(), "unreachable", "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_probe_finds_the_branch_head_or_says_it_is_missing() {
+        let repo = fixture(&[("README.md", "acme shop\n")]);
+        let git = test_git(repo.dir.path());
+        let found = git.probe(&repo.url, "main", None).await.unwrap();
+        assert_eq!(
+            found,
+            Probe::Connected {
+                commit: repo.commit.clone()
+            }
+        );
+        let missing = git.probe(&repo.url, "nope", None).await.unwrap();
+        assert_eq!(missing, Probe::BranchMissing);
+        let gone = format!("{}-gone", repo.url);
+        assert_eq!(
+            git.probe(&gone, "main", None).await.unwrap().outcome(),
+            "unreachable"
+        );
+    }
+
+    #[tokio::test]
+    async fn https_is_the_only_transport_outside_tests() {
+        let repo = fixture(&[("README.md", "x\n")]);
+        let git = Git::new(&repo.dir.path().join("cfg"));
+        let probe = git.probe(&repo.url, "main", None).await.unwrap();
+        assert_eq!(probe.outcome(), "unreachable", "{probe:?}");
+    }
+
+    /// A server that answers 401 to everything, as a host does to a bad token.
+    async fn unauthorized_server() -> String {
+        let app = axum::Router::new().fallback(|| async {
+            (
+                axum::http::StatusCode::UNAUTHORIZED,
+                [("WWW-Authenticate", "Basic realm=\"git\"")],
+                "no",
+            )
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        format!("http://{addr}/acme/shop.git")
+    }
+
+    #[tokio::test]
+    async fn a_rejected_token_is_reported_without_the_token() {
+        let url = unauthorized_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let git = test_git(dir.path());
+        let auth = Auth {
+            username: "x-access-token".into(),
+            token: "tok-123456".into(),
+        };
+        let probe = git.probe(&url, "main", Some(&auth)).await.unwrap();
+        assert_eq!(probe.outcome(), "credential_rejected", "{probe:?}");
+        let shown = serde_json::to_string(&probe).unwrap();
+        assert!(!shown.contains("tok-123456"), "{shown}");
+        let anonymous = git.probe(&url, "main", None).await.unwrap();
+        assert_eq!(anonymous.outcome(), "credential_rejected", "{anonymous:?}");
+    }
+
+    #[tokio::test]
+    async fn a_silent_server_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accept and hold connections without ever answering.
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let git = test_git(dir.path()).with_test_timeout(Duration::from_millis(700));
+        let probe = git
+            .probe(&format!("http://{addr}/r.git"), "main", None)
+            .await
+            .unwrap();
+        assert_eq!(probe, Probe::Timeout);
+    }
+
+    #[tokio::test]
+    async fn the_users_git_config_is_never_read() {
+        // A global config that would rewrite every URL to a missing path.
+        let repo = fixture(&[("README.md", "x\n")]);
+        let home = repo.dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join(".gitconfig"),
+            "[url \"file:///nowhere/\"]\n\tinsteadOf = file://\n[credential]\n\thelper = store\n",
+        )
+        .unwrap();
+        let mut cmd = test_git(repo.dir.path()).command(None).unwrap();
+        let out = cmd
+            .env("HOME", &home)
+            .args(["config", "--list", "--show-origin"])
+            .output()
+            .await
+            .unwrap();
+        let listed = String::from_utf8_lossy(&out.stdout);
+        assert!(!listed.contains(".gitconfig"), "{listed}");
+        assert!(listed.contains("credential.helper="), "{listed}");
+        assert!(
+            !listed.contains("insteadof") && !listed.contains("helper=store"),
+            "{listed}"
+        );
+    }
+}

@@ -60,6 +60,9 @@ struct Cli {
     /// Key that encrypts connection strings [default: ~/.config/schemacard/key]
     #[arg(long, global = true, env = "SCHEMACARD_KEY_FILE")]
     key_file: Option<PathBuf>,
+    /// Where repository clones are kept [default: repos/ beside the store]
+    #[arg(long, global = true, env = "SCHEMACARD_REPOS_DIR")]
+    repos_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -71,7 +74,7 @@ enum Command {
     /// Register, list or remove source databases
     #[command(subcommand)]
     Source(SourceCommand),
-    /// Register, list or remove code repositories (GitHub, Bitbucket, Git over HTTPS)
+    /// Register, test and check code repositories (GitHub, Bitbucket, Git over HTTPS)
     #[command(subcommand)]
     Repo(repo::RepoCommand),
     /// Introspect one source, or every source, and update the catalog
@@ -272,6 +275,7 @@ struct Paths {
     /// The --key-file override; the default is resolved only when a command
     /// needs the key.
     key_override: Option<PathBuf>,
+    repos_override: Option<PathBuf>,
 }
 
 impl Paths {
@@ -282,7 +286,41 @@ impl Paths {
                 None => config::default_store_path()?,
             },
             key_override: cli.key_file.clone(),
+            repos_override: cli.repos_dir.clone(),
         })
+    }
+
+    /// Where clones live: `--repos-dir`, else `repos/` beside the store.
+    fn repos_dir(&self) -> PathBuf {
+        match &self.repos_override {
+            Some(dir) => dir.clone(),
+            None => self
+                .db
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("repos"),
+        }
+    }
+
+    /// The key when its file exists; repositories without a token need none.
+    fn optional_cipher(&self) -> Result<Option<Cipher>> {
+        let key = self.key()?;
+        if key.exists() {
+            Ok(Some(Cipher::load(&key)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// The repositories of the store, ready to test, check and clone.
+    fn repos(&self, store: Arc<Mutex<Store>>) -> Result<crate::repos::service::Repos> {
+        let dir = self.repos_dir();
+        Ok(crate::repos::service::Repos::new(
+            store,
+            self.optional_cipher()?.map(Arc::new),
+            crate::repos::git::Git::new(&dir.join(".git-config")),
+            dir,
+        ))
     }
 
     fn key(&self) -> Result<PathBuf> {
@@ -937,6 +975,7 @@ mod tests {
         let paths = Paths {
             db: dir.path().join("store.db"),
             key_override: Some(key.clone()),
+            repos_override: None,
         };
         let err = paths.existing_cipher().unwrap_err().to_string();
         assert!(err.contains("not found"));

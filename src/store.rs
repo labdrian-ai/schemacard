@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::model::{ForeignKey, Snapshot};
 
 mod repos;
-pub use repos::{NewRepo, RepoRecord, RepoSummary};
+pub use repos::{CloneRecord, NewRepo, RepoRecord, RepoSummary, needs_study as repos_needs_study};
 
 /// Migrations in order; the store's `user_version` counts those applied.
 const MIGRATIONS: &[&str] = &[MIGRATION_1, repos::MIGRATION_2];
@@ -1267,6 +1267,9 @@ fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let applied = (|| -> Result<()> {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            bail!("store was created by a newer schemacard (schema {version})");
+        }
         for (index, migration) in MIGRATIONS.iter().enumerate() {
             let target = index as i64 + 1;
             if version < target {

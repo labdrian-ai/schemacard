@@ -262,6 +262,7 @@ fn a_duplicate_remote_is_refused_before_the_token_is_read() {
         ],
         Some("t\n"),
     );
+    assert!(!out.status.success());
     assert!(
         common::stderr(&out).contains("already follows"),
         "{}",
@@ -326,5 +327,36 @@ fn a_token_given_as_the_file_name_is_not_echoed() {
         !common::stderr(&out).contains(TOKEN),
         "{}",
         common::stderr(&out)
+    );
+}
+
+/// `repo test` and `repo check` report a failure and fail, and the check
+/// still records that it ran. The address refuses at once, with no network.
+#[test]
+fn test_and_check_fail_cleanly_on_an_unreachable_host() {
+    let ws = Workspace::new();
+    ws.ok(
+        &[
+            "repo",
+            "add",
+            "far",
+            "--url",
+            "https://127.0.0.1:1/acme/shop.git",
+            "--branch",
+            "main",
+        ],
+        None,
+    );
+    let test = ws.run(&["repo", "test", "far"], None);
+    assert!(!test.status.success());
+    assert!(String::from_utf8_lossy(&test.stdout).contains("unreachable"));
+    let check = ws.run(&["repo", "check"], None);
+    assert!(!check.status.success());
+    assert!(String::from_utf8_lossy(&check.stdout).contains("check failed: unreachable"));
+    assert!(common::stderr(&check).contains("1 repository check(s) failed"));
+    let list = ws.ok(&["repo", "list"], None);
+    assert!(
+        list.contains("needs_study=true") && list.contains("head=-"),
+        "{list}"
     );
 }

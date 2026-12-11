@@ -267,6 +267,35 @@ impl Store {
         )
     }
 
+    /// Records the outcome of `repo test` and when it ran.
+    pub fn record_repo_test(&mut self, id: i64, outcome: &str) -> Result<()> {
+        let now = self.now()?;
+        self.conn.execute(
+            "UPDATE repos SET last_test_result = ?2, last_test_at = ?3 WHERE id = ?1",
+            params![id, outcome, now],
+        )?;
+        Ok(())
+    }
+
+    /// Records a check: the branch head when it was read, or else the
+    /// error, keeping the head known before so a failed check never changes
+    /// whether the repository needs study.
+    pub fn record_repo_check(&mut self, id: i64, head: Result<&str, &str>) -> Result<()> {
+        let now = self.now()?;
+        match head {
+            Ok(head) => self.conn.execute(
+                "UPDATE repos SET head_commit = ?2, checked_at = ?3, last_check_error = NULL
+                 WHERE id = ?1",
+                params![id, head, now],
+            )?,
+            Err(error) => self.conn.execute(
+                "UPDATE repos SET checked_at = ?2, last_check_error = ?3 WHERE id = ?1",
+                params![id, now, error],
+            )?,
+        };
+        Ok(())
+    }
+
     /// Removes a repository. Returns false if absent. Its clone on disk is
     /// the caller's to remove.
     pub fn remove_repo(&mut self, name: &str) -> Result<bool> {

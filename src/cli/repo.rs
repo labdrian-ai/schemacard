@@ -5,9 +5,13 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 
+use std::sync::{Arc, Mutex};
+
 use super::{Paths, read_secret_line, write_stdout_line};
+use crate::repos::git::Probe;
 use crate::repos::{self, Location};
 use crate::store::NewRepo;
+use crate::sync::lock;
 
 #[derive(Subcommand)]
 pub(super) enum RepoCommand {
@@ -29,6 +33,14 @@ pub(super) enum RepoCommand {
     },
     /// List repositories with their study state (tokens are never shown)
     List,
+    /// Check that the repository and branch can be read, without cloning
+    Test { name: String },
+    /// Record each branch head without cloning, marking repositories that need
+    /// study; meant for cron, once a day. Fails when any check failed.
+    Check {
+        /// Repository to check; all when omitted
+        name: Option<String>,
+    },
     /// Remove a repository
     Remove { name: String },
 }
@@ -76,6 +88,65 @@ pub(super) async fn run(paths: &Paths, cmd: RepoCommand) -> Result<()> {
                     short(r.head_commit.as_deref()),
                     r.cloned
                 );
+            }
+            Ok(())
+        }
+        RepoCommand::Test { name } => {
+            let repos = paths.repos(Arc::new(Mutex::new(paths.store()?)))?;
+            let probe = repos.test(&name).await?;
+            match &probe {
+                Probe::Connected { commit } => outln!("{name}: connected, branch head {commit}"),
+                Probe::CredentialRejected { detail } => {
+                    outln!("{name}: credential rejected ({detail})")
+                }
+                Probe::BranchMissing => outln!("{name}: the branch does not exist"),
+                Probe::Unreachable { detail } => outln!("{name}: unreachable ({detail})"),
+                Probe::Timeout => outln!("{name}: no answer within 30 s"),
+            }
+            if !matches!(probe, Probe::Connected { .. }) {
+                bail!("repository {name} cannot be read: {}", probe.outcome());
+            }
+            Ok(())
+        }
+        RepoCommand::Check { name } => {
+            let store = Arc::new(Mutex::new(paths.store()?));
+            let names = match name {
+                Some(name) => vec![name],
+                None => lock(&store)?.repos()?.into_iter().map(|r| r.name).collect(),
+            };
+            let repos = paths.repos(store)?;
+            let mut failed = 0;
+            for name in names {
+                match repos.check(&name).await {
+                    Ok(report) => {
+                        if !matches!(report.probe, Probe::Connected { .. }) {
+                            failed += 1;
+                        }
+                        let head = match &report.probe {
+                            Probe::Connected { commit } => commit.clone(),
+                            other => format!("check failed: {}", other.outcome()),
+                        };
+                        // A closed stdout must not stop the other checks.
+                        match write_stdout_line(format_args!(
+                            "{name}: {head}{}",
+                            if report.needs_study {
+                                " (needs study)"
+                            } else {
+                                ""
+                            }
+                        )) {
+                            Err(e) if !e.is::<super::StdoutClosed>() => return Err(e),
+                            _ => {}
+                        }
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("error: {name}: {e:#}");
+                    }
+                }
+            }
+            if failed > 0 {
+                bail!("{failed} repository check(s) failed");
             }
             Ok(())
         }
@@ -137,7 +208,7 @@ fn add(
         token_sealed: sealed.as_deref(),
     })?;
     outln!(
-        "added repository {name} ({} @ {branch}); see it with: schemacard repo list",
+        "added repository {name} ({} @ {branch}); run: schemacard repo test {name}",
         location.url
     );
     Ok(())

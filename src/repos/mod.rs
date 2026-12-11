@@ -7,6 +7,9 @@
 use anyhow::{Result, bail};
 use serde::Serialize;
 
+pub mod git;
+pub mod service;
+
 /// Where a repository is hosted, which decides its clone URL, the git user
 /// that carries a token, and which forge API it has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -104,7 +107,14 @@ impl Location {
 pub fn remote_key(url: &str) -> String {
     let rest = url.strip_prefix("https://").unwrap_or(url);
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    // `:443` is the https default and `www.` an alias on the two forges.
     let host = host.to_ascii_lowercase();
+    let host = host.strip_suffix(":443").unwrap_or(&host);
+    let host = match host.strip_prefix("www.") {
+        Some(bare @ ("github.com" | "bitbucket.org")) => bare,
+        _ => host,
+    }
+    .to_string();
     let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
     if host == "github.com" || host == "bitbucket.org" {
@@ -266,6 +276,8 @@ mod tests {
         for same in [
             "https://github.com/acme/shop",
             "https://GitHub.com/Acme/Shop.git/",
+            "https://github.com:443/Acme/Shop",
+            "https://www.github.com/acme/shop",
             &Location::github("Acme/Shop").unwrap().url,
         ] {
             assert_eq!(remote_key(same), remote_key(&gh), "{same}");
