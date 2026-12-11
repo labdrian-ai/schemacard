@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "4d205e27d039f8ba7725f370cddb2e595d60cc3b",
+    "head": "bfc532030cc5f910924abe224190b30930f34c6d",
+    "diff_sha256": "30b9e5196d5a3ecc3b9ca847a520d5fcc2e3f9d167eb752944826e432d64d4d9",
+    "paths": [
+      "docs/playbook/works/postgres-tls/decisions.md",
+      "odd/review-results/postgres-tls/4d205e27d039-1.sweep.json",
+      "odd/review-results/postgres-tls/4d205e27d039-2.json",
+      "src/drivers/postgres.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "4d205e27d039f8ba7725f370cddb2e595d60cc3b",
+      "head": "bfc532030cc5f910924abe224190b30930f34c6d",
+      "diff_sha256": "30b9e5196d5a3ecc3b9ca847a520d5fcc2e3f9d167eb752944826e432d64d4d9"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/postgres-tls/decisions.md",
+        "odd/review-results/postgres-tls/4d205e27d039-1.sweep.json",
+        "odd/review-results/postgres-tls/4d205e27d039-2.json",
+        "src/drivers/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:114-126",
+        "severity": "WARNING",
+        "claim": "The new prefer hint is added for every tokio-postgres Kind::Tls error, but not every such error is a failed handshake. is_handshake_failure compares only the Display text 'error performing TLS handshake', and every Error::tls has that text. One reachable case is 'host=db sslnegotiation=direct' with no sslmode, so prefer applies. sslnegotiation passes through split unchanged, and connect_tls.rs:26-29 returns Error::tls with the cause 'weak sslmode \"prefer\" may not be used with sslnegotiation=direct (use \"require\")'. The user then gets that cause followed by 'schemacard does not fall back to plaintext after a failed handshake: fix the server's TLS, or set sslmode=disable'. No handshake took place, the server's TLS is not the problem, and the hint points to plaintext when the right fix is require. The same mismatch happens when the server answers 'S' but tokio-postgres has no hostname ('no hostname provided for TLS handshake', connect_tls.rs:50-52), for example a DSN with hostaddr and no host. The test only checks a real broken handshake, so this mismatch is not covered.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:115 (prefer_failed = IfOffered && is_handshake_failure)",
+          "src/drivers/postgres.rs:133-135 (matches the fixed Kind::Tls Display text)",
+          "tokio-postgres-0.7.19/src/connect_tls.rs:26-29,42-43,50-52 (non-handshake Error::tls sites)",
+          "tokio-postgres-0.7.19/src/error/mod.rs:385,488-489 (every Error::tls displays 'error performing TLS handshake')",
+          "src/drivers/postgres_tls.rs:999-1000 (sslnegotiation is kept in the rest passed to tokio-postgres)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:107-126",
+        "severity": "WARNING",
+        "claim": "A prefer DSN that gives hostaddr and no host (for example 'hostaddr=10.0.0.5 user=u dbname=d') fails against a TLS server. tokio-postgres passes hostname None (connect.rs:65-71), so connect_tls returns 'no hostname provided for TLS handshake' after the server answers 'S'. Under this commit that error is final and comes with the misleading hint from F1. libpq under prefer completes an unverified TLS session for a hostaddr-only target. This S1 difference is not among the deliberate differences recorded in postgres-tls-13, which covers only a failed handshake. Under the base, the plaintext fallback may have rescued this case. That was not verified because the base code and diff were not available.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "tokio-postgres-0.7.19/src/connect.rs:65-78,167-171",
+          "tokio-postgres-0.7.19/src/connect_tls.rs:50-52",
+          "docs/playbook/works/postgres-tls/decisions.md:18"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:107-110",
+        "severity": "SUGGESTION",
+        "claim": "The new comment explains the no-retry rule by citing '(postgres-tls-12)'. That decision is replaced by postgres-tls-13 in the same commit, and its row (decisions.md:17) describes the opposite behavior: a plaintext retry on the address whose handshake failed. A maintainer who follows the reference reaches the decision that was overturned. The comment should cite postgres-tls-13.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:110",
+          "docs/playbook/works/postgres-tls/decisions.md:17-18"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres.rs:131-135",
+        "severity": "SUGGESTION",
+        "claim": "The name and doc comment of is_handshake_failure say the handshake failed, but the function is true for every Kind::Tls error. Those also include 'server does not support TLS' under require, the prefer plus sslnegotiation=direct refusal, and a missing hostname. This commit makes the function the gate for a user-facing statement that 'a failed handshake' happened, so the misleading name now hides the defect in F1. Matching only the case where the server answered 'S' and the rustls handshake failed would need a narrower test, for example a check on the source error type.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "worsened",
+        "proof_refs": [
+          "tokio-postgres-0.7.19/src/connect_tls.rs:26-29,42-43,50-52,54-57"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/drivers/postgres.rs:447-456",
+        "severity": "SUGGESTION",
+        "claim": "In the require half of prefer_is_plaintext_only_when_the_server_has_no_tls, only plaintext_startups == 0 is asserted. The test does not check connections == 1, the absence of the sslmode=disable hint, or the 'server does not support TLS' cause. A regression that retried the connection under require, or that added the prefer hint to require errors, would not fail this case. No test pins the hint wording against non-handshake Kind::Tls errors (F1).",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:453-455"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "docs/playbook/works/postgres-tls/decisions.md:18",
+        "severity": "SUGGESTION",
+        "claim": "The owner's words quoted in postgres-tls-13 ask for the deliberate difference to be recorded 'in decisions.md and README'. postgres-tls-5 (line 11) also says the README explains that prefer falls back to plaintext. At head, README.md has no sslmode or plaintext text, and this commit records the difference only in decisions.md. So the README part of the owner's decision is not done in this candidate, and row 5 still says prefer 'falls back to plaintext' without the new restriction. A later commit may cover the README; that was not checked because the README is outside the candidate's paths.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "docs/playbook/works/postgres-tls/decisions.md:11,18",
+          "README.md (no match for sslmode, prefer or plaintext at head)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/drivers/postgres.rs at head in full. connect has one attempt per mode: disable uses NoTls, and every other mode uses one MakeRustlsConnect config.connect. No prefer_targets, no per-address loop, and no leftover fallback imports or helpers. Every import is used, and a grep for fallback, fall back, plaintext retry, prefer_targets and postgres-tls-12 found only the comment at line 110 (F3), the hint text and the test comment.",
+      "Read decisions.md in full. The postgres-tls-13 row has five columns, starts with 'Replaces postgres-tls-12.', quotes the owner and records the deliberate difference from libpq. Its Who-decided value 'Owner' is written differently from the other owner rows (not reported as a finding).",
+      "Read tokio-postgres-0.7.19 connect_tls.rs, connect.rs, and the Kind::Tls Display and Error::tls in error/mod.rs. 'N' under prefer returns the raw stream on the same socket, and 'N' under require gives Error::tls 'server does not support TLS', matching the commit's claims. The other Error::tls sites lead to F1, F2 and F4.",
+      "Read tokio-postgres-rustls-0.14.0 make_tls_connect and connect. make_tls_connect never fails, and ServerName is parsed in connect, so the error arrives as Error::tls.",
+      "Read postgres_tls.rs lines 1-140 (mode_name and Use) and grepped it for hostaddr and sslnegotiation. Neither is refused, and sslnegotiation passes through to tokio-postgres.",
+      "Hint scope: Use::IfOffered is set only for prefer, either explicit or the default without sslrootcert, and sslrootcert with prefer is refused. The hint therefore never appears under require or verify-*. The anyhow error is built without a source chain, so '{error:#}' adds nothing hidden.",
+      "Secrets: errors carry the tokio-postgres Display text, plus the TLS cause only for Kind::Tls. The DSN and password are never formatted. The test asserts 'pw' is absent, and drive() logs only the error Display. The read-only, per-transaction code is unchanged in the file.",
+      "Tests: the fake server writes 'S' plus 64 bytes of 0xff, so the rustls handshake fails deterministically. In the 'N' case it counts a startup only after read_exact succeeds on the same socket. The client error comes after the server has finished with the socket, and stop is sent after connect returns, so no ordering race was found. The broken-handshake test asserts the connection count, plaintext count, message text and hint presence per mode, so it is not vacuous.",
+      "Read odd/review-results/postgres-tls/4d205e27d039-1.sweep.json and 4d205e27d039-2.json in full. Both are well-formed JSON with the expected members, and the binding head is 4d205e2. The previous findings F1-F7 concern the per-address fallback that this commit removes, so they no longer apply to the code.",
+      "Hunt lens: an empty or blank DSN is refused in parse. An unknown sslmode is refused in SslMode::parse. No error is swallowed in connect. The changed code computes, writes or deletes no file paths.",
+      "Not run: cargo fmt, clippy, the tests and git. The diff text was not available, so base behavior is taken from the previous review record and commit messages, which is why the causality of F2 is unknown."
+    ]
+  }
+}

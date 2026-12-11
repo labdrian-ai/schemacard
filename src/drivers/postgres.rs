@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use tokio_postgres::config::SslMode;
+use tokio_postgres::config::{Host, SslMode, SslNegotiation};
 use tokio_postgres::{Client, Config, NoTls};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -73,6 +73,23 @@ fn parse(dsn: &str) -> Result<(Config, Tls)> {
         Use::IfOffered => SslMode::Prefer,
         Use::Always => SslMode::Require,
     });
+    // Two refusals made here, at source add, rather than at the first sync.
+    // Direct TLS negotiation has no plaintext path, so it needs a mode that
+    // always uses TLS (tokio-postgres refuses it with prefer, as libpq does).
+    if config.get_ssl_negotiation() == SslNegotiation::Direct && tls.use_tls != Use::Always {
+        bail!("sslnegotiation=direct needs sslmode=require, verify-ca or verify-full");
+    }
+    // TLS needs a host name; tokio-postgres has none when only hostaddr is
+    // given, where libpq would still connect without one (postgres-tls-14).
+    let names_a_host = config
+        .get_hosts()
+        .iter()
+        .any(|host| matches!(host, Host::Tcp(_)));
+    if tls.use_tls != Use::Never && !config.get_hostaddrs().is_empty() && !names_a_host {
+        bail!(
+            "hostaddr needs host with TLS: add the server's name as host, or set sslmode=disable"
+        );
+    }
     Ok((config, tls))
 }
 
@@ -86,12 +103,12 @@ async fn connect(dsn: &str) -> Result<Client> {
         config.connect_timeout(CONNECT_TIMEOUT);
     }
     let refused = |e: tokio_postgres::Error| {
-        // Only for a handshake failure is the cause added: it says why (an
+        // Only for a TLS error is the cause added: it says why (an
         // untrusted certificate, a name mismatch) and names the host and
         // certificate fields. Other causes, such as the server's own errors,
         // can quote the user, database or options, so they stay out.
         let cause = std::error::Error::source(&e)
-            .filter(|_| is_handshake_failure(&e))
+            .filter(|_| is_tls_error(&e))
             .map(|cause| format!(": {cause}"))
             .unwrap_or_default();
         anyhow!(
@@ -107,7 +124,7 @@ async fn connect(dsn: &str) -> Result<Client> {
     // prefer connects in plaintext only when the server answers that it has
     // no TLS (tokio-postgres does that itself). Unlike libpq, a TLS handshake
     // that fails is an error, never a plaintext retry: the error says how
-    // to choose plaintext on purpose (postgres-tls-12).
+    // to choose plaintext on purpose (postgres-tls-13).
     let (client, connection) = config
         .connect(MakeRustlsConnect::new(rustls))
         .await
@@ -128,10 +145,20 @@ async fn connect(dsn: &str) -> Result<Client> {
     Ok(client)
 }
 
-/// Whether tokio-postgres failed in the TLS handshake. Its error kinds are
-/// private; this is the fixed text of the TLS kind.
-fn is_handshake_failure(e: &tokio_postgres::Error) -> bool {
+/// Whether tokio-postgres reports its TLS kind: a failed handshake, but also
+/// a server without TLS under require. Its error kinds are private; this is
+/// the fixed text of the TLS kind.
+fn is_tls_error(e: &tokio_postgres::Error) -> bool {
     e.to_string() == "error performing TLS handshake"
+}
+
+/// Whether the TLS handshake itself failed: the server accepted TLS and the
+/// rustls connector failed, which it reports as an I/O error. tokio-postgres's
+/// own TLS refusals carry plain text instead.
+fn is_handshake_failure(e: &tokio_postgres::Error) -> bool {
+    is_tls_error(e)
+        && std::error::Error::source(e)
+            .is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some())
 }
 
 /// Runs the connection in the background until the client is dropped.
@@ -452,7 +479,35 @@ mod tests {
         assert!(!message.contains("sslmode=disable"), "{message}");
         // require refuses a server without TLS.
         let (message, seen) = connect_to_fake(FakeTls::Absent, "sslmode=require").await;
+        assert_eq!(seen.connections, 1, "{message}");
         assert_eq!(seen.plaintext_startups, 0, "{message}");
+        assert!(message.contains("server does not support TLS"), "{message}");
+        assert!(!message.contains("sslmode=disable"), "{message}");
+    }
+
+    #[test]
+    fn tls_settings_tokio_postgres_cannot_honour_are_refused_at_source_add() {
+        let refused = |dsn: &str| PostgresDriver.normalize_dsn(dsn).unwrap_err().to_string();
+        for dsn in [
+            "host=db sslnegotiation=direct",
+            "host=db sslmode=prefer sslnegotiation=direct",
+        ] {
+            assert!(refused(dsn).contains("needs sslmode=require"), "{dsn}");
+        }
+        assert!(
+            PostgresDriver
+                .normalize_dsn("host=db sslmode=require sslnegotiation=direct")
+                .is_ok()
+        );
+        for dsn in ["hostaddr=10.0.0.5", "hostaddr=10.0.0.5 sslmode=require"] {
+            assert!(refused(dsn).contains("hostaddr needs host"), "{dsn}");
+        }
+        for dsn in [
+            "hostaddr=10.0.0.5 sslmode=disable",
+            "host=db.internal hostaddr=10.0.0.5",
+        ] {
+            assert!(PostgresDriver.normalize_dsn(dsn).is_ok(), "{dsn}");
+        }
     }
 
     #[test]
