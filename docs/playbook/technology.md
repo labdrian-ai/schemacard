@@ -10,7 +10,7 @@ Decided by the owner in the written brief ([schemacard-v0-1-2](works/schemacard-
 | PostgreSQL driver | `tokio-postgres` 0.7, no TLS in v0.1 | https://crates.io/crates/tokio-postgres, 2026-12-11 |
 | Credential encryption | `aes-gcm` 0.11, AES-256-GCM | https://crates.io/crates/aes-gcm, 2026-12-11 |
 | CLI | `clap` 4 (derive, env) | https://crates.io/crates/clap, 2026-12-11 |
-| CI | GitHub Actions with `dtolnay/rust-toolchain` and `Swatinem/rust-cache`; fmt, clippy `-D warnings`, test, release build; a Postgres service container for the driver tests | https://github.com/dtolnay/rust-toolchain, https://github.com/Swatinem/rust-cache, recalled, not checked |
+| CI | GitHub Actions with `dtolnay/rust-toolchain` and `Swatinem/rust-cache`; fmt, clippy `-D warnings`, test, release build; the live driver tests against PostgreSQL 13 and 17 service containers ([schemacard-v0-1-10](works/schemacard-v0-1/decisions.md)) | https://github.com/dtolnay/rust-toolchain, https://github.com/Swatinem/rust-cache, recalled, not checked; green on main, run 48712348297, 2026-12-11 |
 
 Delivery default: commit directly to main for v0.1, one commit per unit.
 

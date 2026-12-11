@@ -46,4 +46,4 @@ Proposed by Claude, within the brief, not decided by the owner: `source add --ds
 | U4 | Join paths over foreign keys | Unit tests in `joinpath` | Done |
 | U5 | MCP server, stdio and streamable HTTP | `tests/mcp.rs` over an in-process transport; HTTP smoke test | Done |
 | U6 | CLI | Unit tests in `cli`; the end-to-end tests in `tests/cli.rs` | Done |
-| U7 | README, CONTRIBUTING, CI | CI green on main | Built; Done once CI is green on main |
+| U7 | README, CONTRIBUTING, CI | CI green on main | Done (run 48712348297) |
