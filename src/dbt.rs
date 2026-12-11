@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::store::{ImportWrite, NewEvidence, ObjectRow, Store};
+use crate::store::{ImportWrite, NewEvidence, ObjectRow, RelationWrite, Store};
 
 /// The author of imported descriptions.
 pub const AUTHOR: &str = "dbt";
@@ -84,7 +84,150 @@ pub struct SkippedFile {
 pub struct Project {
     pub input: Input,
     pub models: Vec<Model>,
+    /// `relationships` tests, which become inferred relations.
+    pub relationships: Vec<Relationship>,
     pub skipped: Vec<SkippedFile>,
+}
+
+/// A dbt `relationships` test: every value of a model's column is in
+/// another model's column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relationship {
+    /// The test's unique id (manifest), or `test.<model>.<column>.relationships`.
+    pub node: String,
+    /// The node of the model the test belongs to.
+    pub from_model: String,
+    pub from_column: String,
+    /// The `to` argument as written, such as `ref('customers')`.
+    pub to: String,
+    pub to_column: String,
+    pub file: String,
+}
+
+/// Reads the dbt project in `folder` ("" for the root) of a fresh clone
+/// of the registered repository `repo`. A link out of the clone is
+/// refused; files are cited as `repo:path`.
+pub async fn read_repository(
+    repos: &crate::repos::service::Repos,
+    repo: &str,
+    folder: &str,
+) -> Result<(Project, crate::repos::service::CloneInfo)> {
+    let clone = repos.clone_repo(repo, None).await?;
+    let (_, record) = repos.current_clone(repo)?;
+    let inside = crate::repos::files::resolve(Path::new(&record.path), folder)?;
+    let root = inside.real.clone();
+    let mut project = tokio::task::spawn_blocking(move || read_project(&root))
+        .await?
+        .with_context(|| format!("reading the dbt project of {repo}"))?;
+    project.cite_repository(repo, &inside.relative);
+    Ok((project, clone))
+}
+
+impl Project {
+    /// Cites files as `repo:path` from the repository root, for a project
+    /// read from a clone of `repo` in `folder` ("" for the root). The
+    /// commit is reported, not cited, so a later import at another commit
+    /// cites the same files.
+    pub fn cite_repository(&mut self, repo: &str, folder: &str) {
+        let cite = |file: &mut String| {
+            *file = if folder.is_empty() {
+                format!("{repo}:{file}")
+            } else {
+                format!("{repo}:{folder}/{file}")
+            };
+        };
+        self.models.iter_mut().for_each(|m| cite(&mut m.file));
+        self.relationships
+            .iter_mut()
+            .for_each(|r| cite(&mut r.file));
+        self.skipped.iter_mut().for_each(|s| cite(&mut s.path));
+    }
+}
+
+/// The model a `ref('name')` or `ref('package', 'name')` names; `None` for
+/// anything else, such as `source(...)`.
+fn ref_name(text: &str) -> Option<String> {
+    let start = text.find("ref(")? + "ref(".len();
+    let inner = &text[start..];
+    let inner = &inner[..inner.find(')')?];
+    let last = inner.rsplit(',').next()?.trim();
+    let name = last
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| last.strip_prefix('"').and_then(|s| s.strip_suffix('"')))?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn manifest_relationships(json: &Value, models: &[Model]) -> Vec<Relationship> {
+    let Some(nodes) = json.get("nodes").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (id, node) in nodes {
+        if node.get("resource_type").and_then(Value::as_str) != Some("test") {
+            continue;
+        }
+        let Some(meta) = node.get("test_metadata") else {
+            continue;
+        };
+        if meta.get("name").and_then(Value::as_str) != Some("relationships") {
+            continue;
+        }
+        let kwargs = meta.get("kwargs");
+        let arg = |key: &str| text_of(kwargs.and_then(|k| k.get(key)));
+        let attached = text_of(node.get("attached_node"));
+        let from_model = if attached.is_empty() {
+            // Older manifests: the model argument holds `ref('name')`.
+            ref_name(&arg("model"))
+                .and_then(|name| models.iter().find(|m| m.name == name))
+                .map(|m| m.node.clone())
+                .unwrap_or_default()
+        } else {
+            attached
+        };
+        let from_column = match arg("column_name") {
+            c if c.is_empty() => text_of(node.get("column_name")),
+            c => c,
+        };
+        found.push(Relationship {
+            node: id.clone(),
+            from_model,
+            from_column,
+            to: arg("to"),
+            to_column: arg("field"),
+            file: MANIFEST.to_string(),
+        });
+    }
+    found
+}
+
+/// The `relationships` tests of a YAML column, under `data_tests` or
+/// `tests`, with their arguments inline or under `arguments`.
+fn yaml_relationships(model: &str, column: &Value, file: &str) -> Vec<Relationship> {
+    let from_column = text_of(column.get("name"));
+    let mut found = Vec::new();
+    for key in ["data_tests", "tests"] {
+        for test in column
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(spec) = test.get("relationships") else {
+                continue;
+            };
+            let args = spec.get("arguments").unwrap_or(spec);
+            found.push(Relationship {
+                node: format!("test.{model}.{from_column}.relationships"),
+                from_model: format!("model.{model}"),
+                from_column: from_column.clone(),
+                to: text_of(args.get("to")),
+                to_column: text_of(args.get("field")),
+                file: file.to_string(),
+            });
+        }
+    }
+    found
 }
 
 /// Reads the models of the dbt project at `root`.
@@ -102,9 +245,11 @@ pub fn read_project(root: &Path) -> Result<Project> {
     let json: Value =
         serde_json::from_slice(&text).with_context(|| format!("{MANIFEST} is not JSON"))?;
     let (models, skipped) = manifest_models(&json)?;
+    let relationships = manifest_relationships(&json, &models);
     Ok(Project {
         input: Input::Manifest,
         models,
+        relationships,
         skipped,
     })
 }
@@ -237,6 +382,7 @@ fn yaml_project(root: &Path) -> Result<Project> {
     } = walked;
     files.sort();
     let mut models: Vec<Model> = Vec::new();
+    let mut relationships = Vec::new();
     let mut seen: HashMap<String, String> = HashMap::new();
     for path in files {
         let relative = relative(root, &path);
@@ -288,22 +434,23 @@ fn yaml_project(root: &Path) -> Result<Project> {
                 continue;
             }
             seen.insert(key, relative.clone());
-            let columns = entry
+            let mut columns = Vec::new();
+            for column in entry
                 .get("columns")
                 .and_then(Value::as_array)
-                .map(|columns| {
-                    columns
-                        .iter()
-                        .filter_map(|column| {
-                            let name = text_of(column.get("name"));
-                            (!name.is_empty()).then(|| ModelColumn {
-                                name,
-                                description: text_of(column.get("description")),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+                .into_iter()
+                .flatten()
+            {
+                let column_name = text_of(column.get("name"));
+                if column_name.is_empty() {
+                    continue;
+                }
+                relationships.extend(yaml_relationships(&name, column, &relative));
+                columns.push(ModelColumn {
+                    name: column_name,
+                    description: text_of(column.get("description")),
+                });
+            }
             let alias = entry
                 .get("config")
                 .and_then(|config| config.get("alias"))
@@ -324,6 +471,7 @@ fn yaml_project(root: &Path) -> Result<Project> {
     Ok(Project {
         input: Input::Yaml,
         models,
+        relationships,
         skipped,
     })
 }
@@ -449,6 +597,10 @@ pub struct ImportReport {
     pub already_known: usize,
     /// Objects whose confirmed description was kept.
     pub confirmed_kept: usize,
+    /// `relationships` tests stored as inferred relations.
+    pub relations_added: usize,
+    /// Relations already stored, kept in their reviewed state.
+    pub relations_known: usize,
 }
 
 /// Imports the project's descriptions into `source`. `schema` narrows
@@ -475,6 +627,8 @@ pub fn import(
         proposed: 0,
         already_known: 0,
         confirmed_kept: 0,
+        relations_added: 0,
+        relations_known: 0,
     };
     for model in &project.models {
         let table = match find_table(store, record.id, source, model, schema)? {
@@ -502,10 +656,10 @@ pub fn import(
             format!("the description is longer than {MAX_DESCRIPTION_CHARS} characters");
         let mut writes = Vec::new();
         if too_long(&model.description) {
-            report.unmatched.push(Unmatched {
-                node: model.node.clone(),
-                column: None,
-                reason: long_reason.clone(),
+            // The table matched: only its description is left out.
+            report.skipped_files.push(SkippedFile {
+                path: model.file.clone(),
+                reason: format!("{}: {long_reason}", model.node),
             });
         } else if !model.description.is_empty() {
             writes.push(store.import_description(
@@ -520,10 +674,9 @@ pub fn import(
                 continue;
             }
             if too_long(&column.description) {
-                report.unmatched.push(Unmatched {
-                    node: model.node.clone(),
-                    column: Some(column.name.clone()),
-                    reason: long_reason.clone(),
+                report.skipped_files.push(SkippedFile {
+                    path: model.file.clone(),
+                    reason: format!("{} column {}: {long_reason}", model.node, column.name),
                 });
                 continue;
             }
@@ -554,7 +707,93 @@ pub fn import(
             }
         }
     }
+    for relationship in &project.relationships {
+        match relation_ends(store, record.id, source, project, relationship, schema)? {
+            Ok((from, to)) => {
+                match store.add_relation(
+                    &from,
+                    &to,
+                    AUTHOR,
+                    &relationship.file,
+                    &relationship.node,
+                )? {
+                    RelationWrite::Added => report.relations_added += 1,
+                    RelationWrite::Known => report.relations_known += 1,
+                }
+            }
+            Err(reason) => report.unmatched.push(Unmatched {
+                node: relationship.node.clone(),
+                column: Some(relationship.from_column.clone()),
+                reason,
+            }),
+        }
+    }
     Ok(report)
+}
+
+/// The two columns a `relationships` test joins, or why they are not in
+/// the catalog.
+fn relation_ends(
+    store: &Store,
+    source_id: i64,
+    source: &str,
+    project: &Project,
+    test: &Relationship,
+    narrow: Option<&str>,
+) -> Result<std::result::Result<(ObjectRow, ObjectRow), String>> {
+    let Some(from_model) = project.models.iter().find(|m| m.node == test.from_model) else {
+        return Ok(Err(format!(
+            "the test's model {} is not among the project's models",
+            test.from_model
+        )));
+    };
+    let Some(to_name) = ref_name(&test.to) else {
+        return Ok(Err(format!(
+            "only ref() targets are followed, not {}",
+            test.to
+        )));
+    };
+    if test.from_column.is_empty() || test.to_column.is_empty() {
+        return Ok(Err("the test names no column or no field".into()));
+    }
+    // The referenced model's own schema and alias when the project has it.
+    let named;
+    let to_model = match project
+        .models
+        .iter()
+        .find(|m| m.name.eq_ignore_ascii_case(&to_name))
+    {
+        Some(model) => model,
+        None => {
+            named = Model {
+                node: format!("model.{to_name}"),
+                name: to_name,
+                alias: None,
+                schema: None,
+                database: None,
+                description: String::new(),
+                columns: Vec::new(),
+                file: test.file.clone(),
+            };
+            &named
+        }
+    };
+    let mut ends = Vec::new();
+    for (model, column) in [(from_model, &test.from_column), (to_model, &test.to_column)] {
+        let table = match find_table(store, source_id, source, model, narrow)? {
+            Ok(table) => table,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        match pick(store.columns_named(&table, column)?, column, |o| &o.column) {
+            Some(object) => ends.push(object),
+            None => {
+                return Ok(Err(format!("no column {column} in {}", table.reference())));
+            }
+        }
+    }
+    let to = ends.pop().expect("two ends");
+    let from = ends.pop().expect("two ends");
+    Ok(Ok((from, to)))
 }
 
 /// The one object whose name is exactly `name`, else the only one, else
@@ -908,13 +1147,152 @@ mod tests {
         let mut store = shop();
         let report = import(&mut store, "shop", &read, None).unwrap();
         assert_eq!(report.proposed, 0);
+        // The table matched; only its description is left out.
+        assert_eq!(report.matched.len(), 1);
+        assert!(report.unmatched.is_empty(), "{:?}", report.unmatched);
         assert!(
-            report.unmatched[0]
+            report.skipped_files[0]
                 .reason
-                .contains("longer than 4000 characters"),
+                .contains("model.customers: the description is longer than 4000 characters"),
             "{:?}",
-            report.unmatched
+            report.skipped_files
         );
+    }
+
+    #[test]
+    fn ref_names_are_read_from_either_form() {
+        assert_eq!(ref_name("ref('customers')").as_deref(), Some("customers"));
+        assert_eq!(
+            ref_name("ref( \"acme_shop\" , \"customers\" )").as_deref(),
+            Some("customers")
+        );
+        assert_eq!(
+            ref_name("{{ get_where_subquery(ref('stg_orders')) }}").as_deref(),
+            Some("stg_orders")
+        );
+        assert_eq!(ref_name("source('raw', 'orders')"), None);
+        assert_eq!(ref_name("ref('')"), None);
+    }
+
+    fn join(store: &Store, from: &str, to: &str) -> crate::joinpath::JoinPath {
+        let id = store.source("shop").unwrap().unwrap().id;
+        let (keys, inferred) = store.join_keys(id).unwrap();
+        crate::joinpath::find_paths_marked(&keys, &inferred, from, to, 3)
+            .into_iter()
+            .next()
+            .expect("a join path")
+    }
+
+    #[test]
+    fn relationships_tests_become_relations_that_joins_follow() {
+        for fixture_name in ["acme_shop", "acme_manifest"] {
+            let project = read_project(&fixture(fixture_name)).unwrap();
+            assert_eq!(project.relationships.len(), 1, "{fixture_name}");
+            let mut store = shop();
+            let report = import(&mut store, "shop", &project, None).unwrap();
+            assert_eq!(
+                (report.relations_added, report.relations_known),
+                (1, 0),
+                "{fixture_name}: {:?}",
+                report.unmatched
+            );
+            let path = join(&store, "main.customers", "main.orders");
+            assert!(path.steps[0].inferred, "{fixture_name}");
+            assert_eq!(
+                path.steps[0].condition,
+                "main.customers.id = main.orders.customer_id"
+            );
+            assert!(path.sql.ends_with("-- inferred (R1)"), "{}", path.sql);
+            let orders = store.resolve_table(Some("shop"), "main.orders").unwrap();
+            let described = store.describe_table(&orders).unwrap();
+            assert_eq!(described.relations[0].to, "main.customers.id");
+            assert_eq!(described.relations[0].status, "inferred");
+
+            // A second import keeps it; a confirmed one is no longer marked.
+            let again = import(&mut store, "shop", &project, None).unwrap();
+            assert_eq!((again.relations_added, again.relations_known), (0, 1));
+            store.review_relation(1, true).unwrap();
+            assert!(!join(&store, "main.customers", "main.orders").steps[0].inferred);
+        }
+    }
+
+    #[test]
+    fn a_discarded_relation_stays_discarded_and_out_of_joins() {
+        let project = read_project(&fixture("acme_shop")).unwrap();
+        let mut store = shop();
+        import(&mut store, "shop", &project, None).unwrap();
+        assert_eq!(store.pending_relations().unwrap()[0].id, "R1");
+        store.review_relation(1, false).unwrap();
+        assert!(store.review_relation(1, false).is_err());
+        let again = import(&mut store, "shop", &project, None).unwrap();
+        assert_eq!(again.relations_known, 1);
+        assert!(store.pending_relations().unwrap().is_empty());
+        let id = store.source("shop").unwrap().unwrap().id;
+        let (keys, _) = store.join_keys(id).unwrap();
+        assert!(keys.is_empty());
+        let orders = store.resolve_table(Some("shop"), "main.orders").unwrap();
+        assert!(store.describe_table(&orders).unwrap().relations.is_empty());
+    }
+
+    #[test]
+    fn a_relationship_to_a_missing_column_or_a_source_is_reported() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            project.path().join("schema.yml"),
+            "models:\n  - name: orders\n    columns:\n      - name: customer_id\n        tests:\n          - relationships:\n              to: ref('customers')\n              field: number\n      - name: id\n        data_tests:\n          - relationships:\n              to: source('raw', 'orders')\n              field: id\n",
+        )
+        .unwrap();
+        let read = read_project(project.path()).unwrap();
+        let mut store = shop();
+        let report = import(&mut store, "shop", &read, None).unwrap();
+        let reasons: Vec<&str> = report.unmatched.iter().map(|u| u.reason.as_str()).collect();
+        assert_eq!(
+            reasons,
+            [
+                "no column number in shop:main.customers",
+                "only ref() targets are followed, not source('raw', 'orders')"
+            ]
+        );
+        assert_eq!(report.relations_added, 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_project_is_read_from_a_fresh_clone_of_a_repository() {
+        use crate::repos::git::tests::fixture as git_fixture;
+        use crate::repos::service::tests::repos_for;
+        let schema =
+            std::fs::read_to_string(fixture("acme_shop").join("models/schema.yml")).unwrap();
+        let repo = git_fixture(&[("analytics/models/schema.yml", schema.as_str())]);
+        let repos = repos_for(&repo.url, repo.dir.path());
+        {
+            let mut store = crate::sync::lock(repos.store()).unwrap();
+            let id = store.add_source("shop", "sqlite", b"sealed").unwrap();
+            let generation = store.source("shop").unwrap().unwrap().sync_generation;
+            let snapshot = Snapshot {
+                tables: vec![
+                    table("main", "customers", &["id", "email"]),
+                    table("main", "orders", &["id", "customer_id"]),
+                ],
+                foreign_keys: Vec::new(),
+            };
+            store.apply_snapshot(id, generation, &snapshot).unwrap();
+        }
+        let (project, clone) = read_repository(&repos, "shop", "analytics").await.unwrap();
+        assert_eq!(clone.commit, repo.commit);
+        assert_eq!(project.models[0].file, "shop:analytics/models/schema.yml");
+        {
+            let mut store = crate::sync::lock(repos.store()).unwrap();
+            let report = import(&mut store, "shop", &project, None).unwrap();
+            assert_eq!((report.proposed, report.relations_added), (6, 1));
+            let first = store.pending_proposals().unwrap()[0].clone();
+            let evidence = store.description_evidence(first.id).unwrap();
+            assert_eq!(
+                evidence[0].path.as_deref(),
+                Some("shop:analytics/models/schema.yml")
+            );
+        }
+        assert!(read_repository(&repos, "shop", "../outside").await.is_err());
     }
 
     #[test]

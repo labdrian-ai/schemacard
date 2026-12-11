@@ -14,6 +14,9 @@ pub struct JoinStep {
     pub foreign_key: String,
     /// Equality conditions, such as `main.orders.customer_id = main.customers.id`.
     pub condition: String,
+    /// The hop follows a relation only inferred (such as a dbt test, `R<id>`),
+    /// not a declared foreign key or a confirmed relation.
+    pub inferred: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -43,6 +46,19 @@ type Hop = (String, String, Edge);
 /// Returns an empty list when no path exists.
 pub fn find_paths(
     foreign_keys: &[ForeignKey],
+    from: &str,
+    to: &str,
+    max_paths: usize,
+) -> Vec<JoinPath> {
+    find_paths_marked(foreign_keys, &[], from, to, max_paths)
+}
+
+/// Like [`find_paths`], where `inferred[i]` says that key `i` is only
+/// inferred (a relation no person confirmed and no foreign key declares):
+/// its hops are marked, in the step and in the SQL.
+pub fn find_paths_marked(
+    foreign_keys: &[ForeignKey],
+    inferred: &[bool],
     from: &str,
     to: &str,
     max_paths: usize,
@@ -117,7 +133,7 @@ pub fn find_paths(
     let mut stack: Vec<(String, Vec<Hop>)> = vec![(to.to_string(), Vec::new())];
     while let Some((node, suffix)) = stack.pop() {
         if node == from {
-            paths.push(build_path(foreign_keys, from, &suffix));
+            paths.push(build_path(foreign_keys, inferred, from, &suffix));
             if paths.len() == max_paths {
                 break;
             }
@@ -132,7 +148,12 @@ pub fn find_paths(
     paths
 }
 
-fn build_path(foreign_keys: &[ForeignKey], from: &str, hops: &[Hop]) -> JoinPath {
+fn build_path(
+    foreign_keys: &[ForeignKey],
+    inferred: &[bool],
+    from: &str,
+    hops: &[Hop],
+) -> JoinPath {
     let mut sql = format!("FROM {from}");
     let steps: Vec<JoinStep> = hops
         .iter()
@@ -154,12 +175,17 @@ fn build_path(foreign_keys: &[ForeignKey], from: &str, hops: &[Hop]) -> JoinPath
                 })
                 .collect::<Vec<_>>()
                 .join(" AND ");
+            let is_inferred = inferred.get(edge.fk).copied().unwrap_or(false);
             sql.push_str(&format!("\nJOIN {b} ON {condition}"));
+            if is_inferred {
+                sql.push_str(&format!("  -- inferred ({})", fk.name));
+            }
             JoinStep {
                 from: a.clone(),
                 to: b.clone(),
                 foreign_key: fk.name.clone(),
                 condition,
+                inferred: is_inferred,
             }
         })
         .collect();
@@ -265,6 +291,37 @@ mod tests {
         assert_eq!(
             paths[0].steps[0].condition,
             "s.a.x = s.b.x AND s.a.y = s.b.y"
+        );
+    }
+
+    #[test]
+    fn inferred_hops_are_marked() {
+        let keys = vec![
+            fk(
+                "orders_customer",
+                "orders",
+                &["customer_id"],
+                "customers",
+                &["id"],
+            ),
+            fk("R4", "refunds", &["order_id"], "orders", &["id"]),
+        ];
+        let paths = find_paths_marked(&keys, &[false, true], "s.customers", "s.refunds", 3);
+        assert_eq!(paths[0].hops, 2);
+        assert!(!paths[0].steps[0].inferred);
+        assert!(paths[0].steps[1].inferred);
+        assert!(
+            paths[0]
+                .sql
+                .ends_with("JOIN s.refunds ON s.orders.id = s.refunds.order_id  -- inferred (R4)"),
+            "{}",
+            paths[0].sql
+        );
+        assert!(
+            find_paths(&keys, "s.customers", "s.refunds", 3)[0]
+                .steps
+                .iter()
+                .all(|s| !s.inferred)
         );
     }
 

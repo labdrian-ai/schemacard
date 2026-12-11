@@ -39,5 +39,5 @@ None new.
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
 | U1 | Parse manifest and YAML; map nodes; import descriptions with evidence; `dbt import --path` with its report | Fixture tests | 1,3 | Done |
-| U2 | Relations from `relationships` tests (store schema 4), `find_join_path` and `describe_table` show them; `--repo` input | Fixture and join tests | 1,3 | Pending |
+| U2 | Relations from `relationships` tests (store schema 4), `find_join_path` and `describe_table` show them; `--repo` input | Fixture and join tests | 1,3 | Done |
 | U3 | README and CHANGELOG | Reading | none | Pending |

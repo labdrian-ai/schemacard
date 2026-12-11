@@ -696,7 +696,7 @@ fn now_millis() -> u128 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::repos::Provider;
     use crate::repos::git::tests::{fixture, test_git};

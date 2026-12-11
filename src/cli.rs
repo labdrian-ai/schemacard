@@ -191,11 +191,11 @@ enum GlossaryCommand {
 
 #[derive(Subcommand)]
 enum ReviewCommand {
-    /// List proposals and code links waiting for review
+    /// List proposals, code links and inferred relations waiting for review
     List,
-    /// Approve a proposal (it becomes the description) or confirm a link (L<id>)
+    /// Approve a proposal (it becomes the description), or confirm a link (L<id>) or a relation (R<id>)
     Approve { id: String },
-    /// Reject a proposal or discard a link (L<id>)
+    /// Reject a proposal, or discard a link (L<id>) or a relation (R<id>)
     Reject { id: String },
 }
 
@@ -207,8 +207,14 @@ enum DbtCommand {
         #[arg(long)]
         source: String,
         /// The dbt project folder (target/manifest.json is read when present)
+        #[arg(long, required_unless_present = "repo", conflicts_with = "repo")]
+        path: Option<PathBuf>,
+        /// A registered repository holding the dbt project, cloned fresh
         #[arg(long)]
-        path: PathBuf,
+        repo: Option<String>,
+        /// The project's folder inside the repository [default: its root]
+        #[arg(long, requires = "repo")]
+        folder: Option<String>,
         /// Schema of the models, for YAML input, which names none
         #[arg(long)]
         schema: Option<String>,
@@ -222,22 +228,28 @@ enum DbtCommand {
 enum ReviewId {
     Description(i64),
     Link(i64),
+    Relation(i64),
 }
 
 fn review_id(text: &str) -> Result<ReviewId> {
     let text = text.trim();
-    let (link, number) = match text.strip_prefix(['L', 'l']) {
-        Some(rest) => (true, rest),
-        None => (false, text.strip_prefix('#').unwrap_or(text)),
-    };
+    let (kind, number): (fn(i64) -> ReviewId, &str) =
+        if let Some(rest) = text.strip_prefix(['L', 'l']) {
+            (ReviewId::Link, rest)
+        } else if let Some(rest) = text.strip_prefix(['R', 'r']) {
+            (ReviewId::Relation, rest)
+        } else {
+            (
+                ReviewId::Description,
+                text.strip_prefix('#').unwrap_or(text),
+            )
+        };
     let id: i64 = number.parse().map_err(|_| {
-        anyhow!("{text:?} is not a review id: use 12 for a proposal or L3 for a link")
+        anyhow!(
+            "{text:?} is not a review id: use 12 for a proposal, L3 for a link or R4 for a relation"
+        )
     })?;
-    Ok(if link {
-        ReviewId::Link(id)
-    } else {
-        ReviewId::Description(id)
-    })
+    Ok(kind(id))
 }
 
 #[derive(Args)]
@@ -588,9 +600,10 @@ async fn run(cli: Cli) -> Result<()> {
             let store = paths.store()?;
             let from = store.resolve_table(source.as_deref(), &from)?;
             let to = store.resolve_join_target(source.as_deref(), &from, &to)?;
-            let keys = store.foreign_keys(from.source_id)?;
-            let found = joinpath::find_paths(
+            let (keys, inferred) = store.join_keys(from.source_id)?;
+            let found = joinpath::find_paths_marked(
                 &keys,
+                &inferred,
                 &from.qualified_table(),
                 &to.qualified_table(),
                 max_paths.into(),
@@ -663,22 +676,41 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Review(cmd) => review(&paths, cmd)?,
-        Command::Dbt(DbtCommand::Import {
-            source,
-            path,
-            schema,
-            json,
-        }) => {
-            let project = crate::dbt::read_project(&path)?;
-            let mut store = paths.store()?;
-            let report = crate::dbt::import(&mut store, &source, &project, schema.as_deref())?;
-            if json {
-                outln!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
-                print_dbt_report(&report)?;
-            }
-        }
+        // A repository input clones with git, which a signal must stop.
+        Command::Dbt(cmd) => until_interrupted(dbt(&paths, cmd)).await?,
         Command::Serve(args) => serve(&paths, args).await?,
+    }
+    Ok(())
+}
+
+async fn dbt(paths: &Paths, cmd: DbtCommand) -> Result<()> {
+    let DbtCommand::Import {
+        source,
+        path,
+        repo,
+        folder,
+        schema,
+        json,
+    } = cmd;
+    let store = Arc::new(Mutex::new(paths.store()?));
+    let project = match (path, repo) {
+        (Some(path), None) => crate::dbt::read_project(&path)?,
+        (None, Some(repo)) => {
+            let repos = paths.repos(store.clone())?;
+            let (project, clone) =
+                crate::dbt::read_repository(&repos, &repo, folder.as_deref().unwrap_or("")).await?;
+            if !json {
+                outln!("{repo}: read {} at {}", clone.branch, clone.commit);
+            }
+            project
+        }
+        _ => bail!("give --path or --repo"),
+    };
+    let report = crate::dbt::import(&mut *lock(&store)?, &source, &project, schema.as_deref())?;
+    if json {
+        outln!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_dbt_report(&report)?;
     }
     Ok(())
 }
@@ -707,10 +739,12 @@ fn print_dbt_report(report: &crate::dbt::ImportReport) -> Result<()> {
         outln!("skipped   {}: {}", shown(&s.path), shown(&s.reason));
     }
     outln!(
-        "proposed {}, already known {}, confirmed kept {}; review them with `schemacard review list`",
+        "proposed {}, already known {}, confirmed kept {}; relations added {}, already stored {}; review them with `schemacard review list`",
         report.proposed,
         report.already_known,
-        report.confirmed_kept
+        report.confirmed_kept,
+        report.relations_added,
+        report.relations_known
     );
     Ok(())
 }
@@ -821,8 +855,21 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
         ReviewCommand::List => {
             let proposals = store.pending_proposals()?;
             let links = store.pending_links()?;
-            if proposals.is_empty() && links.is_empty() {
+            let relations = store.pending_relations()?;
+            if proposals.is_empty() && links.is_empty() && relations.is_empty() {
                 outln!("nothing to review");
+            }
+            for r in &relations {
+                outln!(
+                    "{} {}:{} -> {} (inferred by {})\n    evidence: dbt {} {}",
+                    r.id,
+                    shown(&r.source),
+                    shown(&r.from),
+                    shown(&r.to),
+                    shown(&r.author),
+                    shown(&r.evidence_path),
+                    shown(&r.evidence_node)
+                );
             }
             // Agents wrote these texts: control characters are shown as
             // spaces so none can move the cursor or recolor the terminal.
@@ -879,6 +926,10 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
                 store.review_link(id, true)?;
                 outln!("confirmed L{id}");
             }
+            ReviewId::Relation(id) => {
+                store.review_relation(id, true)?;
+                outln!("confirmed R{id}");
+            }
         },
         ReviewCommand::Reject { id } => match review_id(&id)? {
             ReviewId::Description(id) => {
@@ -888,6 +939,10 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
             ReviewId::Link(id) => {
                 store.review_link(id, false)?;
                 outln!("discarded L{id}");
+            }
+            ReviewId::Relation(id) => {
+                store.review_relation(id, false)?;
+                outln!("discarded R{id}");
             }
         },
     }
@@ -1151,6 +1206,16 @@ fn print_table(d: &crate::store::TableDescription) -> Result<()> {
             fk.from,
             fk.from_columns.join(", "),
             fk.to_columns.join(", ")
+        );
+    }
+    for r in &d.relations {
+        outln!(
+            "  ~> {} {} -> {} ({}, from {})",
+            r.id,
+            shown(&r.from),
+            shown(&r.to),
+            r.status,
+            shown(&r.evidence_node)
         );
     }
     for n in &d.notes {

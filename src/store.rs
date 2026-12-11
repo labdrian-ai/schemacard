@@ -16,13 +16,20 @@ use crate::model::{ForeignKey, Snapshot};
 
 mod dbt;
 mod links;
+mod relations;
 mod repos;
 pub use dbt::ImportWrite;
 pub use links::{EvidenceView, LinkView, LinkWrite, MAX_EVIDENCE, NewEvidence};
+pub use relations::{RelationView, RelationWrite};
 pub use repos::{CloneRecord, NewRepo, RepoRecord, RepoSummary, needs_study as repos_needs_study};
 
 /// Migrations in order; the store's `user_version` counts those applied.
-const MIGRATIONS: &[&str] = &[MIGRATION_1, repos::MIGRATION_2, links::MIGRATION_3];
+const MIGRATIONS: &[&str] = &[
+    MIGRATION_1,
+    repos::MIGRATION_2,
+    links::MIGRATION_3,
+    relations::MIGRATION_4,
+];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 const MIGRATION_1: &str = r#"
@@ -295,6 +302,10 @@ pub struct TableDescription {
     /// Code linked to the table or its columns, with evidence; discarded
     /// links are left out.
     pub code_links: Vec<LinkView>,
+    /// Relations no foreign key declares (such as dbt tests), from or to
+    /// this table; discarded ones are left out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<RelationView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1269,6 +1280,7 @@ impl Store {
             sample_queries,
             glossary_terms,
             code_links: self.links_of(&ids_condition)?,
+            relations: self.relations_of(table)?,
         })
     }
 
