@@ -120,10 +120,14 @@ impl Git {
             .parent()
             .unwrap_or(&self.config_dir)
             .to_path_buf();
-        if !ceiling.is_absolute() || ceiling.to_str().is_none_or(|s| s.contains(':')) {
+        // git splits the ceiling list on ':' (';' on Windows): a folder
+        // holding it would not be a ceiling at all.
+        let separator = if cfg!(windows) { b';' } else { b':' };
+        if !ceiling.is_absolute() || ceiling.as_os_str().as_encoded_bytes().contains(&separator) {
             bail!(
-                "the repos folder {} must be an absolute path without ':'",
-                ceiling.display()
+                "the repos folder {} must be an absolute path without '{}'",
+                ceiling.display(),
+                separator as char
             );
         }
         crate::crypto::create_private_dir(&home)?;
@@ -192,10 +196,18 @@ impl Git {
         let mut cmd = self.command(auth)?;
         cmd.args(["ls-remote", "--heads", "--exit-code", url])
             .arg(format!("refs/heads/{branch}"));
-        let child = cmd.spawn().map_err(spawn_error)?;
+        let mut child = cmd.spawn().map_err(spawn_error)?;
         let mut group = Group::of(&child);
-        let output = match tokio::time::timeout(self.test_timeout, child.wait_with_output()).await {
-            Err(_) => return Ok(Probe::Timeout),
+        // Borrows the child, so on any exit the group is dropped (killed)
+        // before the child is.
+        let waiting = output_of(&mut child);
+        tokio::pin!(waiting);
+        let output = match tokio::time::timeout(self.test_timeout, &mut waiting).await {
+            Err(_) => {
+                // The group first, while its leader is still unreaped.
+                group.kill_now();
+                return Ok(Probe::Timeout);
+            }
             Ok(output) => output?,
         };
         group.done();
@@ -283,26 +295,43 @@ impl Git {
         let mut child = cmd.spawn().map_err(spawn_error)?;
         let mut group = Group::of(&child);
         let mut stderr = child.stderr.take();
+        let mut stdout = child.stdout.take();
+        // Both pipes are drained to the end, so git never blocks writing;
+        // only the first 64 KiB of stderr is kept.
         let collect_stderr = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
             let mut text = Vec::new();
             if let Some(stderr) = stderr.as_mut() {
-                use tokio::io::AsyncReadExt;
-                let _ = stderr.take(64 * 1024).read_to_end(&mut text).await;
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = stderr.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let room = (64 * 1024usize).saturating_sub(text.len());
+                    text.extend_from_slice(&chunk[..n.min(room)]);
+                }
             }
             text
+        });
+        tokio::spawn(async move {
+            if let Some(stdout) = stdout.as_mut() {
+                let _ = tokio::io::copy(stdout, &mut tokio::io::sink()).await;
+            }
         });
         let started = tokio::time::Instant::now();
         let status = loop {
             tokio::select! {
                 status = child.wait() => break status?,
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {
                     if started.elapsed() > limits.timeout {
+                        group.kill_now();
                         let _ = child.kill().await;
                         bail!("the clone took longer than {} s and was stopped", limits.timeout.as_secs());
                     }
                     let dest = dest.to_path_buf();
                     let size = tokio::task::spawn_blocking(move || folder_size(&dest)).await?;
                     if size > limits.max_bytes {
+                        group.kill_now();
                         let _ = child.kill().await;
                         bail!("the clone grew past {} MiB and was stopped", limits.max_bytes >> 20);
                     }
@@ -326,6 +355,33 @@ impl Git {
     }
 }
 
+/// Waits for the child, reading both its pipes to the end.
+async fn output_of(child: &mut tokio::process::Child) -> std::io::Result<std::process::Output> {
+    use tokio::io::AsyncReadExt;
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let read_out = async {
+        let mut buf = Vec::new();
+        if let Some(out) = stdout.as_mut() {
+            out.read_to_end(&mut buf).await?;
+        }
+        Ok::<_, std::io::Error>(buf)
+    };
+    let read_err = async {
+        let mut buf = Vec::new();
+        if let Some(err) = stderr.as_mut() {
+            err.read_to_end(&mut buf).await?;
+        }
+        Ok::<_, std::io::Error>(buf)
+    };
+    let (stdout, stderr, status) = tokio::try_join!(read_out, read_err, child.wait())?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// The process group of a running git command. Unless marked done, it is
 /// killed when dropped: on a timeout, a limit, or a cancelled request, the
 /// transport helpers git started go too.
@@ -343,21 +399,32 @@ impl Group {
     fn done(&mut self) {
         self.pid = None;
     }
-}
 
-impl Drop for Group {
-    fn drop(&mut self) {
+    /// Kills the whole group now. Call it before the leader is killed or
+    /// waited for: while the leader is unreaped, even as a zombie, its id
+    /// cannot be given to another process or group.
+    fn kill_now(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.pid.and_then(|p| i32::try_from(p).ok())
             && pid > 0
         {
-            // SAFETY: killpg only sends a signal; the group was made by
-            // process_group(0) for this command and its leader not yet
-            // waited for, so the id cannot belong to anyone else.
+            // SAFETY: killpg only sends a signal. The group was made by
+            // process_group(0) for this command, and every caller runs this
+            // before the leader is reaped (see above), so the id is ours.
             unsafe {
                 libc::killpg(pid, libc::SIGKILL);
             }
         }
+        self.pid = None;
+    }
+}
+
+impl Drop for Group {
+    /// A request dropped mid-command (cancelled, or the process stopping)
+    /// drops this before the child: `Group::of` is always declared after
+    /// the child it watches, and locals drop in reverse order.
+    fn drop(&mut self) {
+        self.kill_now();
     }
 }
 
@@ -458,7 +525,10 @@ fn is_invisible_format(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
         | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
-        | '\u{FFF9}'..='\u{FFFB}')
+        | '\u{FFF9}'..='\u{FFFB}' | '\u{034F}' | '\u{115F}' | '\u{1160}'
+        | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180D}' | '\u{3164}'
+        | '\u{FE00}'..='\u{FE0F}' | '\u{FFA0}' | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0000}'..='\u{E0FFF}')
 }
 
 /// 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
@@ -791,7 +861,17 @@ pub(crate) mod tests {
     /// folder git would split (':') is refused.
     #[tokio::test]
     async fn a_relative_or_colon_repos_folder_cannot_lift_the_ceiling() {
-        let git = Git::new(Path::new("relative-repos/.git-config"));
+        // Made under the crate root, which is inside a git repository: the
+        // relative folder is the case the ceiling must still hold for.
+        struct Cleanup(&'static str);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(self.0);
+            }
+        }
+        let name = "target/relative-repos-test";
+        let _cleanup = Cleanup(name);
+        let git = Git::new(&Path::new(name).join(".git-config"));
         let cmd = git.command(None).unwrap();
         let ceiling = cmd
             .as_std()
@@ -800,12 +880,22 @@ pub(crate) mod tests {
             .and_then(|(_, v)| v.map(PathBuf::from))
             .unwrap();
         assert!(ceiling.is_absolute(), "{}", ceiling.display());
-        assert!(ceiling.ends_with("relative-repos"));
-        let _ = std::fs::remove_dir_all("relative-repos");
+        assert!(ceiling.ends_with(name));
+        let out = git
+            .command(None)
+            .unwrap()
+            .args(["rev-parse", "--git-dir"])
+            .output()
+            .await
+            .unwrap();
+        assert!(!out.status.success(), "git found the crate's repository");
 
-        let dir = tempfile::tempdir().unwrap();
-        let git = Git::new(&dir.path().join("a:b").join(".git-config"));
-        assert!(git.command(None).is_err());
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let git = Git::new(&dir.path().join("a:b").join(".git-config"));
+            assert!(git.command(None).is_err());
+        }
     }
 
     /// A redirect is not followed, so the token header cannot reach the
@@ -824,8 +914,11 @@ pub(crate) mod tests {
         });
         let redirector = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = redirector.local_addr().unwrap();
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let asked_flag = asked.clone();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = redirector.accept().await {
+                asked_flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 let mut buf = [0u8; 4096];
                 let _ = socket.read(&mut buf).await;
                 let reply = format!(
@@ -844,6 +937,10 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert!(!matches!(probe, Probe::Connected { .. }), "{probe:?}");
+        assert!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            "git never reached the redirecting server"
+        );
         assert!(
             !reached.load(std::sync::atomic::Ordering::SeqCst),
             "the redirect was followed"
@@ -865,18 +962,44 @@ pub(crate) mod tests {
         });
         let dir = tempfile::tempdir().unwrap();
         let git = test_git(dir.path()).with_test_timeout(Duration::from_millis(800));
-        let url = format!("http://{addr}/held.git");
+        let left_behind = |url: &str| {
+            let ps = std::process::Command::new("ps")
+                .args(["-eo", "args"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&ps.stdout)
+                .lines()
+                .any(|l| l.contains(url))
+        };
+
+        // A probe that times out.
+        let url = format!("http://{addr}/probe.git");
         let probe = git.probe(&url, "main", None).await.unwrap();
         assert!(matches!(probe, Probe::Timeout), "{probe:?}");
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let ps = std::process::Command::new("ps")
-            .args(["-eo", "args"])
-            .output()
-            .unwrap();
-        let listed = String::from_utf8_lossy(&ps.stdout);
+        assert!(!left_behind(&url), "the probe left a process");
+
+        // A clone stopped by its time limit.
+        let url = format!("http://{addr}/clone.git");
+        let limits = CloneLimits {
+            timeout: Duration::from_millis(800),
+            max_bytes: 1 << 30,
+        };
+        let dest = dir.path().join("dest");
         assert!(
-            !listed.lines().any(|l| l.contains(&url)),
-            "left behind: {listed}"
+            git.shallow_clone(&url, "main", None, &dest, limits)
+                .await
+                .is_err()
         );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!left_behind(&url), "the clone left a process");
+
+        // A request dropped while git runs (as on Ctrl-C).
+        let url = format!("http://{addr}/dropped.git");
+        let slow = test_git(dir.path()).with_test_timeout(Duration::from_secs(60));
+        let started = slow.probe(&url, "main", None);
+        let _ = tokio::time::timeout(Duration::from_millis(800), started).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!left_behind(&url), "the dropped request left a process");
     }
 }

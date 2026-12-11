@@ -319,6 +319,19 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets the clone at `path` only if it is still the recorded one and
+    /// still unused for `idle_seconds`. Returns whether it did.
+    pub fn clear_clone_if_idle(&mut self, id: i64, path: &str, idle_seconds: i64) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE repos SET clone_path = NULL, clone_commit = NULL, clone_url = NULL,
+                 clone_branch = NULL, cloned_at = NULL, clone_used_at = NULL
+             WHERE id = ?1 AND clone_path = ?2
+               AND clone_used_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?3)",
+            params![id, path, format!("-{idle_seconds} seconds")],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Marks a clone as used now, which postpones its removal.
     pub fn touch_clone(&mut self, id: i64) -> Result<()> {
         let now = self.now()?;

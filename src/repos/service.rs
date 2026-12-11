@@ -25,7 +25,7 @@ pub struct Repos {
     clones_dir: PathBuf,
     limits: CloneLimits,
     /// One lock per repository; it holds when its last clone finished.
-    ops: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<Option<Instant>>>>>,
+    ops: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<Option<LastClone>>>>>,
 }
 
 /// What `repo check` found for one repository.
@@ -140,7 +140,7 @@ impl Repos {
     }
 
     /// The lock that serializes clone operations on one repository.
-    fn op_lock(&self, id: i64) -> Result<Arc<tokio::sync::Mutex<Option<Instant>>>> {
+    fn op_lock(&self, id: i64) -> Result<Arc<tokio::sync::Mutex<Option<LastClone>>>> {
         let mut ops = self
             .ops
             .lock()
@@ -159,8 +159,15 @@ impl Repos {
         let op = self.op_lock(id)?;
         let mut last_done = op.lock().await;
         let repo = self.record(name)?;
+        // A clone that ended while this request waited answers it too,
+        // failure included, so N requests make one attempt, not N.
+        if let Some(last) = last_done.as_ref().filter(|l| l.at >= asked)
+            && let Some(error) = &last.error
+        {
+            bail!("cloning repository {name}: {error}");
+        }
         if let Some(clone) = self.usable_clone(&repo)? {
-            let shared = last_done.is_some_and(|done| done >= asked);
+            let shared = last_done.as_ref().is_some_and(|l| l.at >= asked);
             let fresh = match max_age {
                 Some(max_age) => lock(&self.store)?
                     .clone_age_seconds(repo.id)?
@@ -177,11 +184,20 @@ impl Repos {
         let parent = self.clones_dir.join(repo.id.to_string());
         crate::crypto::create_private_dir(&parent)?;
         let dest = parent.join(format!("{}-{}", now_millis(), rand::random::<u32>()));
-        let commit = self
+        let cloned = self
             .git
             .shallow_clone(&repo.url, &repo.branch, auth.as_ref(), &dest, self.limits)
-            .await
-            .with_context(|| format!("cloning repository {name}"))?;
+            .await;
+        let commit = match cloned {
+            Ok(commit) => commit,
+            Err(e) => {
+                *last_done = Some(LastClone {
+                    at: Instant::now(),
+                    error: Some(format!("{e:#}")),
+                });
+                return Err(e.context(format!("cloning repository {name}")));
+            }
+        };
         let clone = CloneRecord {
             path: dest.to_string_lossy().into_owned(),
             commit,
@@ -197,7 +213,10 @@ impl Repos {
         if let Some(old) = &repo.clone {
             self.remove_folder(&old.path);
         }
-        *last_done = Some(Instant::now());
+        *last_done = Some(LastClone {
+            at: Instant::now(),
+            error: None,
+        });
         let repo = self.record(name)?;
         let clone = repo
             .clone
@@ -209,10 +228,7 @@ impl Repos {
     /// the configured URL and branch.
     fn usable_clone(&self, repo: &RepoRecord) -> Result<Option<CloneRecord>> {
         Ok(repo.clone.clone().filter(|c| {
-            c.url == repo.url
-                && c.branch == repo.branch
-                && self.inside_clones_dir(&c.path)
-                && Path::new(&c.path).is_dir()
+            c.url == repo.url && c.branch == repo.branch && self.is_clone_folder(&c.path)
         }))
     }
 
@@ -232,14 +248,19 @@ impl Repos {
     /// branch than the repository has now.
     pub fn mark_studied(&self, name: &str) -> Result<StudyMark> {
         let repo = self.record(name)?;
-        let Some(clone) = &repo.clone else {
+        let Some(recorded) = &repo.clone else {
             bail!("repository {name} has no clone; clone and study it before marking it studied");
         };
-        if clone.url != repo.url || clone.branch != repo.branch {
+        if recorded.url != repo.url || recorded.branch != repo.branch {
             bail!(
                 "the clone of {name} was made from another URL or branch; clone it again before marking it studied"
             );
         }
+        let Some(clone) = self.usable_clone(&repo)? else {
+            bail!(
+                "the clone of {name} is gone from disk; clone it again before marking it studied"
+            );
+        };
         let at = lock(&self.store)?.mark_studied(repo.id, &clone.commit)?;
         Ok(StudyMark {
             repo: repo.name,
@@ -257,32 +278,32 @@ impl Repos {
         for (id, path) in idle_clones {
             let op = self.op_lock(id)?;
             let _held = op.lock().await;
-            // Used again while waiting for the lock: keep it.
-            let still_idle = lock(&self.store)?
-                .idle_clones(idle.as_secs() as i64)?
-                .iter()
-                .any(|(other, p)| *other == id && *p == path);
-            if still_idle {
-                lock(&self.store)?.clear_clone(id)?;
-                if self.remove_folder(&path) {
-                    removed += 1;
-                }
+            // One statement that also checks it is still idle, so a use by
+            // this or another process meanwhile keeps the clone.
+            if lock(&self.store)?.clear_clone_if_idle(id, &path, idle.as_secs() as i64)?
+                && self.remove_folder(&path)
+            {
+                removed += 1;
             }
         }
         removed += self.remove_orphans().await?;
         Ok(removed)
     }
 
+    /// Removes clone folders no repository records. Only folders named as
+    /// schemacard names them and older than any clone can run, so a clone
+    /// another process is making or has just recorded is left alone.
     async fn remove_orphans(&self) -> Result<usize> {
         let Ok(entries) = std::fs::read_dir(&self.clones_dir) else {
             return Ok(0);
         };
-        let records = lock(&self.store)?.repo_records()?;
+        let min_age = self.limits.timeout + ORPHAN_MARGIN;
         let mut removed = 0;
         for entry in entries.flatten() {
             let Some(id) = entry
                 .file_name()
                 .to_str()
+                .filter(|n| is_digits(n))
                 .and_then(|n| n.parse::<i64>().ok())
             else {
                 continue;
@@ -291,16 +312,19 @@ impl Repos {
             let Ok(_held) = op.try_lock() else {
                 continue; // a clone is running there
             };
-            let current = records
-                .iter()
-                .find(|r| r.id == id)
-                .and_then(|r| r.clone.as_ref().map(|c| PathBuf::from(&c.path)));
-            let Ok(children) = std::fs::read_dir(entry.path()) else {
-                continue;
-            };
-            for child in children.flatten() {
-                if current.as_deref() != Some(child.path().as_path())
-                    && self.remove_folder(&child.path().to_string_lossy())
+            for child in clone_children(&entry.path()) {
+                if folder_age(&child).is_none_or(|age| age < min_age) {
+                    continue;
+                }
+                // Read now, not before the loop: a clone recorded meanwhile
+                // is current.
+                let current = lock(&self.store)?
+                    .repo_records()?
+                    .into_iter()
+                    .find(|r| r.id == id)
+                    .and_then(|r| r.clone.map(|c| PathBuf::from(c.path)));
+                if current.as_deref() != Some(child.as_path())
+                    && self.remove_folder(&child.to_string_lossy())
                 {
                     removed += 1;
                 }
@@ -309,35 +333,140 @@ impl Repos {
         Ok(removed)
     }
 
-    /// Removes a repository and its clone.
-    pub async fn remove(&self, name: &str) -> Result<bool> {
+    /// Removes a repository and its clone folders.
+    pub async fn remove(&self, name: &str) -> Result<Removal> {
         let Some(repo) = lock(&self.store)?.repo(name)? else {
-            return Ok(false);
+            return Ok(Removal::Absent);
         };
         let op = self.op_lock(repo.id)?;
         let _held = op.lock().await;
         lock(&self.store)?.remove_repo(name)?;
-        let _ = std::fs::remove_dir_all(self.clones_dir.join(repo.id.to_string()));
-        Ok(true)
+        let parent = self.clones_dir.join(repo.id.to_string());
+        let mut kept = Vec::new();
+        for child in clone_children(&parent) {
+            if !self.remove_folder(&child.to_string_lossy()) {
+                kept.push(child.display().to_string());
+            }
+        }
+        // Only when empty: anything else in it was not made by schemacard.
+        let _ = std::fs::remove_dir(&parent);
+        Ok(if kept.is_empty() {
+            Removal::Removed
+        } else {
+            Removal::FoldersKept(kept)
+        })
     }
 
-    fn inside_clones_dir(&self, path: &str) -> bool {
+    /// True for a clone folder schemacard made: exactly
+    /// `<clones dir>/<repo id>/<millis>-<number>`, both levels real folders
+    /// and not links, so neither a tampered store nor a link inside the
+    /// clones directory can point a removal or a read elsewhere.
+    fn is_clone_folder(&self, path: &str) -> bool {
         let path = Path::new(path);
-        path.starts_with(&self.clones_dir)
-            && path
-                .components()
-                .all(|c| !matches!(c, std::path::Component::ParentDir))
+        let Ok(rest) = path.strip_prefix(&self.clones_dir) else {
+            return false;
+        };
+        let parts: Vec<_> = rest.components().collect();
+        let [
+            std::path::Component::Normal(id),
+            std::path::Component::Normal(leaf),
+        ] = parts[..]
+        else {
+            return false;
+        };
+        let named = id.to_str().is_some_and(is_digits) && leaf.to_str().is_some_and(is_clone_name);
+        let real_dir = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
+        let canonical_root = self.clones_dir.canonicalize().ok();
+        named
+            && real_dir(&self.clones_dir.join(id))
+            && real_dir(path)
+            && canonical_root.is_some_and(|root| {
+                path.canonicalize()
+                    .is_ok_and(|real| real.starts_with(&root))
+            })
     }
 
-    /// Deletes a clone folder, but only one under the clones directory, so
-    /// a tampered store cannot point the removal elsewhere.
+    /// Deletes a clone folder, but only one that `is_clone_folder`.
     fn remove_folder(&self, path: &str) -> bool {
-        if !self.inside_clones_dir(path) || Path::new(path) == self.clones_dir {
-            tracing::warn!("not removing {path}: it is outside the clones directory");
+        if !self.is_clone_folder(path) {
+            tracing::warn!(
+                "not removing {path}: it is not a clone folder of {}",
+                self.clones_dir.display()
+            );
             return false;
         }
-        std::fs::remove_dir_all(path).is_ok()
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("could not remove {path}: {e}");
+                false
+            }
+        }
     }
+}
+
+/// A clone folder older than the clone time limit plus this, and recorded
+/// by no repository, is left from a crash and removed.
+const ORPHAN_MARGIN: Duration = Duration::from_secs(10 * 60);
+
+/// How the last clone of a repository ended, for requests that waited.
+#[derive(Debug)]
+struct LastClone {
+    at: Instant,
+    error: Option<String>,
+}
+
+/// What `remove` did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removal {
+    Absent,
+    Removed,
+    /// The repository is gone, but these folders could not be deleted.
+    FoldersKept(Vec<String>),
+}
+
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `<millis>-<number>`, as `clone_repo` names a clone folder.
+fn is_clone_name(s: &str) -> bool {
+    s.split_once('-')
+        .is_some_and(|(a, b)| is_digits(a) && is_digits(b))
+}
+
+/// The folders in `parent` named as clone folders, not following links.
+fn clone_children(parent: &Path) -> Vec<PathBuf> {
+    let real_dir = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
+    if !real_dir(parent) {
+        return Vec::new();
+    }
+    let Ok(children) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    children
+        .flatten()
+        .map(|c| c.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_clone_name)
+                && real_dir(p)
+        })
+        .collect()
+}
+
+/// How long ago the folder's name says it was made.
+fn folder_age(path: &Path) -> Option<Duration> {
+    let millis: u128 = path
+        .file_name()?
+        .to_str()?
+        .split_once('-')?
+        .0
+        .parse()
+        .ok()?;
+    let now = now_millis();
+    (now >= millis).then(|| Duration::from_millis((now - millis) as u64))
 }
 
 /// A clone as shown to agents: no folder path.
@@ -527,11 +656,23 @@ mod tests {
         let repo = fixture(&[("README.md", "acme\n")]);
         let repos = repos_for(&repo.url, repo.dir.path());
         repos.clone_repo("shop", None).await.unwrap();
-        let stray = repos.clones_dir().join("999").join("left-by-a-crash");
+        // Left by a crash an hour ago: removed.
+        let hour_ago = now_millis() - 3_600_000;
+        let stray = repos.clones_dir().join("999").join(format!("{hour_ago}-7"));
         std::fs::create_dir_all(&stray).unwrap();
+        // Being made right now, perhaps by another process: kept.
+        let in_flight = repos
+            .clones_dir()
+            .join("999")
+            .join(format!("{}-8", now_millis()));
+        std::fs::create_dir_all(&in_flight).unwrap();
+        // Not named as schemacard names clones: never touched.
+        let foreign = repos.clones_dir().join("2024").join("photos");
+        std::fs::create_dir_all(&foreign).unwrap();
 
         assert_eq!(repos.remove_idle(CLONE_IDLE).await.unwrap(), 1);
         assert!(!stray.exists());
+        assert!(in_flight.exists() && foreign.exists());
         assert!(repos.current_clone("shop").is_ok(), "a fresh clone is kept");
 
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -543,6 +684,76 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    /// A link inside the clones directory never leads a removal outside it,
+    /// and a store pointing elsewhere is not obeyed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn links_and_a_tampered_store_cannot_point_a_removal_outside() {
+        let repo = fixture(&[("README.md", "acme\n")]);
+        let repos = repos_for(&repo.url, repo.dir.path());
+        let outside = tempfile::tempdir().unwrap();
+        let old = now_millis() - 3_600_000;
+        let victim = outside.path().join(format!("{old}-1"));
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::create_dir_all(repos.clones_dir()).unwrap();
+        std::os::unix::fs::symlink(outside.path(), repos.clones_dir().join("5")).unwrap();
+        repos.remove_idle(CLONE_IDLE).await.unwrap();
+        assert!(victim.exists(), "a removal followed a link");
+
+        // A clone record pointing through the link is refused too.
+        assert!(
+            !repos.remove_folder(
+                &repos
+                    .clones_dir()
+                    .join("5")
+                    .join(format!("{old}-1"))
+                    .to_string_lossy()
+            )
+        );
+        assert!(victim.exists());
+        let removal = repos.remove("shop").await.unwrap();
+        assert_eq!(removal, Removal::Removed);
+        assert!(victim.exists());
+    }
+
+    /// Requests that waited on a failed clone get its failure, not a
+    /// clone attempt each.
+    #[tokio::test]
+    async fn waiting_requests_share_a_failure() {
+        let repo = fixture(&[("README.md", "acme\n")]);
+        std::fs::rename(
+            repo.dir.path().join("shop.git"),
+            repo.dir.path().join("gone.git"),
+        )
+        .unwrap();
+        let repos = Arc::new(repos_for(&repo.url, repo.dir.path()));
+        let tasks: Vec<_> = (0..4)
+            .map(|_| {
+                let repos = repos.clone();
+                tokio::spawn(async move { repos.clone_repo("shop", None).await.unwrap_err() })
+            })
+            .collect();
+        let mut errors = Vec::new();
+        for task in tasks {
+            errors.push(format!("{:#}", task.await.unwrap()));
+        }
+        assert!(errors.iter().all(|e| e.contains("cloning repository shop")));
+        // One attempt: nothing else was left in the repository's folder.
+        let dir = repos.clones_dir().join("1");
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn marking_studied_needs_a_clone_on_disk() {
+        let repo = fixture(&[("README.md", "acme\n")]);
+        let repos = repos_for(&repo.url, repo.dir.path());
+        repos.clone_repo("shop", None).await.unwrap();
+        let (_, clone) = repos.current_clone("shop").unwrap();
+        std::fs::remove_dir_all(&clone.path).unwrap();
+        let err = repos.mark_studied("shop").unwrap_err().to_string();
+        assert!(err.contains("gone from disk"), "{err}");
     }
 
     #[tokio::test]

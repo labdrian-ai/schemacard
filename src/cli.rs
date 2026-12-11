@@ -270,6 +270,32 @@ fn is_broken_pipe(e: &anyhow::Error) -> bool {
     e.is::<StdoutClosed>()
 }
 
+/// Runs `work` until it ends or the process is asked to stop (Ctrl-C,
+/// SIGTERM, SIGHUP). On a stop the work is dropped, which kills the git
+/// commands it started: they run in process groups of their own, so the
+/// terminal's signal does not reach them.
+async fn until_interrupted<T>(work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        let mut hangup = signal(SignalKind::hangup())?;
+        tokio::select! {
+            result = work => result,
+            _ = tokio::signal::ctrl_c() => bail!("interrupted"),
+            _ = term.recv() => bail!("terminated"),
+            _ = hangup.recv() => bail!("hung up"),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::select! {
+            result = work => result,
+            _ = tokio::signal::ctrl_c() => bail!("interrupted"),
+        }
+    }
+}
+
 struct Paths {
     db: PathBuf,
     /// The --key-file override; the default is resolved only when a command
@@ -314,13 +340,24 @@ impl Paths {
 
     /// The repositories of the store, ready to test, check and clone.
     fn repos(&self, store: Arc<Mutex<Store>>) -> Result<crate::repos::service::Repos> {
+        let cipher = self.optional_cipher()?.map(Arc::new);
+        Ok(self.repos_with(store, cipher))
+    }
+
+    /// Without the key, for what never opens a token (removal), so a
+    /// damaged key file cannot stop it.
+    fn repos_with(
+        &self,
+        store: Arc<Mutex<Store>>,
+        cipher: Option<Arc<Cipher>>,
+    ) -> crate::repos::service::Repos {
         let dir = self.repos_dir();
-        Ok(crate::repos::service::Repos::new(
+        crate::repos::service::Repos::new(
             store,
-            self.optional_cipher()?.map(Arc::new),
+            cipher,
             crate::repos::git::Git::new(&dir.join(".git-config")),
             dir,
-        ))
+        )
     }
 
     fn key(&self) -> Result<PathBuf> {
@@ -400,7 +437,7 @@ async fn run(cli: Cli) -> Result<()> {
             );
         }
         Command::Source(cmd) => source(&paths, cmd)?,
-        Command::Repo(cmd) => repo::run(&paths, cmd).await?,
+        Command::Repo(cmd) => until_interrupted(repo::run(&paths, cmd)).await?,
         Command::Sync { name } => sync(&paths, name).await?,
         Command::Search {
             query,

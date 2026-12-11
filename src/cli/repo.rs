@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use super::{Paths, read_secret_line, write_stdout_line};
 use crate::repos::git::Probe;
-use crate::repos::service::CLONE_IDLE;
+use crate::repos::service::{CLONE_IDLE, Removal};
 use crate::repos::{self, Location};
 use crate::store::NewRepo;
 use crate::sync::lock;
@@ -166,11 +166,18 @@ pub(super) async fn run(paths: &Paths, cmd: RepoCommand) -> Result<()> {
             Ok(())
         }
         RepoCommand::Remove { name } => {
-            let repos = paths.repos(Arc::new(Mutex::new(paths.store()?)))?;
-            if !repos.remove(&name).await? {
-                bail!("no repository named {name}");
+            let repos = paths.repos_with(Arc::new(Mutex::new(paths.store()?)), None);
+            match repos.remove(&name).await? {
+                Removal::Absent => bail!("no repository named {name}"),
+                Removal::Removed => outln!("removed repository {name} and its clone"),
+                Removal::FoldersKept(kept) => {
+                    outln!("removed repository {name}");
+                    eprintln!(
+                        "warning: could not delete its clone folder(s): {}",
+                        kept.join(", ")
+                    );
+                }
             }
-            outln!("removed repository {name} and its clone");
             Ok(())
         }
     }

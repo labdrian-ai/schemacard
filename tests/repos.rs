@@ -368,7 +368,9 @@ fn clone_and_remove_keep_the_clone_folder_in_step() {
     // A successful clone is covered by the library tests, which may use
     // local transports; the CLI allows https only.
     let repos_dir = ws.path("clones");
-    std::fs::create_dir_all(repos_dir.join("1").join("stale")).unwrap();
+    // A clone folder left from an earlier clone, named as schemacard names
+    // them; removal deletes it.
+    std::fs::create_dir_all(repos_dir.join("1").join("1700000000000-1")).unwrap();
     let url = "https://127.0.0.1:1/acme/shop.git";
     ws.ok(
         &["repo", "add", "shop", "--url", url, "--branch", "main"],
@@ -402,4 +404,59 @@ fn clone_and_remove_keep_the_clone_folder_in_step() {
         None,
     );
     assert!(!repos_dir.join("1").exists());
+}
+
+/// Ctrl-C on a repository command stops git too: git runs in a process
+/// group of its own, so the command must kill it on the way out.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_repo_command_leaves_no_git_behind() {
+    use std::process::{Command, Stdio};
+    // Accepts and never answers, so git waits in the TLS handshake.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for socket in listener.incoming() {
+            held.push(socket);
+        }
+    });
+    let ws = Workspace::new();
+    let url = format!("https://127.0.0.1:{port}/acme/held.git");
+    ws.ok(
+        &["repo", "add", "held", "--url", &url, "--branch", "main"],
+        None,
+    );
+    let child = Command::new(env!("CARGO_BIN_EXE_schemacard"))
+        .args(["repo", "test", "held"])
+        .env("SCHEMACARD_DB", ws.path("data/schemacard.db"))
+        .env("SCHEMACARD_KEY_FILE", ws.path("cfg/key"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let running = |url: &str| {
+        let ps = Command::new("ps").args(["-eo", "args"]).output().unwrap();
+        String::from_utf8_lossy(&ps.stdout)
+            .lines()
+            .any(|l| l.contains(url) && !l.contains("schemacard"))
+    };
+    let started = std::time::Instant::now();
+    while !running(&url) {
+        assert!(started.elapsed().as_secs() < 10, "git never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let pid = child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("interrupted"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!running(&url), "git was left running");
 }
