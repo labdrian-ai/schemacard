@@ -93,7 +93,7 @@ until docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres 2>/dev/null; do
     sleep 1
 done
 if [ "$(docker exec "$name" psql -U postgres -tAc 'SHOW ssl')" != on ]; then
-    echo "pg-tls: the server is not using TLS" >&2
+    echo "pg-tls: SHOW ssl did not answer on (the server is not using TLS, or psql failed)" >&2
     docker logs "$name" >&2
     exit 1
 fi

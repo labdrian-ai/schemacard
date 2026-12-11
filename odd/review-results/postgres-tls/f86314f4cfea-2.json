@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "cd4627e73a43a7c40bf38d4b7d3037ff63bb45e2",
+    "head": "f86314f4cfeae700adfe5a743213f8d7260bd0a5",
+    "diff_sha256": "b1d33812a20b5d4a21789abb4aff045adc6112b7815caa76f6a5d2961d36fafe",
+    "paths": [
+      "odd/review-results/postgres-tls/cd4627e73a43-1.sweep.json",
+      "odd/review-results/postgres-tls/cd4627e73a43-2.json",
+      "odd/review-results/postgres-tls/ce63a78f93e9-2.json",
+      "scripts/pg-tls.sh",
+      "src/drivers/postgres.rs",
+      "src/drivers/postgres_tls.rs",
+      "tests/postgres_tls.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "cd4627e73a43a7c40bf38d4b7d3037ff63bb45e2",
+      "head": "f86314f4cfeae700adfe5a743213f8d7260bd0a5",
+      "diff_sha256": "b1d33812a20b5d4a21789abb4aff045adc6112b7815caa76f6a5d2961d36fafe"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "odd/review-results/postgres-tls/cd4627e73a43-1.sweep.json",
+        "odd/review-results/postgres-tls/cd4627e73a43-2.json",
+        "odd/review-results/postgres-tls/ce63a78f93e9-2.json",
+        "scripts/pg-tls.sh",
+        "src/drivers/postgres.rs",
+        "src/drivers/postgres_tls.rs",
+        "tests/postgres_tls.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:142-147",
+        "severity": "WARNING",
+        "claim": "may_retry_in_plaintext guards against several hosts (get_hosts().len() == 1) but not against one host that resolves to several addresses. connect_host (connect.rs:117-135) tries every resolved address and returns only the last address's error. Take a single host=db that resolves to A and B, or host=localhost resolving to ::1 and 127.0.0.1. Suppose A negotiates TLS and then fails after authentication starts, with a Db error such as a wrong password or a pg_hba refusal, or with a Connect error from target_session_attrs, and B's handshake fails. The last error is Kind::Tls, so the guard passes and the plaintext retry runs over every address again. A then receives the credentials a second time, now without TLS, even though it offered TLS. libpq falls back to plaintext only for the address whose handshake failed. The original ce63a78f93e9-2 F2 is therefore only partly fixed. The doc comment (lines 135-141) names 'several hosts' as the only multi-target case, which hides this one. The base retried on any Kind::Tls, so this is not new or worse, but the fix this commit claims is incomplete. Possible fixes: also require that the host is an IP literal, or that a hostaddr is given; or resolve the host first and retry only that one address.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/drivers/postgres.rs:142-147 (counts hosts and hostaddrs, not resolved addresses)",
+          "tokio-postgres-0.7.19/src/connect.rs:108-135 (last_err across every resolved address of one host)",
+          "tokio-postgres-0.7.19/src/connect.rs:171 (connect_raw authenticates after TLS, so A's Db error follows a credential send)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:135-147",
+        "severity": "WARNING",
+        "claim": "A Unix-socket host paired with a TCP hostaddr still reaches the plaintext retry with no handshake failure. Example: 'host=/var/run/postgresql hostaddr=10.0.0.5' under prefer. connect.rs:65-78 gives hostname None (Host::Unix) and dials the hostaddr over TCP. The server answers 'S', and connect_tls.rs:50-51 then raises Kind::Tls 'no hostname provided for TLS handshake' before any handshake. Every guard passes (handshake text, SslNegotiation::Postgres, 1 host, 1 hostaddr), so schemacard connects in plaintext where libpq would encrypt. The doc comment says the no-name case is excluded, but the guard excludes only a missing host entry, not a Unix-socket host. The input is unusual, and prefer authenticates nothing, so the impact is passive exposure only. Fix: require that the single host is Host::Tcp.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/drivers/postgres.rs:142-147",
+          "tokio-postgres-0.7.19/src/connect.rs:65-78",
+          "tokio-postgres-0.7.19/src/connect_tls.rs:50-51"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:392-415",
+        "severity": "WARNING",
+        "claim": "The fake-server test depends on the environment, so it can fail by chance. (a) It binds 127.0.0.1 only but connects to host=localhost, and the retry assertion relies on the TLS error being the last error. If getaddrinfo returns 127.0.0.1 before ::1, the last error is a Connect error from ::1. There is then no retry, and the 'before that' and seen == 2 assertions fail. The same happens if another listener holds the port on ::1. (b) The server stops 500 ms after its last accept, and the first wait starts before the client resolves localhost on the blocking pool. Slow name resolution or a loaded CI runner can close the listener before the first or the retry connection, which gives a refused connection instead of the scenario under test. Using host=127.0.0.1 (an IP ServerName is valid for rustls) and a longer or explicit shutdown signal would make it deterministic.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:394 (bind 127.0.0.1:0)",
+          "src/drivers/postgres.rs:399 (500 ms accept window)",
+          "src/drivers/postgres.rs:412 (host=localhost)",
+          "tokio-postgres-0.7.19/src/connect.rs:117-135 (last address error wins)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "tests/postgres_tls.rs:72-77",
+        "severity": "SUGGESTION",
+        "claim": "The new assertion '(sslmode=disable): db error' shows that the server answered with an ErrorResponse. It does not show that the answer was the pg_hba 'no encryption' refusal (SQLSTATE 28000): Kind::Db displays 'db error' for every server error (wrong password 28P01, missing database 3D000, too many connections 53300), and refused() drops the DbError cause. The comparison with prefer succeeding on the same string makes pg_hba the likely cause, but the test does not pin it. A test-only check of the SQLSTATE, or an admin query of pg_stat_ssl, would.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/postgres_tls.rs:77",
+          "tokio-postgres-0.7.19/src/error/mod.rs:394 (Kind::Db displays 'db error' for any server error)",
+          "src/drivers/postgres.rs:93-96 (Db cause not appended)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "scripts/pg-tls.sh:95-99",
+        "severity": "SUGGESTION",
+        "claim": "Under set -eu, a failing 'docker exec ... psql' inside the command substitution in a [ ] test does not stop the script. psql cannot connect, a role error, or the container exiting all produce an empty string, and the script then reports 'the server is not using TLS', which misnames the cause. The logs are dumped, so the real reason can still be found.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "scripts/pg-tls.sh:95-96"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read docs/playbook/works/postgres-tls/spec.md (S1-S3, U2-U4). decisions.md was not read separately; the spec and the stored reviews cover postgres-tls-1..11.",
+      "Read src/drivers/postgres.rs in full at head. The retry arm (114-130) is reachable only under Use::IfOffered, which resolve() gives only for (Prefer, no roots), so require, verify-ca and verify-full can never fall back to plaintext. There is one retry with NoTls, so it cannot loop. may_retry_in_plaintext checks the text 'error performing TLS handshake', SslNegotiation::Postgres, exactly one host and at most one hostaddr. sslnegotiation=direct with prefer (connect_tls.rs:26-29) and hostaddr without host (has_hostname false) are now excluded, as claimed.",
+      "Secrets: the warn log and the error after a failed retry carry only the rustls/io source text of the TLS error. Under prefer that error comes from NoVerification, so it holds no certificate names or paths. refused() appends a cause only for the TLS kind. No password, key or path is formatted. The fake test also asserts that 'pw' is absent.",
+      "Failed retry: the message keeps the TLS cause ('; before that, the TLS handshake failed: <cause>'), as claimed (answers ce63a78f93e9-2 F3).",
+      "Fake-server test: the SSLRequest bytes 0x04d2162f are matched correctly. The prefer case asserts seen == 2 and the TLS cause. require asserts seen == 1. The direct and multi-host cases assert that no retry happened. A duplicate host= key appends in tokio-postgres, so the multi-host case has 3 hosts; that still tests >1. Determinism concerns are in F3.",
+      "src/drivers/postgres_tls.rs: split() now searches String::from_utf8_lossy(percent_decode_bytes(rest)), so a %ff can no longer hide an encoded key (answers ce63a78f93e9-2 F5). The test case 'ssl%6dode=verify-full&x=y:%ff@db2' was added. a_key_other_users_can_read_is_refused now leaves 0o640 out of the refused set for a root-owned key and expects it to be accepted. 0o610 and 0o660 stay refused under the 0o740 mask, so it holds as root (answers F6).",
+      "tests/postgres_tls.rs: empty or whitespace-only env vars count as unset, and REQUIRED=0 is treated as not required (answers cd4627e73a43-2 F4). verify-full now also refuses 'db.example hostaddr=127.0.0.1', a DNS-name mismatch (answers F3). The disable check now asserts a server-side 'db error' (answers F1 in part; see F4). cd4627e73a43-2 F2 (negative client-cert case only asserts is_err), F5 (unquoted paths) and F6 (the ':' in the docker -v path) are unchanged, and the commit does not claim them.",
+      "scripts/pg-tls.sh: the header notes the 2-day expiry (answers cd4627e73a43-2 F7). A failed SHOW ssl check now prints a reason and dumps the docker logs (answers F6 in part; see F5).",
+      "tokio-postgres 0.7.19 source read: connect.rs (host and address loops, last error wins), connect_tls.rs (every Kind::Tls site), error/mod.rs (Display: the text is fixed per kind and unique to Kind::Tls).",
+      "odd/review-results/postgres-tls/cd4627e73a43-1.sweep.json, cd4627e73a43-2.json and ce63a78f93e9-2.json were read in full. Each is well-formed JSON: the sweep has kind, base, head, diff_sha256, outcome and t1-t4; the reviews have version, binding, rows and a reply with candidate, inspection, findings and evidence.",
+      "S3: the change adds no TLS dependency. tokio-postgres-rustls was not opened, because it is outside the paths named; the claim that make_tls_connect cannot fail rests on the stored review ce63a78f93e9-2.",
+      "Nothing was run (no cargo, git, docker or shell); every finding comes from reading the code."
+    ]
+  }
+}

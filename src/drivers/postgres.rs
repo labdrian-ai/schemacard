@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use tokio_postgres::config::{SslMode, SslNegotiation};
+use tokio_postgres::config::{Host, SslMode, SslNegotiation};
 use tokio_postgres::{Client, Config, NoTls};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -111,7 +111,7 @@ async fn connect(dsn: &str) -> Result<Client> {
         }
         // Like libpq, prefer tries plaintext when the TLS handshake fails.
         // prefer verifies nothing, so this loses no protection.
-        Err(e) if tls.use_tls == Use::IfOffered && may_retry_in_plaintext(&config, &e) => {
+        Err(e) if tls.use_tls == Use::IfOffered && pin_plaintext_retry(&mut config, &e).await => {
             let cause = std::error::Error::source(&e)
                 .map(|cause| cause.to_string())
                 .unwrap_or_default();
@@ -133,17 +133,43 @@ async fn connect(dsn: &str) -> Result<Client> {
 }
 
 /// Whether a prefer connection that failed with `e` may be tried again in
-/// plaintext, as libpq does. tokio-postgres reports its TLS kind also for
+/// plaintext, as libpq does, and if so pins `config` to the one address
+/// whose handshake failed. tokio-postgres reports its TLS kind also for
 /// what is no handshake failure: sslnegotiation=direct with prefer (refused
-/// before any handshake) and a host given only as hostaddr (no name for
-/// TLS). With several hosts it returns only the last host's error, so a
-/// retry could reach a host that failed for another reason. Each of these
-/// keeps the error instead.
-fn may_retry_in_plaintext(config: &Config, e: &tokio_postgres::Error) -> bool {
-    is_handshake_failure(e)
-        && config.get_ssl_negotiation() == SslNegotiation::Postgres
-        && config.get_hosts().len() == 1
-        && config.get_hostaddrs().len() <= 1
+/// before any handshake) and a host that is no TCP name (no name for TLS).
+/// Across several hosts or addresses it returns only the last error, so a
+/// retry could send the password in plaintext to an address that offered
+/// TLS and failed for another reason. Each of these keeps the error
+/// instead: the retry runs only when exactly one address was tried.
+async fn pin_plaintext_retry(config: &mut Config, e: &tokio_postgres::Error) -> bool {
+    if !is_handshake_failure(e) || config.get_ssl_negotiation() != SslNegotiation::Postgres {
+        return false;
+    }
+    let ([Host::Tcp(name)], ports) = (config.get_hosts(), config.get_ports()) else {
+        return false;
+    };
+    match config.get_hostaddrs() {
+        [_] => return true,
+        [] => {}
+        _ => return false,
+    }
+    if name.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    let port = ports.first().copied().unwrap_or(5432);
+    let Ok(addresses) = tokio::net::lookup_host((name.as_str(), port)).await else {
+        return false;
+    };
+    let mut addresses: Vec<std::net::IpAddr> = addresses.map(|a| a.ip()).collect();
+    addresses.sort();
+    addresses.dedup();
+    match addresses.as_slice() {
+        [address] => {
+            config.hostaddr(*address);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Whether tokio-postgres failed in the TLS handshake. Its error kinds are
@@ -393,11 +419,14 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             let mut seen = 0;
-            while let Ok(Ok((mut socket, _))) =
-                tokio::time::timeout(Duration::from_millis(500), listener.accept()).await
-            {
+            loop {
+                let mut socket = tokio::select! {
+                    accepted = listener.accept() => accepted.unwrap().0,
+                    _ = &mut stopped => break,
+                };
                 seen += 1;
                 let mut request = [0u8; 8];
                 if socket.read_exact(&mut request).await.is_ok()
@@ -409,29 +438,35 @@ mod tests {
             }
             seen
         });
-        let dsn = format!("host=localhost port={port} user=u password=pw dbname=d {options}");
+        let dsn = format!("port={port} user=u password=pw dbname=d {options}");
         let message = format!("{:#}", connect(&dsn).await.err().unwrap());
+        stop.send(()).unwrap();
         (message, server.await.unwrap())
     }
 
     #[tokio::test]
     async fn prefer_retries_in_plaintext_only_after_a_handshake_failure() {
-        let (message, seen) = connect_to_broken_tls("").await;
-        assert!(
-            message.contains("before that, the TLS handshake failed"),
-            "{message}"
-        );
-        assert_eq!(seen, 2, "{message}");
-        assert!(!message.contains("pw"), "{message}");
+        // One known address: retried once, in plaintext.
+        for options in ["host=127.0.0.1", "host=localhost hostaddr=127.0.0.1"] {
+            let (message, seen) = connect_to_broken_tls(options).await;
+            assert!(
+                message.contains("before that, the TLS handshake failed"),
+                "{options}: {message}"
+            );
+            assert_eq!(seen, 2, "{options}: {message}");
+            assert!(!message.contains("pw"), "{message}");
+        }
         for options in [
-            "sslmode=require",
-            "sslmode=prefer sslnegotiation=direct",
-            "host=localhost,localhost",
+            "host=127.0.0.1 sslmode=require",
+            "host=127.0.0.1 sslnegotiation=direct",
+            "host=127.0.0.1,127.0.0.1",
+            #[cfg(unix)]
+            "host=/nonexistent hostaddr=127.0.0.1",
         ] {
             let (message, seen) = connect_to_broken_tls(options).await;
             // No plaintext attempt: each host was tried once, with TLS.
             assert!(!message.contains("before that"), "{options}: {message}");
-            if options == "sslmode=require" {
+            if options.ends_with("sslmode=require") {
                 assert_eq!(seen, 1, "{message}");
                 assert!(message.contains("TLS handshake"), "{message}");
             }
