@@ -44,6 +44,30 @@ fn a_shop_goes_from_source_to_annotated_catalog() {
 }
 
 #[test]
+fn review_takes_proposal_and_link_ids() {
+    let ws = Workspace::new();
+    ws.add_shop();
+    assert!(
+        ws.ok(&["review", "list"], None)
+            .contains("nothing to review")
+    );
+    let out = ws.run(&["review", "approve", "L7"], None);
+    assert!(
+        stderr(&out).contains("no link with id L7"),
+        "{}",
+        stderr(&out)
+    );
+    let out = ws.run(&["review", "reject", "#7"], None);
+    assert!(
+        stderr(&out).contains("no proposal with id 7"),
+        "{}",
+        stderr(&out)
+    );
+    let out = ws.run(&["review", "approve", "x7"], None);
+    assert!(stderr(&out).contains("not a review id"), "{}", stderr(&out));
+}
+
+#[test]
 fn source_add_checks_the_name_before_reading_the_secret() {
     let ws = Workspace::new();
     ws.add_shop();

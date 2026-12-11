@@ -143,6 +143,55 @@ pub struct ProposeParams {
         description = "Who proposes it, such as the agent or model name; stored as agent:<name>"
     )]
     pub author: String,
+    #[schemars(
+        description = "Optional evidence for the description; needed to propose again a text that was rejected"
+    )]
+    pub evidence: Option<Vec<EvidenceParam>>,
+}
+
+/// One piece of evidence: a repository line, a catalog table, or a note.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct EvidenceParam {
+    #[schemars(description = "Repository name, with path and line, for code evidence")]
+    pub repo: Option<String>,
+    #[schemars(description = "File path in the repository's current clone")]
+    pub path: Option<String>,
+    #[schemars(description = "Line number in that file, from 1")]
+    pub line: Option<u32>,
+    #[schemars(description = "A catalog table or column ref, such as shop:main.orders")]
+    pub table: Option<String>,
+    #[schemars(description = "A free-text note explaining what you saw")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct LinkParams {
+    #[schemars(description = "Repository name, as list_repos gives it")]
+    pub repo: String,
+    #[schemars(description = "File or folder in the repository's current clone")]
+    pub path: String,
+    #[schemars(description = "Table or view the code uses")]
+    pub table: String,
+    #[schemars(description = "Column of the table, to link a column")]
+    pub column: Option<String>,
+    #[schemars(description = "Source name")]
+    pub source: Option<String>,
+    #[schemars(description = "What the code does with the table or column, plain text")]
+    pub explanation: String,
+    #[schemars(description = "Who writes it, such as the agent or model name")]
+    pub author: String,
+    #[schemars(
+        description = "At least one: {repo, path, line} from the current clone, {table}, or {note}"
+    )]
+    pub evidence: Vec<EvidenceParam>,
+}
+
+#[derive(Debug, Serialize)]
+struct LinkWritten {
+    id: String,
+    #[serde(rename = "ref")]
+    reference: String,
+    result: crate::store::LinkWrite,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -428,17 +477,99 @@ impl CatalogServer {
         &self,
         Parameters(p): Parameters<ProposeParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        respond(lock(&self.store).and_then(|mut s| {
+        let result = self
+            .evidence(p.evidence.as_deref().unwrap_or_default())
+            .and_then(|evidence| {
+                let mut s = lock(&self.store)?;
+                let object =
+                    s.resolve_target(p.source.as_deref(), p.table.as_deref(), p.column.as_deref())?;
+                let id = s.propose_description_with_evidence(
+                    object.id,
+                    &p.description,
+                    &agent_author(Some(&p.author)),
+                    &evidence,
+                )?;
+                Ok(Written {
+                    id,
+                    reference: object.reference(),
+                    status: "proposed",
+                })
+            });
+        self.respond_repo(result)
+    }
+
+    #[tool(
+        description = "Link a file or folder of a repository to the table or column it uses, with evidence (required): a line of the current clone, a catalog table, or a note. Stored as inferred until a person reviews it; a confirmed link is kept and your text waits as a proposal; a discarded link needs new evidence.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    fn link_code(
+        &self,
+        Parameters(p): Parameters<LinkParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = (|| {
+            let evidence = self.evidence(&p.evidence)?;
+            let (repo, clone) = self.repos()?.current_clone(&p.repo)?;
+            let inside = files::resolve(std::path::Path::new(&clone.path), &p.path)?;
+            let mut s = lock(&self.store)?;
             let object =
-                s.resolve_target(p.source.as_deref(), p.table.as_deref(), p.column.as_deref())?;
-            let id =
-                s.propose_description(object.id, &p.description, &agent_author(Some(&p.author)))?;
-            Ok(Written {
-                id,
+                s.resolve_target(p.source.as_deref(), Some(&p.table), p.column.as_deref())?;
+            let (id, result) = s.link_code(
+                object.id,
+                repo.id,
+                &inside.relative,
+                &p.explanation,
+                &agent_author(Some(&p.author)),
+                &evidence,
+            )?;
+            Ok(LinkWritten {
+                id: format!("L{id}"),
                 reference: object.reference(),
-                status: "proposed",
+                result,
             })
-        }))
+        })();
+        self.respond_repo(result)
+    }
+
+    /// Checks each piece of evidence: a code line must exist in the current
+    /// clone (its commit is kept with it), a table must be in the catalog.
+    fn evidence(&self, items: &[EvidenceParam]) -> Result<Vec<crate::store::NewEvidence>> {
+        use crate::store::NewEvidence;
+        items
+            .iter()
+            .map(
+                |item| match (&item.repo, &item.path, item.line, &item.table, &item.note) {
+                    (Some(repo), Some(path), Some(line), None, None) => {
+                        let (record, clone) = self.repos()?.current_clone(repo)?;
+                        let file = files::read_file(std::path::Path::new(&clone.path), path)?;
+                        if line == 0 || line as usize > file.lines {
+                            anyhow::bail!(
+                                "{} has {} lines; line {line} is not in it",
+                                file.path,
+                                file.lines
+                            );
+                        }
+                        Ok(NewEvidence::Code {
+                            repo: record.name,
+                            path: file.path,
+                            line,
+                            commit: clone.commit,
+                        })
+                    }
+                    (None, None, None, Some(table), None) => {
+                        let object = lock(&self.store)?.resolve(None, table)?;
+                        Ok(NewEvidence::Table {
+                            reference: object.reference(),
+                        })
+                    }
+                    (None, None, None, None, Some(note)) => {
+                        Ok(NewEvidence::Note { text: note.clone() })
+                    }
+                    _ => anyhow::bail!(
+                        "each evidence item is one of {{repo, path, line}}, {{table}} or {{note}}"
+                    ),
+                },
+            )
+            .collect()
     }
 
     #[tool(

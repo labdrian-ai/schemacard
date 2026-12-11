@@ -188,12 +188,34 @@ enum GlossaryCommand {
 
 #[derive(Subcommand)]
 enum ReviewCommand {
-    /// List proposals waiting for review
+    /// List proposals and code links waiting for review
     List,
-    /// Approve a proposal: it becomes the description
-    Approve { id: i64 },
-    /// Reject a proposal
-    Reject { id: i64 },
+    /// Approve a proposal (it becomes the description) or confirm a link (L<id>)
+    Approve { id: String },
+    /// Reject a proposal or discard a link (L<id>)
+    Reject { id: String },
+}
+
+/// A review id: `12` or `#12` for a description proposal, `L3` for a link.
+enum ReviewId {
+    Description(i64),
+    Link(i64),
+}
+
+fn review_id(text: &str) -> Result<ReviewId> {
+    let text = text.trim();
+    let (link, number) = match text.strip_prefix(['L', 'l']) {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('#').unwrap_or(text)),
+    };
+    let id: i64 = number.parse().map_err(|_| {
+        anyhow!("{text:?} is not a review id: use 12 for a proposal or L3 for a link")
+    })?;
+    Ok(if link {
+        ReviewId::Link(id)
+    } else {
+        ReviewId::Description(id)
+    })
 }
 
 #[derive(Args)]
@@ -729,7 +751,8 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
     match cmd {
         ReviewCommand::List => {
             let proposals = store.pending_proposals()?;
-            if proposals.is_empty() {
+            let links = store.pending_links()?;
+            if proposals.is_empty() && links.is_empty() {
                 outln!("nothing to review");
             }
             for p in proposals {
@@ -741,18 +764,81 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
                     p.created_at,
                     p.text
                 );
+                for e in store.description_evidence(p.id)? {
+                    outln!("    evidence: {}", evidence_line(&e));
+                }
+            }
+            for l in links {
+                match &l.pending_proposal {
+                    Some(proposal) => outln!(
+                        "{} {} <- {}:{} (confirmed; new text proposed)\n    now: {}\n    proposed: {}",
+                        l.id,
+                        l.reference,
+                        l.repo,
+                        l.path,
+                        l.explanation,
+                        proposal
+                    ),
+                    None => outln!(
+                        "{} {} <- {}:{} (by {}, {})\n    {}",
+                        l.id,
+                        l.reference,
+                        l.repo,
+                        l.path,
+                        l.author,
+                        l.updated_at,
+                        l.explanation
+                    ),
+                }
+                for e in &l.evidence {
+                    outln!("    evidence: {}", evidence_line(e));
+                }
             }
         }
-        ReviewCommand::Approve { id } => {
-            store.review(id, true)?;
-            outln!("approved #{id}");
-        }
-        ReviewCommand::Reject { id } => {
-            store.review(id, false)?;
-            outln!("rejected #{id}");
-        }
+        ReviewCommand::Approve { id } => match review_id(&id)? {
+            ReviewId::Description(id) => {
+                store.review(id, true)?;
+                outln!("approved #{id}");
+            }
+            ReviewId::Link(id) => {
+                store.review_link(id, true)?;
+                outln!("confirmed L{id}");
+            }
+        },
+        ReviewCommand::Reject { id } => match review_id(&id)? {
+            ReviewId::Description(id) => {
+                store.review(id, false)?;
+                outln!("rejected #{id}");
+            }
+            ReviewId::Link(id) => {
+                store.review_link(id, false)?;
+                outln!("discarded L{id}");
+            }
+        },
     }
     Ok(())
+}
+
+fn evidence_line(e: &crate::store::EvidenceView) -> String {
+    match e.kind.as_str() {
+        "code" => format!(
+            "{}:{}:{} at {}",
+            e.repo.as_deref().unwrap_or(""),
+            e.path.as_deref().unwrap_or(""),
+            e.line.unwrap_or(0),
+            e.commit
+                .as_deref()
+                .map(|c| &c[..c.len().min(12)])
+                .unwrap_or("")
+        ),
+        "table" => format!("table {}", e.table.as_deref().unwrap_or("")),
+        "dbt" => format!(
+            "dbt {} in {}",
+            e.table.as_deref().unwrap_or(""),
+            e.path.as_deref().unwrap_or("")
+        ),
+        _ => format!("note: {}", e.note.as_deref().unwrap_or("")),
+    }
 }
 
 async fn serve(paths: &Paths, args: ServeArgs) -> Result<()> {

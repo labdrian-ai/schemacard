@@ -86,6 +86,7 @@ async fn tools_are_listed_with_their_names() {
             "describe_table",
             "find_join_path",
             "glossary_lookup",
+            "link_code",
             "list_databases",
             "list_repo_folder",
             "list_repos",
@@ -155,8 +156,10 @@ async fn repository_tools_clone_read_search_and_mark_studied() {
 
     let dir = tempfile::tempdir().unwrap();
     let (url, commit) = shop_repository(dir.path());
-    let mut store = Store::open_in_memory().unwrap();
+    let (_shop, store) = shop().await;
     store
+        .lock()
+        .unwrap()
         .add_repo(&NewRepo {
             name: "models",
             provider: Provider::Git,
@@ -166,7 +169,6 @@ async fn repository_tools_clone_read_search_and_mark_studied() {
             token_sealed: None,
         })
         .unwrap();
-    let store = Arc::new(Mutex::new(store));
     let clones = dir.path().join("clones");
     let repos = Repos::new(
         store.clone(),
@@ -252,6 +254,37 @@ async fn repository_tools_clone_read_search_and_mark_studied() {
     assert_eq!(marked["studied_commit"], commit);
     let (_, listed) = call(&client, "list_repos", json!({})).await;
     assert_eq!(listed[0]["studied_commit"], commit);
+
+    // Links: evidence is required, and a code line must exist in the clone.
+    let link = |evidence: Value| {
+        json!({"repo": "models", "path": "models/orders.sql", "table": "orders",
+               "column": "customer_id", "explanation": "selects the buyer",
+               "author": "tester", "evidence": evidence})
+    };
+    let (err, text) = call(&client, "link_code", link(json!([]))).await;
+    assert!(
+        err && text.as_str().unwrap().contains("evidence is required"),
+        "{text}"
+    );
+    let (err, text) = call(
+        &client,
+        "link_code",
+        link(json!([{"repo": "models", "path": "models/orders.sql", "line": 9}])),
+    )
+    .await;
+    assert!(err && text.as_str().unwrap().contains("2 lines"), "{text}");
+    let (err, linked) = call(&client, "link_code", link(json!([{"repo": "models", "path": "models/orders.sql", "line": 1}, {"table": "customers"}]))).await;
+    assert!(!err, "{linked}");
+    assert_eq!(linked["result"], "created");
+    let (_, described) = call(&client, "describe_table", json!({"table": "orders"})).await;
+    let links = &described["code_links"];
+    assert_eq!(links[0]["ref"], "shop:main.orders.customer_id");
+    assert_eq!(links[0]["status"], "inferred");
+    assert_eq!(links[0]["evidence"][0]["commit"], commit);
+    assert_eq!(links[0]["evidence"][1]["table"], "shop:main.customers");
+    // A description may carry evidence too.
+    let (err, proposed) = call(&client, "propose_description", json!({"table": "orders", "description": "Orders placed by customers", "author": "tester", "evidence": [{"note": "read in models/orders.sql"}]})).await;
+    assert!(!err, "{proposed}");
 
     let long = "x".repeat(201);
     let (err, text) = call(

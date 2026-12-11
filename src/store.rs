@@ -14,11 +14,13 @@ use serde::Serialize;
 
 use crate::model::{ForeignKey, Snapshot};
 
+mod links;
 mod repos;
+pub use links::{EvidenceView, LinkView, LinkWrite, NewEvidence};
 pub use repos::{CloneRecord, NewRepo, RepoRecord, RepoSummary, needs_study as repos_needs_study};
 
 /// Migrations in order; the store's `user_version` counts those applied.
-const MIGRATIONS: &[&str] = &[MIGRATION_1, repos::MIGRATION_2];
+const MIGRATIONS: &[&str] = &[MIGRATION_1, repos::MIGRATION_2, links::MIGRATION_3];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 const MIGRATION_1: &str = r#"
@@ -288,6 +290,9 @@ pub struct TableDescription {
     pub notes: Vec<Note>,
     pub sample_queries: Vec<SampleQuery>,
     pub glossary_terms: Vec<String>,
+    /// Code linked to the table or its columns, with evidence; discarded
+    /// links are left out.
+    pub code_links: Vec<LinkView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1261,6 +1266,7 @@ impl Store {
             notes,
             sample_queries,
             glossary_terms,
+            code_links: self.links_of(&ids_condition)?,
         })
     }
 
@@ -1902,7 +1908,7 @@ mod tests {
         assert!(store.glossary_lookup("  ", 10).is_err());
     }
 
-    fn store_with_shop() -> (Store, i64) {
+    pub(super) fn store_with_shop() -> (Store, i64) {
         let mut store = Store::open_in_memory().unwrap();
         let id = store.add_source("shop", "sqlite", b"sealed").unwrap();
         store

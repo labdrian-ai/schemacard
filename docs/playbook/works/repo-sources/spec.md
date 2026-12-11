@@ -50,5 +50,5 @@ None new: `git` is driven through a few fixed commands.
 | U2 | The `git` runner: isolated config, token header, timeouts, outcome classification; `repo test` and `repo check` with needs-study | Tests against bare repositories and a 401 server | 2,3 | Done |
 | U3 | Clone lifecycle: shallow clone, limits, swap, shared operation, idle removal; `repo clone` | Lifecycle tests | 1,4 | Done |
 | U4 | Code-study MCP tools and the CLI equivalents where useful | MCP tests per tool and limit | 2,3 | Done |
-| U5 | Evidence-backed links (store schema 3: links, evidence): `link_code`, evidence on `propose_description`, rejected-text memory, `review` of links, links in `describe_table` | Store and MCP tests | 1,3 | Pending |
+| U5 | Evidence-backed links (store schema 3: links, evidence): `link_code`, evidence on `propose_description`, rejected-text memory, `review` of links, links in `describe_table` | Store and MCP tests | 1,3 | Done |
 | U6 | README (sources, tokens, tools, known limits), CHANGELOG, Dockerfile `git` | Reading; `scripts/image-smoke.sh` | 5 | Pending |
