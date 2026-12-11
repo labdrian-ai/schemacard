@@ -52,10 +52,11 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 [ "$code" = 401 ] || fail "POST /mcp without the bearer token answered $code, not 401"
 
-# STOPSIGNAL SIGINT: the server exits by itself (code 0), not by SIGKILL (137).
+# STOPSIGNAL SIGINT: the server exits by itself as stopped by SIGINT (130),
+# after killing any git its tool calls started, not by SIGKILL (137).
 docker stop -t 10 "$name" > /dev/null
 exit_code=$(docker inspect -f '{{.State.ExitCode}}' "$name")
 docker rm -v "$name" > /dev/null
-[ "$exit_code" = 0 ] || fail "docker stop ended the server with exit code $exit_code, not 0"
+[ "$exit_code" = 130 ] || fail "docker stop ended the server with exit code $exit_code, not 130"
 
 echo "image-smoke: $image passed"
