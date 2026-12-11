@@ -10,8 +10,6 @@ use schemacard::mcp::CatalogServer;
 use schemacard::store::Store;
 use serde_json::{Value, json};
 
-const DSN: &str = "shop-secret-dsn-marker";
-
 /// A sqlite "acme shop" database, registered and synced into a fresh store.
 async fn shop() -> (tempfile::TempDir, Arc<Mutex<Store>>) {
     let dir = tempfile::tempdir().unwrap();
@@ -33,7 +31,7 @@ async fn shop() -> (tempfile::TempDir, Arc<Mutex<Store>>) {
 
     let cipher = Cipher::from_key(&[4u8; 32]);
     let mut store = Store::open_in_memory().unwrap();
-    // The real path is sealed; the marker checks that no tool leaks a DSN.
+    // The connection string is the file's path; tests check no tool returns it.
     let sealed = cipher
         .seal("shop", db.to_str().unwrap().as_bytes())
         .unwrap();
@@ -42,7 +40,6 @@ async fn shop() -> (tempfile::TempDir, Arc<Mutex<Store>>) {
     schemacard::sync::sync_source(&store, &cipher, "shop")
         .await
         .unwrap();
-    let _ = DSN;
     (dir, store)
 }
 
@@ -179,7 +176,7 @@ async fn agent_writes_stay_in_the_catalog() {
         json!({"table": "shop:main.orders"}),
     )
     .await;
-    assert_eq!(table["pending_proposals"][0]["author"], "test-agent");
+    assert_eq!(table["pending_proposals"][0]["author"], "agent:test-agent");
     assert!(
         table["columns"][2].get("description").is_none(),
         "a proposal is not the description"
@@ -213,4 +210,72 @@ async fn agent_writes_stay_in_the_catalog() {
     )
     .await;
     assert!(err, "{message}");
+
+    // An agent cannot pass itself off as a person.
+    let (_, _) = call(
+        &client,
+        "record_note",
+        json!({"table": "customers", "note": "Emails are unique", "author": "ada"}),
+    )
+    .await;
+    let (_, customers) = call(&client, "describe_table", json!({"table": "customers"})).await;
+    assert_eq!(customers["notes"][0]["author"], "agent:ada");
+}
+
+#[tokio::test]
+async fn bad_requests_are_errors_not_empty_answers() {
+    let (_dir, store) = shop().await;
+    let client = connect(store).await;
+    for args in [
+        json!({"query": "customer", "source": "elsewhere"}),
+        json!({"query": "  "}),
+        json!({"query": "*()"}),
+    ] {
+        let (err, message) = call(&client, "search_catalog", args.clone()).await;
+        assert!(err, "{args}: {message}");
+    }
+    let (err, message) = call(
+        &client,
+        "describe_table",
+        json!({"table": &".".repeat(10_000)}),
+    )
+    .await;
+    assert!(err, "{message}");
+}
+
+#[tokio::test]
+async fn no_tool_returns_the_connection_string() {
+    let (dir, store) = shop().await;
+    let client = connect(store).await;
+    let secret = dir.path().join("shop.db").to_string_lossy().into_owned();
+    let calls = [
+        ("list_databases", json!({})),
+        ("search_catalog", json!({"query": "shop"})),
+        ("describe_table", json!({"table": "orders"})),
+        (
+            "find_join_path",
+            json!({"from_table": "customers", "to_table": "products"}),
+        ),
+        ("glossary_lookup", json!({"term": "shop"})),
+        (
+            "propose_description",
+            json!({"table": "orders", "description": "Orders", "author": "a"}),
+        ),
+        (
+            "record_note",
+            json!({"source": "shop", "note": "Sample shop"}),
+        ),
+        (
+            "add_sample_query",
+            json!({"table": "orders", "title": "All", "sql": "SELECT * FROM orders"}),
+        ),
+        ("describe_table", json!({"table": "nope"})),
+    ];
+    for (name, args) in calls {
+        let (_, reply) = call(&client, name, args).await;
+        assert!(
+            !reply.to_string().contains(&secret),
+            "{name} returned the DSN"
+        );
+    }
 }

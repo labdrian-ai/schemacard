@@ -1,0 +1,188 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "8e6a381590ccb5f56d44ceb25ccb68c930a43cc2",
+    "head": "16b49583adabec37b4f51da0951b04560621350f",
+    "diff_sha256": "e45cc761601161488e586687bf3d15af04e45d4d75618b3752c10cd02ae41f5c",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "odd/review-results/schemacard-v0-1/352ea3a60525-2.json",
+      "odd/review-results/schemacard-v0-1/634e40ae5a76-2.json",
+      "src/lib.rs",
+      "src/mcp.rs",
+      "tests/mcp.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "8e6a381590ccb5f56d44ceb25ccb68c930a43cc2",
+      "head": "16b49583adabec37b4f51da0951b04560621350f",
+      "diff_sha256": "e45cc761601161488e586687bf3d15af04e45d4d75618b3752c10cd02ae41f5c"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/README.md",
+        "docs/playbook/works/schemacard-v0-1/spec.md",
+        "odd/review-results/schemacard-v0-1/352ea3a60525-2.json",
+        "odd/review-results/schemacard-v0-1/634e40ae5a76-2.json",
+        "src/lib.rs",
+        "src/mcp.rs",
+        "tests/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/mcp.rs:357-367",
+        "severity": "WARNING",
+        "claim": "An empty bearer token counts as valid authentication. If HttpOptions.token is Some(\"\"), for example from an empty SCHEMACARD_HTTP_TOKEN, `expected` becomes \"Bearer \". A request that sends `Authorization: Bearer ` then passes constant_time_eq and can call every tool, including the write tools. The code does not refuse an empty or whitespace-only token. No caller exists yet (the U6 CLI is pending), so I cannot show that real input reaches this path.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:357-358 builds format!(\"Bearer {token}\") with no non-empty check",
+          "src/mcp.rs:392-393 constant_time_eq only compares equal-length bytes"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/mcp.rs:335-352",
+        "severity": "WARNING",
+        "claim": "HttpOptions.allowed_hosts goes straight to StreamableHttpServerConfig::with_allowed_hosts. Nothing checks that it is non-empty, and the doc comment does not say what an empty list means. If rmcp reads an empty list as 'no Host check', a caller that passes vec![] silently turns off the DNS-rebinding guard that the spec relies on (the 403 for a foreign Host). I could not check rmcp's semantics, because its source is outside the worktree.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/mcp.rs:337-338",
+          "src/mcp.rs:350-351"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/mcp.rs:324-390",
+        "severity": "WARNING",
+        "claim": "serve_stdio, serve_http, the bearer-token middleware and the Host allow-list have no automated test and no caller in the tree: there is no binary or main.rs, and the U6 CLI is pending. tests/mcp.rs only drives CatalogServer over tokio::io::duplex. The commit still marks U5 Done (docs/playbook/works/schemacard-v0-1/spec.md:47) based on an HTTP smoke test run by hand that nothing in the repository can reproduce. A regression in the 401/403 security path (Risk 2) would pass CI.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Grep for serve_http|serve_stdio|HttpOptions over the worktree matches only src/mcp.rs",
+          "tests/mcp.rs:49-56 uses only an in-process duplex transport",
+          "docs/playbook/works/schemacard-v0-1/spec.md:47-48"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/mcp.rs:189-201",
+        "severity": "SUGGESTION",
+        "claim": "The check that `from` and `to` are in different sources can never fire. `to` is always resolved with Some(p.source or from.source), and Store::resolve keeps a `b:` prefix as part of the name when it differs from the given source (store.rs:592-596). So find_join_path with from_table \"a:x\" and to_table \"b:y\" returns 'nothing in the catalog matches \"b:y\"' instead of the intended 'in different sources' message. The check is dead logic, and the error the agent actually sees is misleading.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:191-194",
+          "src/store.rs:592-596",
+          "src/store.rs:1367-1368"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "tests/mcp.rs:13-45",
+        "severity": "WARNING",
+        "claim": "The DSN marker constant is never stored: `let _ = DSN;` only silences the unused warning. The comment says 'the marker checks that no tool leaks a DSN', but the only leak assertion (tests/mcp.rs:108-113) searches the list_databases output for the temp dir path. No test asserts that search_catalog, describe_table, glossary_lookup or tool error messages leave out the connection string. That leaves S2's never-return-secrets criterion mostly unasserted, and the test text is misleading.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/mcp.rs:13",
+          "tests/mcp.rs:36",
+          "tests/mcp.rs:45",
+          "tests/mcp.rs:108-113"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/mcp.rs:157-165",
+        "severity": "WARNING",
+        "claim": "search_catalog does not refuse an unknown source. Store::search filters with `source = ?2 OR kind = 'term'`, so source \"nope\" quietly returns only glossary hits or [] as a success. describe_table and find_join_path return 'no source named ...' for the same input. An agent that misspells a source reads this as 'nothing exists'. An empty query likewise returns [] as a success, because fts_query returns None.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:965-968",
+          "src/store.rs:976",
+          "src/store.rs:597-602"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/mcp.rs:222-227",
+        "severity": "SUGGESTION",
+        "claim": "glossary_lookup with an empty or blank term probably returns every glossary term, up to the limit, labelled match_kind 'fuzzy'. After trim, the substring query runs `instr(lower(term), lower(''))`, which SQLite evaluates to a positive value for an empty needle. The tool reports an empty term as found instead of refusing it. The store behavior predates this change; this change exposes it to agents.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/store.rs:885",
+          "src/store.rs:908-914"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/mcp.rs:84-117",
+        "severity": "WARNING",
+        "claim": "The agent chooses `author` freely in propose_description, record_note and add_sample_query, and also asserts `verified` itself. record_note and add_sample_query write content that goes into search and describe_table immediately, with no review. An agent, or any client that reaches the HTTP endpoint when token is None, can attribute a note or a 'verified' query to a person's name such as 'ada'. Other agents later read it as trusted, human-written catalog content, so it is a channel for persistent misinformation or prompt injection.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:98-99",
+          "src/mcp.rs:114-117",
+          "src/mcp.rs:260",
+          "src/mcp.rs:284-285",
+          "src/mcp.rs:339-340"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/mcp.rs:363-367",
+        "severity": "SUGGESTION",
+        "claim": "The Authorization check compares the whole header bytewise against \"Bearer <token>\". A client that sends the scheme in lowercase ('bearer <token>'), which RFC 7235 allows, or with extra whitespace gets 401 even with the correct token.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:358",
+          "src/mcp.rs:367"
+        ]
+      },
+      {
+        "id": "F10",
+        "location": "src/mcp.rs:149-293",
+        "severity": "SUGGESTION",
+        "claim": "Every tool handler is synchronous. It takes a std::sync::Mutex over the whole Store and runs SQLite queries (FTS search, describe, the join-path BFS) on the tokio executor thread. Under concurrent HTTP sessions, a slow query or a long-held lock blocks runtime worker threads, which delays every other session and the shutdown signal handling. There is no spawn_blocking and no timeout.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:150",
+          "src/mcp.rs:189-215",
+          "src/sync.rs:34-35"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read /home/labdrian/schemacard-worktrees/review-16b49583adab/src/mcp.rs in full",
+      "Read /home/labdrian/schemacard-worktrees/review-16b49583adab/tests/mcp.rs in full",
+      "Read /home/labdrian/schemacard-worktrees/review-16b49583adab/src/lib.rs and Cargo.toml",
+      "Read /home/labdrian/schemacard-worktrees/review-16b49583adab/src/store.rs:580-999 (resolve, resolve_target, the write paths, glossary_lookup, search) and the helpers pick_one, fts_query and non_empty; sync::lock at src/sync.rs:34",
+      "Grep for serve_http|serve_stdio|HttpOptions|mcp:: across the worktree: no callers outside src/mcp.rs; Glob shows no src/main.rs or binary",
+      "Diff hunks for Cargo.toml, docs/playbook/README.md and spec.md (U5 Pending to Done) read from /tmp/claude-1000/s/281335529516/scratchpad/reviews/u5.diff",
+      "Cargo.lock: treated as generated and not reviewed line by line. The two odd/review-results/*.json files: identified as stored review records per the caller and not reviewed as code",
+      "Not run: no build, test or HTTP check executed (read-only review); rmcp's handling of an empty allowed_hosts list was not checked because its source is outside the worktree"
+    ]
+  }
+}

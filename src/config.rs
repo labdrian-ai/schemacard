@@ -13,8 +13,16 @@ pub fn default_store_path() -> Result<PathBuf> {
 
 /// `~/.config/schemacard/key` on Linux (the platform config dir). It is kept
 /// apart from the store so that a copy of the store alone reveals no secret.
+///
+/// On macOS and Windows the platform config and data directories are the
+/// same folder, so there the key goes to `~/.config/schemacard/key` to stay
+/// out of the store's directory.
 pub fn default_key_path() -> Result<PathBuf> {
-    dirs::config_dir()
-        .map(|d| d.join("schemacard").join("key"))
+    let base = if cfg!(any(target_os = "macos", target_os = "windows")) {
+        dirs::home_dir().map(|h| h.join(".config"))
+    } else {
+        dirs::config_dir()
+    };
+    base.map(|d| d.join("schemacard").join("key"))
         .ok_or_else(|| anyhow!("no config directory; pass --key-file or set SCHEMACARD_KEY_FILE"))
 }

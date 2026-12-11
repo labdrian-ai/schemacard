@@ -1,0 +1,67 @@
+{
+  "verdicts": [
+    {
+      "id": "F1",
+      "result": "reproduced",
+      "command": "BIN=<head>/target/release/schemacard (SCHEMACARD_DB/KEY_FILE in scratch, source shop=sqlite with table orders); P=$(printf 'a%.0s.' $(seq 1 N))a; /usr/bin/time -f '%e s %M KB' timeout 120 $BIN describe \"$P\"; base: same at N=3000 with base binary built from 8379a13 in a temp worktree (removed afterwards)",
+      "output": "head: N=200 0.27 s 18612 KB; N=1000 7.80 s 1045664 KB (5x length gives 29x time, 56x memory); N=3000 killed by timeout 100 (exit 124) after 100.85 s with 23933808 KB (~23 GB) max RSS. Quadratic or worse growth confirmed.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F2",
+      "result": "not-run",
+      "command": "not run",
+      "output": "not requested",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F3",
+      "result": "not-run",
+      "command": "not run",
+      "output": "not requested",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F4",
+      "result": "not-run",
+      "command": "not run",
+      "output": "not requested",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F5",
+      "result": "not-run",
+      "command": "not run",
+      "output": "not requested",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F6",
+      "result": "reproduced",
+      "command": "$BIN describe \"orders.\" on head and on base (same store)",
+      "output": "head: prints 'shop:main.orders (table)' with column id INTEGER pk, not null; exit 0 (trailing dot accepted as the table). Base rejects it: 'error: cannot read reference \"orders.\"; use table, schema.table or schema.table.column'.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F7",
+      "result": "not-run",
+      "command": "not run",
+      "output": "not requested",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F8",
+      "result": "not-run",
+      "command": "not run",
+      "output": "not requested",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F9",
+      "result": "not-run",
+      "command": "not run",
+      "output": "not requested",
+      "base_result": "not-run"
+    }
+  ]
+}

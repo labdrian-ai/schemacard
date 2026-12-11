@@ -55,7 +55,7 @@ impl Cipher {
 
     /// Loads an existing key file.
     pub fn load(path: &Path) -> Result<Self> {
-        warn_if_readable_by_others(path);
+        warn_if_readable_by_others(path, "key file");
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading key file {}", path.display()))?;
         let bytes = hex_decode(text.trim())
@@ -145,7 +145,8 @@ fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn warn_if_readable_by_others(path: &Path) {
+/// Logs a warning when a file holding a secret is readable by group or others.
+pub fn warn_if_readable_by_others(path: &Path, what: &str) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -153,7 +154,7 @@ fn warn_if_readable_by_others(path: &Path) {
             && meta.permissions().mode() & 0o077 != 0
         {
             tracing::warn!(
-                "key file {} is readable by group or others; run chmod 600 on it",
+                "{what} {} is readable by group or others; run chmod 600 on it",
                 path.display()
             );
         }
@@ -168,7 +169,8 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn hex_decode(text: &str) -> Result<Vec<u8>> {
     // Slicing below is by byte, so only ASCII text is safe to read.
-    if !text.is_ascii() || !text.len().is_multiple_of(2) {
+    // from_str_radix alone would accept a sign such as "+f".
+    if !text.bytes().all(|b| b.is_ascii_hexdigit()) || !text.len().is_multiple_of(2) {
         bail!("expected an even number of hex digits");
     }
     (0..text.len())
@@ -242,6 +244,8 @@ mod tests {
         // Multi-byte characters must be an error, not a panic.
         fs::write(&path, "éé").unwrap();
         assert!(Cipher::load(&path).is_err());
+        assert!(hex_decode("+f").is_err());
+        assert_eq!(hex_decode("0aFf").unwrap(), vec![0x0a, 0xff]);
     }
 
     #[test]

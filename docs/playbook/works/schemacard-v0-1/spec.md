@@ -42,8 +42,8 @@ Proposed by Claude, within the brief, not decided by the owner: `source add --ds
 |------|------|-------|--------|
 | U1 | Store and crypto: catalog schema, sync apply, resolver, meaning, FTS search; AES-256-GCM key file | Unit tests in `store` and `crypto` | Done |
 | U2 | SQLite driver, driver interface, sync of a source | Unit tests in `drivers::sqlite`, `drivers`, `sync` | Done |
-| U3 | Postgres driver | `tests/postgres.rs` against a real Postgres | Done |
+| U3 | Postgres driver | The live tests in `src/drivers/postgres.rs` against a real Postgres (`SCHEMACARD_TEST_PG_DSN`) | Done |
 | U4 | Join paths over foreign keys | Unit tests in `joinpath` | Done |
 | U5 | MCP server, stdio and streamable HTTP | `tests/mcp.rs` over an in-process transport; HTTP smoke test | Done |
-| U6 | CLI | Unit tests in `cli`; the smoke test | Done |
+| U6 | CLI | Unit tests in `cli`; the end-to-end tests in `tests/cli.rs` | Done |
 | U7 | README, CONTRIBUTING, CI | CI green on main | Pending |

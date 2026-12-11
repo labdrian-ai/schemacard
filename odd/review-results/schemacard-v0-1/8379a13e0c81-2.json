@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "16b49583adabec37b4f51da0951b04560621350f",
+    "head": "8379a13e0c81ca4a1b0c5ca35cca7a880a5de687",
+    "diff_sha256": "584e79bebef7840901bf2ded564461dfb1287ee0cbf07e99c4494d3e0100f927",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "odd/review-results/schemacard-v0-1/16b49583adab-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/c8f861de3481-2.json",
+      "src/cli.rs",
+      "src/lib.rs",
+      "src/main.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "16b49583adabec37b4f51da0951b04560621350f",
+      "head": "8379a13e0c81ca4a1b0c5ca35cca7a880a5de687",
+      "diff_sha256": "584e79bebef7840901bf2ded564461dfb1287ee0cbf07e99c4494d3e0100f927"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/README.md",
+        "docs/playbook/works/schemacard-v0-1/spec.md",
+        "odd/review-results/schemacard-v0-1/16b49583adab-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/c8f861de3481-2.json",
+        "src/cli.rs",
+        "src/lib.rs",
+        "src/main.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:428-443",
+        "severity": "WARNING",
+        "claim": "S3 breach on a wrong-driver input. With `source add x --driver sqlite --dsn -` and a Postgres URL piped in (for example postgres://user:secret@host/db), normalize_dsn of the SQLite driver fails with `sqlite database file {dsn} does not exist` (src/drivers/sqlite.rs:39). The CLI then prints that error, full connection string and password included, to stderr at cli.rs:221. This happens on the stdin path that is meant to keep the DSN out of view. The CLI never redacts driver normalize errors, so the CLI is what exposes this existing message to the user's terminal, logs or CI output.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/cli.rs:440 `let dsn = driver.normalize_dsn(&dsn)?;`",
+          "src/drivers/sqlite.rs:38-39 `bail!(\"sqlite database file {dsn} does not exist\")`",
+          "src/cli.rs:221 `eprintln!(\"error: {e:#}\")`"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli.rs:441",
+        "severity": "WARNING",
+        "claim": "`source add` calls cipher_or_create. When the key file is missing, for example SCHEMACARD_KEY_FILE is unset in a new shell, the key was moved, or --key-file has a typo, the command quietly makes a new unrelated key and seals the new source with it, even if the store already holds sources sealed with another key. The command succeeds and prints only a 'created key file' notice. Old and new sources now need different keys, and the first time anyone notices is at sync. The code protects the decrypt path against this with existing_cipher (cli.rs:269-280) but does not protect this seal path against a store that already has sources.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:256-267",
+          "src/cli.rs:441-443"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/cli.rs:431-440",
+        "severity": "WARNING",
+        "claim": "An empty DSN is refused only on the stdin path. read_secret_line rejects an empty line, but `--dsn \"\"` (for example from an unset shell variable, `--dsn \"$PG_DSN\"`) goes straight to normalize_dsn. The Postgres driver accepts \"\" because \"\".parse::<Config>() succeeds, so a source with an empty connection string is sealed and stored and fails only at sync.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/cli.rs:431-439",
+          "src/cli.rs:629-638",
+          "src/drivers/postgres.rs:24-28"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/cli.rs:553",
+        "severity": "WARNING",
+        "claim": "A swallowed error. `std::env::var(TOKEN_ENV).ok()` turns VarError::NotUnicode into None, so an HTTP token that is set but not valid Unicode counts as 'no token'. On a loopback bind the server then starts with no auth and says nothing. This contradicts the http_token doc comment (cli.rs:583-585): 'a source that is set but blank is an error, never no token'. Non-UTF-8 tokens are rare, so this is unlikely in practice.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:553",
+          "src/cli.rs:583-597",
+          "src/cli.rs:568-571"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "docs/playbook/works/schemacard-v0-1/spec.md:48",
+        "severity": "WARNING",
+        "claim": "U6 is marked Done, but its Check column says 'Unit tests in `cli`; the smoke test'. No smoke test exists in the worktree: tests/ holds only mcp.rs and postgres.rs, and nothing runs `source add`, `sync` and `search` through the binary (spec.md:36). The cli unit tests cover argument parsing and small helpers only. run(), source(), sync(), review() and serve() have no test with an observable assertion.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "docs/playbook/works/schemacard-v0-1/spec.md:36",
+          "docs/playbook/works/schemacard-v0-1/spec.md:48",
+          "src/cli.rs:709-829"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/cli.rs:541-545",
+        "severity": "SUGGESTION",
+        "claim": "A token-protected bind on a non-loopback address, such as `serve --http 0.0.0.0:8080` with a token, keeps the loopback-only default Host allow-list (localhost, 127.0.0.1, ::1). rmcp then refuses remote clients whose Host header is the server's IP or name, so the only exposed configuration the CLI allows without an opt-out fails for every remote client until --allowed-host is given. The command gives no warning or hint about this.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:542-545",
+          "src/mcp.rs:350-351"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/cli.rs:599-608",
+        "severity": "SUGGESTION",
+        "claim": "The doc comment says parse_addr accepts `host:port`, but SocketAddr::from_str takes IP literals only, so `--http localhost:8080` is refused. The function fails closed with an error, but the comment and the --http help ('such as :8080 or 127.0.0.1:8080') do not agree on what a host can be.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:599-607"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/cli.rs:546-552",
+        "severity": "SUGGESTION",
+        "claim": "The token file is read with no permission check. A world-readable --token-file passes without a warning, while the key file gets warn_if_readable_by_others (src/crypto.rs:58). Both hold secrets covered by S3, but only one gets this check.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:546-552",
+          "src/crypto.rs:57-58"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/cli.rs:428-443",
+        "severity": "SUGGESTION",
+        "claim": "`source add` reads the secret and creates the key file before the store checks the source name (validate_source_name, and the duplicate check at store.rs:351-361). A duplicate or invalid name therefore fails only after the DSN was typed or piped in, and can leave a newly created key file behind.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:436-443",
+          "src/store.rs:351-361"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/cli.rs in full (830 lines), src/main.rs, src/lib.rs and Cargo.toml in the head worktree",
+      "Skimmed Cargo.lock: clap 4.6.10, clap_derive 4.6.9 and tracing-subscriber 0.3.23 with matchers, nu-ansi-term, regex-automata, sharded-slab and thread_local, all from the crates.io registry",
+      "Read docs/playbook/works/schemacard-v0-1/spec.md in full and grepped docs/playbook/README.md: U6 is Done and the Next line now reads 'fix the review findings of U1-U5, then U7, docs and CI'",
+      "Read both odd/review-results JSON files: well-formed JSON tool records (a clean sweep record, and a review record for c8f861de3481), not code",
+      "Grepped src/config.rs (default paths), src/crypto.rs (load_or_create, load), src/drivers/{mod,sqlite,postgres}.rs (normalize_dsn, NAMES, by_name), src/store.rs (open, add_source, review, add_note, glossary_upsert, set_description) and src/mcp.rs (HttpOptions, allowed_hosts, token layer)",
+      "Globbed tests/: only mcp.rs and postgres.rs exist",
+      "No command was run; tests, clippy and build: not run"
+    ]
+  }
+}

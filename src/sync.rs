@@ -27,7 +27,7 @@ pub async fn sync_source(
         .await
         .with_context(|| format!("introspecting source {name}"))?;
     drop(dsn);
-    lock(store)?.apply_snapshot(record.id, &snapshot)
+    lock(store)?.apply_snapshot(record.id, record.sync_generation, &snapshot)
 }
 
 /// Locks the store, turning a poisoned lock into an error.

@@ -1,0 +1,212 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "de3fd8b381b1ad41983096cd724f92100ab36652",
+    "head": "2f1153ed35256c366c82fee2cabb8c019c3cc0ed",
+    "diff_sha256": "cca20a2fb06ea720dada5dc6c96c41aadac685124ee0df72db15e09efed54a8a",
+    "paths": [
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "odd/review-results/schemacard-v0-1/8379a13e0c81-2.json",
+      "odd/review-results/schemacard-v0-1/de3fd8b381b1-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/de3fd8b381b1-2.json",
+      "odd/review-results/schemacard-v0-1/f9a8c3535c94-1.sweep.json",
+      "src/drivers/postgres.rs",
+      "src/drivers/sqlite.rs",
+      "tests/postgres.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "de3fd8b381b1ad41983096cd724f92100ab36652",
+      "head": "2f1153ed35256c366c82fee2cabb8c019c3cc0ed",
+      "diff_sha256": "cca20a2fb06ea720dada5dc6c96c41aadac685124ee0df72db15e09efed54a8a"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/schemacard-v0-1/spec.md",
+        "odd/review-results/schemacard-v0-1/8379a13e0c81-2.json",
+        "odd/review-results/schemacard-v0-1/de3fd8b381b1-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/de3fd8b381b1-2.json",
+        "odd/review-results/schemacard-v0-1/f9a8c3535c94-1.sweep.json",
+        "src/drivers/postgres.rs",
+        "src/drivers/sqlite.rs",
+        "tests/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:53-80",
+        "severity": "CRITICAL",
+        "claim": "The read-only mode and the statement timeout are now set with session-level SET statements, and the stated goal is to work through poolers such as PgBouncer. Behind a pooler in transaction pooling mode (PgBouncer pool_mode=transaction, and Supavisor or other transaction poolers), a session SET runs on whichever server connection the pooler lends for that statement. Two things then go wrong. (a) default_transaction_read_only=on and statement_timeout=60s stay on that pooled server backend, which is later handed to other applications sharing the pooler. Their write transactions then fail with SQLSTATE 25006 and their long queries time out. (b) schemacard's own later BEGIN may land on a different backend that does not have the 60s timeout. The explicit BEGIN ... READ ONLY at line 91 still keeps the catalog read itself read-only. The base used the options startup parameter, which poolers refused at connect, so it failed closed. This change makes connections through a pooler succeed and, with them, this cross-client side effect on the source database. No test covers a pooled connection.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/drivers/postgres.rs:53-55 doc: settings sent as SET, 'not as the options startup parameter, which connection poolers such as PgBouncer refuse'",
+          "src/drivers/postgres.rs:73-80 batch_execute of SET SESSION CHARACTERISTICS / SET default_transaction_read_only / SET statement_timeout",
+          "Commit message: 'read-only mode and statement timeout set with SET after connecting (not the options startup parameter poolers refuse)'",
+          "src/drivers/postgres.rs:91 explicit READ ONLY transaction is the only per-transaction guard"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:106-119",
+        "severity": "WARNING",
+        "claim": "Partitions are now left out, so a partitioned table ('p') is represented only by its parent row. The parent's pg_class.reltuples is -1 (or 0/0 before PG14) unless someone runs ANALYZE on the parent by hand, because autovacuum does not analyze partitioned parents. So row_estimate returns None for every partitioned table, which are usually the largest tables. Before this change each partition carried its own estimate, so the change makes S1 row estimates worse for partitioned data. The live test creates events PARTITION BY RANGE but never asserts its row_estimate.",
+        "evidence_class": "inferential",
+        "causal_disposition": "worsened",
+        "proof_refs": [
+          "src/drivers/postgres.rs:114-119 NOT c.relispartition, relkind 'p' kept",
+          "src/drivers/postgres.rs:108-111 reltuples < 0 => None",
+          "src/drivers/postgres.rs:299-302 and 316-326: events created, no estimate assertion"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:146-153",
+        "severity": "WARNING",
+        "claim": "An attgenerated value outside the known set falls through to 'default'. The CASE only recognizes 's' (stored). PostgreSQL 18 adds virtual generated columns (attgenerated = 'v'), and for those the ELSE branch reports the generation expression as a plain column default. An agent then sees an insertable default instead of a computed, read-only column, which is the confusion this change set out to remove. Also, the query reads pg_attribute.attgenerated (PG12+), and the constraint query reads conparentid (PG11+). Against an older server the whole catalog read fails with an undefined-column error instead of degrading.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:151-153 CASE WHEN a.attgenerated = 's' ... ELSE pg_get_expr(...)",
+          "src/drivers/postgres.rs:191 con.conparentid = 0"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres.rs:106-111",
+        "severity": "SUGGESTION",
+        "claim": "On PostgreSQL 14+, a table that was analyzed and is empty has reltuples = 0 and relpages = 0. row_estimate treats 0/0 as 'never analyzed' on every server version, so an analyzed empty table reports an unknown estimate (None) instead of Some(0). The -1 sentinel already identifies 'never analyzed' on 14+, so the 0/0 rule is needed only on older servers.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:109 never_analyzed = reltuples < 0 || (reltuples == 0 && relpages == 0)",
+          "src/drivers/postgres.rs:247 test asserts (0,0) => None"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/drivers/postgres.rs:175-219",
+        "severity": "SUGGESTION",
+        "claim": "Partitions are excluded from the tables, but the referenced side of a foreign key is not filtered. A foreign key declared directly against a partition (REFERENCES s.events_2026) is kept with to_table = events_2026, a table that is not in the snapshot. describe_table and the join-path search then show a dangling edge. A constraint declared only on a partition (not cloned, conparentid = 0) is also silently dropped by NOT c.relispartition.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:189-192 LEFT JOIN pg_class fc with no relispartition filter on fc",
+          "src/drivers/postgres.rs:208-217 FK pushed whenever to_schema/to_table are present"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/drivers/sqlite.rs:73-114",
+        "severity": "WARNING",
+        "claim": "The in-memory refusal parses the URI query naively. It does not decode percent-escapes and does not strip a '#fragment', while SQLite does both. As a result, file:/data/x.db?vfs=%6Demdb and file:/data/x.db?vfs=memdb#a both pass parse() (the value is '%6Demdb' or 'memdb#a', not 'memdb') and pass the absolute-path check. open_read_only then appends mode=ro (after the fragment in the second case, where SQLite ignores it). SQLite opens the memdb VFS, which can sync as an empty database. That is the failure the parse() doc says it prevents, and an empty sync would mark every catalogued table of the source as dropped. Writes stay impossible because of SQLITE_OPEN_READ_ONLY and query_only.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:76 split_once('?') keeps any '#fragment' in the query",
+          "src/drivers/sqlite.rs:91-95 params not percent-decoded",
+          "src/drivers/sqlite.rs:105-107 exact match on 'memory' / 'memdb'",
+          "src/drivers/sqlite.rs:130-131 mode=ro appended at the end of the string"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/drivers/sqlite.rs:33-56",
+        "severity": "WARNING",
+        "claim": "The doc says a typo 'is caught when the source is added', but normalize_dsn never reads the database. For a file: URI it only calls open_read_only, and sqlite3_open_v2 is lazy: it does not read the header, and PRAGMA query_only touches no page. So a URI naming a directory or a non-database file (file:/etc/hosts) is accepted and stored, and it fails only at sync with 'file is not a database'. The plain-path branch checks only is_file() and also accepts any non-SQLite file. No test adds a non-database file.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:33-36 doc claim",
+          "src/drivers/sqlite.rs:45 open_read_only(dsn)? with no query",
+          "src/drivers/sqlite.rs:49-53 is_file only",
+          "src/drivers/sqlite.rs:429-439 tests cover only a missing file"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/drivers/sqlite.rs:254-306",
+        "severity": "SUGGESTION",
+        "claim": "The doc says a key whose 'parent key is missing' is skipped, but two mismatches are still emitted. (1) An explicit target column that does not exist in the parent (REFERENCES customers(nope)) is never checked, because to is Some. (2) An implicit target whose parent PK has more columns than the FK (a one-column FK referencing a two-column PK) passes the length check, because only to_columns.len() == cols.len() is compared, never parent_key.len(). Both produce a foreign key edge SQLite itself would reject as a mismatch, and the store keeps it unvalidated (src/store.rs:543-557).",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:258-260 doc",
+          "src/drivers/sqlite.rs:288-306",
+          "src/store.rs:543-557"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/drivers/sqlite.rs:282-291",
+        "severity": "SUGGESTION",
+        "claim": "Parent lookup uses `names`, which includes views. If an FK names a view as its parent with an implicit target, and that view no longer compiles, read_columns(conn, parent)? fails and the error stops the whole sync. That contradicts the new rule that broken views and dangling keys are skipped with a warning rather than failing the sync.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/sqlite.rs:154 names include views",
+          "src/drivers/sqlite.rs:290 read_columns(conn, parent)? propagates",
+          "src/drivers/sqlite.rs:141-143 doc"
+        ]
+      },
+      {
+        "id": "F10",
+        "location": "src/drivers/postgres.rs:4-7",
+        "severity": "SUGGESTION",
+        "claim": "The commit says the database role is 'documented as the boundary', but the only documentation is this module comment, which points to 'the README', and the worktree has no root README (only docs/playbook/README.md and odd/review-results/README.md; U7 README is Pending in spec.md:49). Under S2, operators are not told that the read-only session can be turned off and that they must grant only read access.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:4-7",
+          "Glob README* in the worktree: no root README",
+          "docs/playbook/works/schemacard-v0-1/spec.md:49"
+        ]
+      },
+      {
+        "id": "F11",
+        "location": "src/drivers/postgres.rs:73-78",
+        "severity": "SUGGESTION",
+        "claim": "Duplicated logic: SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY and SET default_transaction_read_only = on set the same parameter. Sending both suggests two independent guards where there is only one.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:75-76"
+        ]
+      },
+      {
+        "id": "F12",
+        "location": "odd/review-results/schemacard-v0-1/f9a8c3535c94-1.sweep.json:1-19",
+        "severity": "SUGGESTION",
+        "claim": "All four committed records are well-formed JSON tool records, not code. But this sweep binds head f9a8c3535c94a9b262a4a81fe4db5436aec0cb7f, which is not a commit in the stated history (de3fd8b -> 2f1153e). It looks like a record of a superseded pre-amend head, committed beside the real ones, which muddles the review evidence chain.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "odd/review-results/schemacard-v0-1/f9a8c3535c94-1.sweep.json:3-4",
+          "Recent commits list: 2f1153e follows de3fd8b directly"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/drivers/sqlite.rs (1-538) and src/drivers/postgres.rs (1-395) in full in the head worktree",
+      "Glob tests/**: only tests/mcp.rs exists, so tests/postgres.rs is confirmed deleted",
+      "Grep 'tests/postgres': the only remaining references are inside historical review records (c8f861de3481-2.json, f9a8c3535c94-1.sweep.json), with no live reference in code, Cargo.toml or docs",
+      "Grep postgres.rs|[[test]]|SCHEMACARD_TEST_PG_DSN outside odd/: CLAUDE.md, decisions.md, spec.md:45 and src/drivers/postgres.rs; spec.md:45 names the tests in src/drivers/postgres.rs",
+      "Read odd/review-results/schemacard-v0-1/8379a13e0c81-2.json, de3fd8b381b1-2.json, de3fd8b381b1-1.sweep.json and f9a8c3535c94-1.sweep.json: all well-formed JSON with the sweep or binding/rows/reply shape",
+      "Read spec.md:38-50",
+      "Grep src for foreign_keys/to_columns to confirm the store keeps FK targets unvalidated (src/store.rs:543-557)",
+      "Glob README*: no root README",
+      "Base file versions were not read (no git access); dispositions come from the commit message and the new code",
+      "Not run: build, cargo test, clippy, fmt, and the live Postgres tests (read-only review)"
+    ]
+  }
+}

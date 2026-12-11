@@ -1,0 +1,19 @@
+{
+  "kind": "sweep",
+  "base": "de3fd8b381b1ad41983096cd724f92100ab36652",
+  "head": "f9a8c3535c94a9b262a4a81fe4db5436aec0cb7f",
+  "diff_sha256": "e428a29fd3f77141d4b4d04df6f155a216d1cd4d7242da34184e9da4ac55ad9b",
+  "outcome": "fired",
+  "t1": {
+    "deleted_or_renamed": [
+      "tests/postgres.rs"
+    ],
+    "removed_names": []
+  },
+  "t2": [],
+  "t3": [],
+  "t4": {
+    "leftovers": [],
+    "orphaned_fixtures": []
+  }
+}

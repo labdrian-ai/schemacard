@@ -1,0 +1,176 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "2f1153ed35256c366c82fee2cabb8c019c3cc0ed",
+    "head": "88491fe94ed2f8cc17dcc44d76a8225b8edc198d",
+    "diff_sha256": "ab520c3f3280fb8a16775261414f9b848a1b2a383fcf009773181eef6e47fe4b",
+    "paths": [
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "odd/review-results/schemacard-v0-1/2f1153ed3525-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/2f1153ed3525-2.json",
+      "src/cli.rs",
+      "src/config.rs",
+      "src/crypto.rs",
+      "src/store.rs",
+      "tests/cli.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "2f1153ed35256c366c82fee2cabb8c019c3cc0ed",
+      "head": "88491fe94ed2f8cc17dcc44d76a8225b8edc198d",
+      "diff_sha256": "ab520c3f3280fb8a16775261414f9b848a1b2a383fcf009773181eef6e47fe4b"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/schemacard-v0-1/spec.md",
+        "odd/review-results/schemacard-v0-1/2f1153ed3525-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/2f1153ed3525-2.json",
+        "src/cli.rs",
+        "src/config.rs",
+        "src/crypto.rs",
+        "src/store.rs",
+        "tests/cli.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:452-458",
+        "severity": "WARNING",
+        "claim": "The guard against splitting the store between two keys only catches a key file that is missing. Once sources exist, existing_cipher() loads whatever key file exists at --key-file or SCHEMACARD_KEY_FILE and never checks it against the key that sealed the existing sources. If the operator points at a different existing key (for example a second store's key, or a stale env var), `source add` seals the new DSN under that key and succeeds. The store is then split between two keys, which is the failure the comment at 452-453 says this branch prevents. A later `sync` with either key fails for part of the sources. A cheap check would be to open() one existing sealed DSN with the loaded cipher before sealing. No test covers a wrong existing key; tests/cli.rs:157-171 covers only a missing one.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:438 has_sources computed from source_names",
+          "src/cli.rs:454-455 existing_cipher() used without verifying against a stored ciphertext",
+          "src/cli.rs:271-280 existing_cipher only checks key.exists() and parses the file",
+          "tests/cli.rs:157-171 only the missing-key case"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/store.rs:675-677",
+        "severity": "WARNING",
+        "claim": "The resolve doc (store.rs:628-632) says names may hold '.' because quoted identifiers allow it. The new rule refuses any path that starts or ends with a dot, so a table or column whose quoted name starts or ends with '.' (for example a table \".tmp\" or a column \"total.\") can no longer be resolved by resolve(), resolve_table() or glossary --link. Before this change such a table was reachable. That makes it a regression for legal names, and the doc does not mention it. The same applies to names that hold more than 7 dots (MAX_REFERENCE_PARTS). No test covers a name with a leading or trailing dot.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:628-632 doc: names may hold '.' and every split is tried",
+          "src/store.rs:675-677 bail on leading/trailing dot",
+          "src/store.rs:1725-1744 test only asserts refusal"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/store.rs:1494-1504",
+        "severity": "SUGGESTION",
+        "claim": "The comment says a path that reads both as a table and as a column 'stays ambiguous, so a write never lands on the wrong object'. But the exact-case filter and the present-over-dropped filter still run on such mixed pools and can silently pick one. Example: column main.sales.orders and table \"Sales\".orders. The path 'sales.orders' keeps only the exact-case column, and annotate writes there without an ambiguity error. A dropped column against a present table resolves to the table the same way. The comment overstates the guarantee, and the test at 1747-1765 covers only the case where both candidates are exact-case and present.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:1493-1504 filters applied regardless of kind",
+          "src/store.rs:1495-1496 comment",
+          "src/store.rs:1747-1765 test"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/crypto.rs:148-159",
+        "severity": "SUGGESTION",
+        "claim": "warn_if_readable_by_others was made public and is now also called for the HTTP token file (src/cli.rs:570), but its message is fixed: 'key file {} is readable by group or others'. A token file with mode 0644 therefore logs 'key file /path/token ...', which points the operator at the wrong secret. The function name and doc say 'a file holding a secret', so the text should name the file's role or take it as a parameter.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:570 warn_if_readable_by_others(token path)",
+          "src/crypto.rs:156-159 hard-coded 'key file' text"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/cli.rs:431-458",
+        "severity": "SUGGESTION",
+        "claim": "The comment says everything that can fail without the secret is checked before the secret is read. The key check is not: when sources exist and the key file is missing, existing_cipher() (line 455) fails only after the DSN has been read from stdin (line 444), so the operator types or pipes the secret and then gets 'key file not found'. tests/cli.rs:164-168 exercises exactly this order. Moving the cipher load (or at least the existence check) above the stdin read would make the comment true.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:431-432 comment",
+          "src/cli.rs:439-447 secret read",
+          "src/cli.rs:454-458 cipher loaded after"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/cli.rs:578-583",
+        "severity": "SUGGESTION",
+        "claim": "SCHEMACARD_HTTP_TOKEN is read and validated even when --token-file is given, and http_token() then ignores it because the file takes precedence. A non-UTF-8 value in the env now makes `serve --http ... --token-file t` fail with 'SCHEMACARD_HTTP_TOKEN is not valid UTF-8', even though the env token would never be used. This fails closed, so it is not a security issue. But the error blames an input that has no effect, and no test covers either the non-UTF-8 path or this interaction.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:568-577 file read",
+          "src/cli.rs:578-582 env always read, NotUnicode bails",
+          "src/cli.rs:616-621 file wins"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "tests/cli.rs:149-153",
+        "severity": "SUGGESTION",
+        "claim": "The empty --dsn case uses --driver postgres and asserts only that the command fails. The postgres driver already refuses an empty string (src/drivers/postgres.rs:46-47), so this test passes with or without the new check at src/cli.rs:448-450 and does not show which error fired. Asserting the message 'the connection string is empty', or covering a whitespace-only DSN on the sqlite driver, would pin the new behavior.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/cli.rs:149-153",
+          "src/cli.rs:448-450",
+          "src/drivers/postgres.rs:46-47"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "tests/cli.rs:54-61",
+        "severity": "SUGGESTION",
+        "claim": "run_with_key writes stdin with write_all(...).unwrap() after spawn, even when the child never reads stdin and may exit early: the duplicate-name refusal at tests/cli.rs:131-134, and `sync` at tests/cli.rs:163-166. If the child has already exited, the write returns EPIPE (Rust ignores SIGPIPE), the unwrap panics, and the test fails for an unrelated reason. This is unlikely, because the child must start and open the store first, but under CI load it is a possible source of flaky tests. Ignoring a BrokenPipe error would remove it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/cli.rs:54-61",
+          "tests/cli.rs:131-134",
+          "tests/cli.rs:162-166"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "tests/cli.rs:1-181",
+        "severity": "SUGGESTION",
+        "claim": "Several behaviors this commit adds have no test with an observable assertion: the token-file permission warning, the non-loopback default Host hint (src/cli.rs:560-567), the non-UTF-8 token env error, and the macOS/Windows key path override (src/config.rs:20-28). The commit message lists all of them as fixes, but a regression in any of them would go unnoticed.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:560-582",
+          "src/config.rs:20-28",
+          "tests/cli.rs and src/cli.rs tests module contain no such assertion"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/store.rs:370-499 (remove_source, source, apply_snapshot removed-source branch), 560-819 (resolve, resolve_as, resolve_table, resolve_target, set_description), 1400-1566 (MAX_REFERENCE_* constants, Reading, readings, pick_one, validate_source_name), 1660-2019 (tests including set_description trigger test, removed-source sync, bounds, table-vs-column ambiguity)",
+      "Read src/cli.rs in full (source add ordering, has_sources key reuse, empty DSN check, token env/file handling, Host hint)",
+      "Read src/config.rs in full (key path override only on macOS/Windows)",
+      "Read src/crypto.rs in full (warn_if_readable_by_others made pub, load path)",
+      "Read tests/cli.rs in full (new end-to-end tests)",
+      "Grep src/drivers normalize_dsn to check how empty and mismatched DSNs are handled (postgres.rs:37-51, sqlite.rs:37-56)",
+      "Grep spec.md for U6: row 48 now names tests/cli.rs",
+      "Read odd/review-results/schemacard-v0-1/2f1153ed3525-1.sweep.json and 2f1153ed3525-2.json: both well-formed JSON tool records (sweep shape, and version/binding/rows/reply shape) bound to de3fd8b -> 2f1153e; not code",
+      "Base file versions not read and no diff available to me (no shell/git); dispositions come from the commit message, the prompt's list of earlier findings, and the head code",
+      "Not run: cargo build, cargo test, clippy, fmt (read-only review)"
+    ]
+  }
+}

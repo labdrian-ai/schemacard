@@ -163,7 +163,7 @@ struct Transport {
     /// Serve over stdin and stdout
     #[arg(long)]
     stdio: bool,
-    /// Serve streamable HTTP at ADDR (such as :8080 or 127.0.0.1:8080); the endpoint is /mcp
+    /// Serve streamable HTTP at ADDR, an IP address and port (such as :8080 or 0.0.0.0:8080); the endpoint is /mcp
     #[arg(long, value_name = "ADDR")]
     http: Option<String>,
 }
@@ -428,6 +428,32 @@ fn source(paths: &Paths, cmd: SourceCommand) -> Result<()> {
         SourceCommand::Add { name, driver, dsn } => {
             let driver =
                 drivers::by_name(&driver).ok_or_else(|| anyhow!("unknown driver {driver}"))?;
+            // Everything that can fail without the secret is checked before
+            // it is read, and a key file is created only after it passed.
+            crate::store::validate_source_name(&name)?;
+            let mut store = paths.store()?;
+            if store.source(&name)?.is_some() {
+                bail!("a source named {name} already exists");
+            }
+            // Sources already sealed need the key that sealed them: it must
+            // exist and open one of them, or the store would be split
+            // between two keys.
+            let existing = match store.source_names()?.first() {
+                Some(first) => store.source(first)?,
+                None => None,
+            };
+            let sealed_with = match &existing {
+                Some(record) => {
+                    let cipher = paths.existing_cipher()?;
+                    cipher.open(&record.name, &record.dsn_sealed).map_err(|_| {
+                        anyhow!(
+                            "this key did not seal the sources already in the store; pass the key they were added with"
+                        )
+                    })?;
+                    Some(cipher)
+                }
+                None => None,
+            };
             let dsn = if dsn == "-" {
                 let stdin = std::io::stdin();
                 if std::io::IsTerminal::is_terminal(&stdin) {
@@ -437,10 +463,16 @@ fn source(paths: &Paths, cmd: SourceCommand) -> Result<()> {
             } else {
                 dsn
             };
+            if dsn.trim().is_empty() {
+                bail!("the connection string is empty");
+            }
             let dsn = driver.normalize_dsn(&dsn)?;
-            let cipher = paths.cipher_or_create()?;
+            let cipher = match sealed_with {
+                Some(cipher) => cipher,
+                None => paths.cipher_or_create()?,
+            };
             let sealed = cipher.seal(&name, dsn.as_bytes())?;
-            paths.store()?.add_source(&name, driver.name(), &sealed)?;
+            store.add_source(&name, driver.name(), &sealed)?;
             println!(
                 "added source {name} ({}); run: schemacard sync {name}",
                 driver.name()
@@ -539,18 +571,31 @@ async fn serve(paths: &Paths, args: ServeArgs) -> Result<()> {
         return mcp::serve_stdio(store).await;
     }
     let addr = parse_addr(args.transport.http.as_deref().unwrap_or(":8080"))?;
-    let mut allowed_hosts = args.allowed_hosts;
-    if allowed_hosts.is_empty() {
-        allowed_hosts = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+    // An empty list means the loopback defaults (see mcp::http_router).
+    let allowed_hosts = args.allowed_hosts;
+    if allowed_hosts.is_empty() && !addr.ip().is_loopback() {
+        tracing::warn!(
+            "only Host headers {} are accepted; pass --allowed-host with the name or address remote clients use",
+            mcp::DEFAULT_ALLOWED_HOSTS.join(", ")
+        );
     }
     let from_file = match &args.token_file {
-        Some(path) => Some(
-            std::fs::read_to_string(path)
-                .with_context(|| format!("reading token file {}", path.display()))?,
-        ),
+        Some(path) => {
+            crate::crypto::warn_if_readable_by_others(path, "token file");
+            Some(
+                std::fs::read_to_string(path)
+                    .with_context(|| format!("reading token file {}", path.display()))?,
+            )
+        }
         None => None,
     };
-    let token = http_token(from_file, std::env::var(TOKEN_ENV).ok())?;
+    // The file wins, so the variable is only read when there is no file.
+    let from_env = match (&from_file, std::env::var(TOKEN_ENV)) {
+        (Some(_), _) | (None, Err(std::env::VarError::NotPresent)) => None,
+        (None, Ok(value)) => Some(value),
+        (None, Err(std::env::VarError::NotUnicode(_))) => bail!("{TOKEN_ENV} is not valid UTF-8"),
+    };
+    let token = http_token(from_file, from_env)?;
     check_exposure(addr, token.is_some(), args.insecure_no_auth)?;
     mcp::serve_http(
         store,
@@ -596,7 +641,8 @@ fn http_token(from_file: Option<String>, from_env: Option<String>) -> Result<Opt
     Ok(Some(token.to_string()))
 }
 
-/// Parses `:8080` (loopback), `host:port` or `[::1]:8080`.
+/// Parses `:8080` (loopback), `ip:port` or `[::1]:8080`. Host names are not
+/// accepted, so whether the bind is loopback is always known.
 fn parse_addr(text: &str) -> Result<SocketAddr> {
     let full = if text.starts_with(':') {
         format!("127.0.0.1{text}")

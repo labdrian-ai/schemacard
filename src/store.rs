@@ -159,6 +159,8 @@ pub struct SourceRecord {
     pub name: String,
     pub driver: String,
     pub dsn_sealed: Vec<u8>,
+    /// Counts applied syncs; a sync applies only over the generation it read.
+    pub sync_generation: i64,
 }
 
 /// A registered source as shown to people and agents. Never holds the DSN.
@@ -393,7 +395,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, name, driver, dsn_sealed FROM sources WHERE name = ?1",
+                "SELECT id, name, driver, dsn_sealed, sync_generation FROM sources WHERE name = ?1",
                 [name],
                 |r| {
                     Ok(SourceRecord {
@@ -401,6 +403,7 @@ impl Store {
                         name: r.get(1)?,
                         driver: r.get(2)?,
                         dsn_sealed: r.get(3)?,
+                        sync_generation: r.get(4)?,
                     })
                 },
             )
@@ -452,15 +455,39 @@ impl Store {
     /// Applies a fresh snapshot to a source. Objects keep their ids (and so
     /// their descriptions, notes and links) across syncs; objects missing
     /// from the snapshot are flagged as dropped, and come back if they reappear.
-    pub fn apply_snapshot(&mut self, source_id: i64, snapshot: &Snapshot) -> Result<SyncReport> {
+    ///
+    /// `read_generation` is the source's `sync_generation` when the sync
+    /// started. If another sync was applied since, this one is refused, so
+    /// an older snapshot never overwrites a newer one. Tables and columns
+    /// with empty names are skipped: the empty name marks a table's own row.
+    pub fn apply_snapshot(
+        &mut self,
+        source_id: i64,
+        read_generation: i64,
+        snapshot: &Snapshot,
+    ) -> Result<SyncReport> {
         let now = self.now()?;
         let tx = self.conn.transaction()?;
-        let generation: i64 = tx.query_row(
-            "UPDATE sources SET sync_generation = sync_generation + 1, last_synced_at = ?2
-             WHERE id = ?1 RETURNING sync_generation",
-            params![source_id, now],
-            |r| r.get(0),
-        )?;
+        let generation: Option<i64> = tx
+            .query_row(
+                "UPDATE sources SET sync_generation = sync_generation + 1, last_synced_at = ?2
+                 WHERE id = ?1 AND sync_generation = ?3 RETURNING sync_generation",
+                params![source_id, now, read_generation],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(generation) = generation else {
+            let exists: bool = tx
+                .query_row("SELECT 1 FROM sources WHERE id = ?1", [source_id], |_| {
+                    Ok(())
+                })
+                .optional()?
+                .is_some();
+            if !exists {
+                bail!("the source was removed while it was being synced");
+            }
+            bail!("another sync of this source finished first; run sync again");
+        };
         tx.execute(
             "UPDATE objects SET seen_generation = ?2 WHERE source_id = ?1 AND kind = 'database'",
             params![source_id, generation],
@@ -468,6 +495,10 @@ impl Store {
 
         let mut report = SyncReport::default();
         for table in &snapshot.tables {
+            if table.schema.is_empty() || table.name.is_empty() {
+                tracing::warn!("skipping a table with an empty schema or name");
+                continue;
+            }
             match table.kind {
                 crate::model::TableKind::Table => report.tables += 1,
                 crate::model::TableKind::View => report.views += 1,
@@ -486,6 +517,10 @@ impl Store {
             };
             upsert_object(&tx, source_id, generation, &now, &row, &mut report)?;
             for column in &table.columns {
+                if column.name.is_empty() {
+                    tracing::warn!("skipping a column with an empty name in {}", table.name);
+                    continue;
+                }
                 report.columns += 1;
                 let pk_position = table
                     .primary_key
@@ -587,19 +622,36 @@ impl Store {
     /// `schema.table.column`, optionally prefixed by `source:`. An empty path
     /// names the source's database. `source` narrows the search when given.
     /// Matching ignores case when no exact-case match exists; an object still
-    /// present wins over a dropped one; anything still ambiguous is an error.
+    /// present wins over a dropped one; anything still ambiguous, such as a
+    /// path that reads both as a table and as a column, is an error.
+    ///
+    /// Names may themselves hold `.` or `:` (both are legal quoted
+    /// identifiers): a prefix counts as a source only when such a source
+    /// exists, and every way of splitting the dotted parts into schema,
+    /// table and column is tried; an empty part never stands alone for a
+    /// schema or a column. A path has at most [`MAX_REFERENCE_PARTS`] parts,
+    /// which bounds the number of splits, so a name with more dots than that
+    /// cannot be named.
     pub fn resolve(&self, source: Option<&str>, path: &str) -> Result<ObjectRow> {
-        let (source, path) = match (source, path.split_once(':')) {
-            (None, Some((s, p))) => (Some(s), p),
-            (Some(s), Some((prefix, p))) if prefix == s => (Some(s), p),
-            _ => (source, path),
-        };
-        let source = source.filter(|s| !s.is_empty());
+        self.resolve_as(source, path, false)
+    }
+
+    fn resolve_as(&self, source: Option<&str>, path: &str, tables_only: bool) -> Result<ObjectRow> {
+        let source = source.map(str::trim).filter(|s| !s.is_empty());
         if let Some(name) = source
             && self.source(name)?.is_none()
         {
             bail!("no source named {name}");
         }
+        let (source, path) = match path.split_once(':') {
+            Some((prefix, rest)) if self.source(prefix)?.is_some() => match source {
+                Some(given) if given != prefix => {
+                    bail!("{path:?} names source {prefix}, but source {given} was given")
+                }
+                _ => (Some(prefix), rest),
+            },
+            _ => (source, path),
+        };
         let path = path.trim();
         if path.is_empty() {
             let name = match source {
@@ -619,36 +671,37 @@ impl Store {
                 .ok_or_else(|| anyhow!("no source named {name}"));
         }
 
-        let parts: Vec<&str> = path.split('.').collect();
-        if parts.iter().any(|p| p.is_empty()) || parts.len() > 3 {
-            bail!("cannot read reference {path:?}; use table, schema.table or schema.table.column");
+        if path.len() > MAX_REFERENCE_LEN {
+            bail!("reference is longer than {MAX_REFERENCE_LEN} bytes");
+        }
+        if path.split('.').count() > MAX_REFERENCE_PARTS {
+            bail!("reference {path:?} has more than {MAX_REFERENCE_PARTS} dot-separated parts");
         }
         let src = source.unwrap_or("");
-        let candidates = match parts.as_slice() {
-            [t] => self.objects_where(
-                "(?1 = '' OR s.name = ?1) AND o.column_name = '' AND o.kind <> 'database'
-                 AND o.table_name = ?2 COLLATE NOCASE",
-                &[&src, t],
-            )?,
-            [a, b] => self.objects_where(
-                "(?1 = '' OR s.name = ?1) AND o.kind <> 'database' AND (
-                   (o.schema_name = ?2 COLLATE NOCASE AND o.table_name = ?3 COLLATE NOCASE AND o.column_name = '')
-                   OR (o.table_name = ?2 COLLATE NOCASE AND o.column_name = ?3 COLLATE NOCASE))",
-                &[&src, a, b],
-            )?,
-            [a, b, c] => self.objects_where(
-                "(?1 = '' OR s.name = ?1) AND o.schema_name = ?2 COLLATE NOCASE
+        let readings: Vec<Reading> = readings(path)
+            .into_iter()
+            .filter(|r| !tables_only || r.column.is_empty())
+            .collect();
+        let mut candidates: Vec<ObjectRow> = Vec::new();
+        for r in &readings {
+            let found = self.objects_where(
+                "(?1 = '' OR s.name = ?1) AND o.kind <> 'database'
+                 AND (?2 IS NULL OR o.schema_name = ?2 COLLATE NOCASE)
                  AND o.table_name = ?3 COLLATE NOCASE AND o.column_name = ?4 COLLATE NOCASE",
-                &[&src, a, b, c],
-            )?,
-            _ => unreachable!(),
-        };
-        pick_one(candidates, &parts, path)
+                &[&src, &r.schema, &r.table, &r.column],
+            )?;
+            for object in found {
+                if !candidates.iter().any(|c| c.id == object.id) {
+                    candidates.push(object);
+                }
+            }
+        }
+        pick_one(candidates, &readings, path)
     }
 
     /// Resolves a reference that must name a table or view.
     pub fn resolve_table(&self, source: Option<&str>, table: &str) -> Result<ObjectRow> {
-        let object = self.resolve(source, table)?;
+        let object = self.resolve_as(source, table, true)?;
         if !object.is_table() {
             bail!(
                 "{} is a {}, not a table or view",
@@ -675,10 +728,17 @@ impl Store {
                     bail!("a column needs its table");
                 }
                 let parent = self.resolve_table(source, table)?;
-                self.resolve(
-                    Some(&parent.source),
-                    &format!("{}.{}.{}", parent.schema, parent.table, column),
-                )
+                let found = self.objects_where(
+                    "o.source_id = ?1 AND o.schema_name = ?2 AND o.table_name = ?3
+                     AND o.kind = 'column' AND o.column_name = ?4 COLLATE NOCASE",
+                    &[&parent.source_id, &parent.schema, &parent.table, &column],
+                )?;
+                let reading = Reading {
+                    schema: Some(parent.schema.clone()),
+                    table: parent.table.clone(),
+                    column: column.to_string(),
+                };
+                pick_one(found, &[reading], column)
             }
         }
     }
@@ -710,30 +770,37 @@ impl Store {
     /// Records an approved description written by a person; it replaces the
     /// current one.
     pub fn set_description(&mut self, object_id: i64, text: &str, author: &str) -> Result<i64> {
-        let id = self.insert_description(object_id, text, author, "proposed")?;
-        self.review(id, true)?;
+        let text = non_empty(text, "description")?;
+        let author = non_empty(author, "author")?;
+        let now = self.now()?;
+        // One transaction: the earlier description is superseded only if
+        // the new one is stored.
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE descriptions SET status = 'superseded'
+             WHERE object_id = ?1 AND status = 'approved'",
+            [object_id],
+        )?;
+        tx.execute(
+            "INSERT INTO descriptions (object_id, body, status, author, created_at, reviewed_at)
+             VALUES (?1, ?2, 'approved', ?3, ?4, ?4)",
+            params![object_id, text, author, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        reindex_object(&tx, object_id)?;
+        tx.commit()?;
         Ok(id)
     }
 
     /// Records a description proposed by an agent, waiting for review.
     pub fn propose_description(&mut self, object_id: i64, text: &str, author: &str) -> Result<i64> {
-        self.insert_description(object_id, text, author, "proposed")
-    }
-
-    fn insert_description(
-        &mut self,
-        object_id: i64,
-        text: &str,
-        author: &str,
-        status: &str,
-    ) -> Result<i64> {
         let text = non_empty(text, "description")?;
         let author = non_empty(author, "author")?;
         let now = self.now()?;
         self.conn.execute(
             "INSERT INTO descriptions (object_id, body, status, author, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![object_id, text, status, author, now],
+             VALUES (?1, ?2, 'proposed', ?3, ?4)",
+            params![object_id, text, author, now],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -882,7 +949,8 @@ impl Store {
     /// Looks a term up: exact matches (ignoring case) first, then fuzzy ones
     /// from the full-text index and substring matches.
     pub fn glossary_lookup(&self, term: &str, limit: usize) -> Result<Vec<GlossaryEntry>> {
-        let term = term.trim();
+        // An empty needle would be a substring of every term.
+        let term = non_empty(term, "term")?;
         let mut ids: Vec<(i64, &str)> = Vec::new();
         if let Some(id) = self
             .conn
@@ -962,6 +1030,15 @@ impl Store {
         source: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
+        let source = source.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(name) = source
+            && self.source(name)?.is_none()
+        {
+            bail!("no source named {name}");
+        }
+        if fts_query(query, false).is_none() {
+            bail!("give at least one word or number to search for");
+        }
         for any in [false, true] {
             let Some(q) = fts_query(query, any) else {
                 return Ok(Vec::new());
@@ -1036,7 +1113,8 @@ impl Store {
                 data_type: data_type.unwrap_or_default(),
                 nullable: nullable.unwrap_or(true),
                 default,
-                primary_key: pk.is_some(),
+                // Same rule as the primary_key list: dropped columns are not in it.
+                primary_key: pk.is_some() && !dropped,
                 dropped,
             });
         }
@@ -1361,23 +1439,77 @@ fn object_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ObjectRow> {
     })
 }
 
+/// Most dot-separated parts a reference may have. Every split of the parts
+/// is tried, n(n+1)/2 of them, so this bounds the work an agent can ask for.
+pub const MAX_REFERENCE_PARTS: usize = 8;
+/// Longest reference accepted, in bytes.
+pub const MAX_REFERENCE_LEN: usize = 512;
+
+/// One way to read a dotted reference: an optional schema, a table, and a
+/// column (empty for the table itself).
+struct Reading {
+    schema: Option<String>,
+    table: String,
+    column: String,
+}
+
+impl Reading {
+    fn matches_exactly(&self, o: &ObjectRow) -> bool {
+        self.schema.as_ref().is_none_or(|s| *s == o.schema)
+            && self.table == o.table
+            && self.column == o.column
+    }
+}
+
+/// Every reading of `path`: its dot-separated parts split into
+/// [schema.]table[.column], each group joined back with dots, so names
+/// that hold dots are reachable too.
+fn readings(path: &str) -> Vec<Reading> {
+    let parts: Vec<&str> = path.split('.').collect();
+    let n = parts.len();
+    let join = |range: std::ops::Range<usize>| parts[range].join(".");
+    let mut out = Vec::new();
+    for column_start in (1..=n).rev() {
+        let column = if column_start == n {
+            String::new()
+        } else {
+            join(column_start..n)
+        };
+        // A part split off as a column or a schema must name something: an
+        // empty one would match a table's own row (column '') or nothing.
+        if column_start < n && column.is_empty() {
+            continue;
+        }
+        out.push(Reading {
+            schema: None,
+            table: join(0..column_start),
+            column: column.clone(),
+        });
+        for table_start in 1..column_start {
+            out.push(Reading {
+                schema: Some(join(0..table_start)),
+                table: join(table_start..column_start),
+                column: column.clone(),
+            });
+        }
+    }
+    out.retain(|r| !r.table.is_empty() && r.schema.as_ref().is_none_or(|s| !s.is_empty()));
+    out
+}
+
 /// Narrows candidates to one: exact-case matches first, then present over
-/// dropped, then a table over a column for two-part names.
-fn pick_one(candidates: Vec<ObjectRow>, parts: &[&str], path: &str) -> Result<ObjectRow> {
+/// dropped.
+fn pick_one(candidates: Vec<ObjectRow>, readings: &[Reading], path: &str) -> Result<ObjectRow> {
     if candidates.is_empty() {
         bail!("nothing in the catalog matches {path:?}; run search_catalog or sync first");
     }
-    let exact_case = |o: &ObjectRow| match parts {
-        [t] => o.table == *t,
-        [a, b] => (o.schema == *a && o.table == *b) || (o.table == *a && o.column == *b),
-        [a, b, c] => o.schema == *a && o.table == *b && o.column == *c,
-        _ => false,
-    };
+    let exact_case = |o: &ObjectRow| readings.iter().any(|r| r.matches_exactly(o));
     let mut pool = candidates;
+    // No preference between a table and a column: a path that reads as both
+    // stays ambiguous, so a write never lands on the wrong object.
     for filter in [
         &exact_case as &dyn Fn(&ObjectRow) -> bool,
         &|o: &ObjectRow| !o.dropped,
-        &|o: &ObjectRow| o.column.is_empty(),
     ] {
         if pool.len() > 1 && pool.iter().any(filter) {
             pool.retain(filter);
@@ -1406,7 +1538,8 @@ pub fn fts_query(text: &str, any: bool) -> Option<String> {
     Some(terms.join(if any { " OR " } else { " " }))
 }
 
-fn validate_source_name(name: &str) -> Result<()> {
+/// A source name is 1-64 ASCII letters, digits, `_` or `-`.
+pub fn validate_source_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 64
         && name
@@ -1493,10 +1626,176 @@ mod tests {
         }
     }
 
+    fn generation(store: &Store, source_id: i64) -> i64 {
+        store
+            .conn
+            .query_row(
+                "SELECT sync_generation FROM sources WHERE id = ?1",
+                [source_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_sync_that_read_an_older_generation_is_refused() {
+        let (mut store, id) = store_with_shop();
+        let stale = generation(&store, id);
+        store.apply_snapshot(id, stale, &shop_snapshot()).unwrap();
+        let mut smaller = shop_snapshot();
+        smaller.tables.pop();
+        let err = store.apply_snapshot(id, stale, &smaller).unwrap_err();
+        assert!(err.to_string().contains("run sync again"));
+        assert!(!store.resolve(None, "orders").unwrap().dropped);
+    }
+
+    #[test]
+    fn empty_names_in_a_snapshot_are_skipped() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.add_source("shop", "sqlite", b"sealed").unwrap();
+        let mut snapshot = shop_snapshot();
+        snapshot.tables.push(table("", &["id"]));
+        snapshot.tables[0].columns.push(column("", "TEXT", 9));
+        let report = store
+            .apply_snapshot(id, generation(&store, id), &snapshot)
+            .unwrap();
+        assert_eq!((report.tables, report.columns), (2, 5));
+    }
+
+    #[test]
+    fn names_holding_dots_or_colons_resolve() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.add_source("shop", "sqlite", b"sealed").unwrap();
+        let mut snapshot = shop_snapshot();
+        snapshot.tables.push(table("v1.events", &["id", "at:utc"]));
+        snapshot.tables.push(table("x:y", &["id"]));
+        snapshot.tables.push(table(".tmp", &["id", "total."]));
+        store
+            .apply_snapshot(id, generation(&store, id), &snapshot)
+            .unwrap();
+        let t = store.resolve(None, "v1.events").unwrap();
+        assert_eq!((t.table.as_str(), t.column.as_str()), ("v1.events", ""));
+        let t = store.resolve(None, "main.v1.events").unwrap();
+        assert_eq!(t.table, "v1.events");
+        let c = store.resolve(None, "shop:main.v1.events.at:utc").unwrap();
+        assert_eq!(c.column, "at:utc");
+        assert_eq!(store.resolve(None, "x:y").unwrap().table, "x:y");
+        assert_eq!(store.resolve(None, ".tmp").unwrap().table, ".tmp");
+        assert_eq!(store.resolve(None, ".tmp.total.").unwrap().column, "total.");
+        assert_eq!(store.resolve(Some(""), "orders").unwrap().table, "orders");
+        let c = store
+            .resolve_target(None, Some("v1.events"), Some("at:utc"))
+            .unwrap();
+        assert_eq!(c.column, "at:utc");
+        assert!(store.resolve(Some("other"), "orders").is_err());
+    }
+
+    #[test]
+    fn set_description_supersedes_only_when_it_stores() {
+        let (mut store, _) = store_with_shop();
+        let orders = store.resolve(None, "orders").unwrap();
+        store
+            .set_description(orders.id, "Placed orders", "ada")
+            .unwrap();
+        // Make the INSERT fail after the UPDATE that supersedes has run.
+        store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER refuse BEFORE INSERT ON descriptions
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        assert!(store.set_description(orders.id, "Replaced", "ada").is_err());
+        let current = store.current_description(orders.id).unwrap().unwrap();
+        assert_eq!(current.text, "Placed orders");
+    }
+
+    #[test]
+    fn a_dropped_column_is_not_in_the_primary_key() {
+        let (mut store, id) = store_with_shop();
+        let mut later = shop_snapshot();
+        later.tables[0].columns.retain(|c| c.name != "id");
+        later.tables[0].primary_key.clear();
+        store
+            .apply_snapshot(id, generation(&store, id), &later)
+            .unwrap();
+        let customers = store.resolve_table(None, "customers").unwrap();
+        let d = store.describe_table(&customers).unwrap();
+        assert!(d.primary_key.is_empty(), "{:?}", d.primary_key);
+        let old_id = d.columns.iter().find(|c| c.name == "id").unwrap();
+        assert!(old_id.dropped && !old_id.primary_key);
+    }
+
+    #[test]
+    fn a_sync_of_a_removed_source_says_so() {
+        let (mut store, id) = store_with_shop();
+        let read = generation(&store, id);
+        store.remove_source("shop").unwrap();
+        let err = store
+            .apply_snapshot(id, read, &shop_snapshot())
+            .unwrap_err();
+        assert!(err.to_string().contains("removed"), "{err}");
+    }
+
+    #[test]
+    fn references_are_bounded_and_empty_parts_name_nothing() {
+        let (store, _) = store_with_shop();
+        assert!(store.resolve(None, "orders.").is_err());
+        assert!(store.resolve(None, ".orders").is_err());
+        let deep = ["a"; MAX_REFERENCE_PARTS + 1].join(".");
+        assert!(
+            store
+                .resolve(None, &deep)
+                .unwrap_err()
+                .to_string()
+                .contains("parts")
+        );
+        assert!(
+            store
+                .resolve(None, &"x".repeat(MAX_REFERENCE_LEN + 1))
+                .is_err()
+        );
+        let dots = ".".repeat(10_000);
+        assert!(store.resolve(None, &dots).is_err());
+    }
+
+    #[test]
+    fn a_path_that_reads_as_a_table_and_a_column_is_ambiguous() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.add_source("shop", "sqlite", b"sealed").unwrap();
+        let mut snapshot = shop_snapshot();
+        // main.sales.orders is a column; sales.orders (schema sales) a table.
+        snapshot.tables.push(table("sales", &["id", "orders"]));
+        let mut in_sales = table("orders", &["id"]);
+        in_sales.schema = "sales".into();
+        snapshot.tables.push(in_sales);
+        store
+            .apply_snapshot(id, generation(&store, id), &snapshot)
+            .unwrap();
+        let err = store.resolve(None, "sales.orders").unwrap_err().to_string();
+        assert!(err.contains("ambiguous"), "{err}");
+        assert_eq!(
+            store.resolve_table(None, "sales.orders").unwrap().schema,
+            "sales"
+        );
+    }
+
+    #[test]
+    fn an_empty_glossary_lookup_is_refused() {
+        let (mut store, _) = store_with_shop();
+        store
+            .glossary_upsert("GMV", "Gross merchandise value", "ada", &[])
+            .unwrap();
+        assert!(store.glossary_lookup("", 10).is_err());
+        assert!(store.glossary_lookup("  ", 10).is_err());
+    }
+
     fn store_with_shop() -> (Store, i64) {
         let mut store = Store::open_in_memory().unwrap();
         let id = store.add_source("shop", "sqlite", b"sealed").unwrap();
-        store.apply_snapshot(id, &shop_snapshot()).unwrap();
+        store
+            .apply_snapshot(id, generation(&store, id), &shop_snapshot())
+            .unwrap();
         (store, id)
     }
 
@@ -1523,7 +1822,9 @@ mod tests {
             .unwrap();
 
         // Same snapshot again: nothing added, nothing dropped, ids stable.
-        let report = store.apply_snapshot(id, &shop_snapshot()).unwrap();
+        let report = store
+            .apply_snapshot(id, generation(&store, id), &shop_snapshot())
+            .unwrap();
         assert_eq!((report.added, report.dropped), (0, 0));
         assert_eq!(store.resolve(None, "customers.email").unwrap().id, email.id);
 
@@ -1531,7 +1832,9 @@ mod tests {
         let mut smaller = shop_snapshot();
         smaller.tables = vec![table("customers", &["id"])];
         smaller.foreign_keys.clear();
-        let report = store.apply_snapshot(id, &smaller).unwrap();
+        let report = store
+            .apply_snapshot(id, generation(&store, id), &smaller)
+            .unwrap();
         assert_eq!(report.dropped, 5, "orders + 3 columns + email");
         let email_again = store.resolve(None, "customers.email").unwrap();
         assert!(email_again.dropped);
@@ -1542,7 +1845,9 @@ mod tests {
         assert!(store.search("cents", None, 10).unwrap().is_empty());
 
         // Bring them back: the description and note are still attached.
-        let report = store.apply_snapshot(id, &shop_snapshot()).unwrap();
+        let report = store
+            .apply_snapshot(id, generation(&store, id), &shop_snapshot())
+            .unwrap();
         assert_eq!(report.restored, 5);
         assert!(!store.resolve(None, "customers.email").unwrap().dropped);
         assert!(
@@ -1594,7 +1899,9 @@ mod tests {
     fn ambiguous_names_across_sources_are_rejected() {
         let (mut store, _) = store_with_shop();
         let other = store.add_source("archive", "sqlite", b"x").unwrap();
-        store.apply_snapshot(other, &shop_snapshot()).unwrap();
+        store
+            .apply_snapshot(other, generation(&store, other), &shop_snapshot())
+            .unwrap();
         let err = store.resolve(None, "orders").unwrap_err().to_string();
         assert!(err.contains("archive:main.orders") && err.contains("shop:main.orders"));
         assert_eq!(
@@ -1664,13 +1971,12 @@ mod tests {
 
         // No hit has every word, so any word may match.
         assert!(!store.search("receipts zebra", None, 10).unwrap().is_empty());
-        assert!(store.search("\"*) -", None, 10).unwrap().is_empty());
-        assert!(
-            store
-                .search("orders", Some("elsewhere"), 10)
-                .unwrap()
-                .is_empty()
-        );
+        // Nothing searchable, or a source that does not exist, is an error,
+        // never an empty answer that reads as "no match".
+        assert!(store.search("\"*) -", None, 10).is_err());
+        assert!(store.search("", None, 10).is_err());
+        let err = store.search("orders", Some("elsewhere"), 10).unwrap_err();
+        assert!(err.to_string().contains("no source named"));
     }
 
     #[test]

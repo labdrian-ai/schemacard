@@ -1,0 +1,177 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "8379a13e0c81ca4a1b0c5ca35cca7a880a5de687",
+    "head": "de3fd8b381b1ad41983096cd724f92100ab36652",
+    "diff_sha256": "62b21b680f06c07da7753c836a632d33d3011a26ce9d68beb850d105bb03ed47",
+    "paths": [
+      "odd/review-results/schemacard-v0-1/16b49583adab-2.json",
+      "odd/review-results/schemacard-v0-1/8379a13e0c81-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/8c0c8d3535cd-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/8c0c8d3535cd-2.json",
+      "odd/review-results/schemacard-v0-1/986f5382c45c-1.sweep.json",
+      "src/config.rs",
+      "src/crypto.rs",
+      "src/store.rs",
+      "src/sync.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "8379a13e0c81ca4a1b0c5ca35cca7a880a5de687",
+      "head": "de3fd8b381b1ad41983096cd724f92100ab36652",
+      "diff_sha256": "62b21b680f06c07da7753c836a632d33d3011a26ce9d68beb850d105bb03ed47"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "odd/review-results/schemacard-v0-1/16b49583adab-2.json",
+        "odd/review-results/schemacard-v0-1/8379a13e0c81-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/8c0c8d3535cd-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/8c0c8d3535cd-2.json",
+        "odd/review-results/schemacard-v0-1/986f5382c45c-1.sweep.json",
+        "src/config.rs",
+        "src/crypto.rs",
+        "src/store.rs",
+        "src/sync.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store.rs:1426-1452",
+        "severity": "CRITICAL",
+        "claim": "readings() builds every split of the dotted path before it filters anything, and resolve() then runs one SQL query per reading while it holds the store mutex. A path with n dot-separated parts gives n(n+1)/2 readings. Each reading holds schema, table and column strings whose combined length is about the length of the path. So a reference made only of dots costs quadratic memory and quadratic queries: 2,000 dots gives about 2.0M readings and roughly 4 GB of strings, and 10,000 dots (a 10 KB string) gives about 50M readings and exhausts memory. Every MCP client can send this through describe_table, find_join_path, propose_description, record_note or add_sample_query (`table` goes into resolve_table/resolve_target), and nothing bounds the length or the number of dots. The result is a denial of service: an aborted process, or a mutex held for a long time that blocks every other session.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:1427-1449 nested loops: for column_start in 1..=n, one reading plus one per table_start in 1..column_start, each with owned joined Strings",
+          "src/store.rs:1450 retain runs only after the full Vec is built",
+          "src/store.rs:658-672 one objects_where query per reading",
+          "src/mcp.rs:175-176 and 189-194 pass agent-supplied p.table / p.from_table / p.to_table straight to resolve_table under lock(&self.store)",
+          "Commit message: 'every split of the dotted parts is tried' (new behavior in this change)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/config.rs:20-28",
+        "severity": "WARNING",
+        "claim": "On macOS and Windows the default key path moves from <config_dir>/schemacard/key to ~/.config/schemacard/key, and there is no fallback or migration. An install created by the base commit has its key at the old path. After upgrade, `source add` (cipher_or_create, which uses load_or_create) silently creates a new, unrelated key at the new path, and then every sync of an older source fails with 'cannot be decrypted with this key'. The store now holds secrets sealed under two keys. The old key file also stays next to the store, which is the exposure this fix meant to remove, and nobody is warned. No test covers default_key_path.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/config.rs:21-25 non-Linux branch replaces dirs::config_dir()",
+          "src/cli.rs:257-259 cipher_or_create -> Cipher::load_or_create creates a key when the path is missing",
+          "src/crypto.rs:42-53"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/store.rs:1642-1652",
+        "severity": "WARNING",
+        "claim": "The test set_description_supersedes_only_when_it_stores does not test the transactional fix. The failing call set_description(orders.id, \" \", \"ada\") is refused by non_empty (line 747) before any UPDATE runs, so the test also passes on the old code that superseded first and inserted separately. No test makes the INSERT fail after the UPDATE (for example a nonexistent object_id, which hits the FK) and then checks that the earlier approved description is still current. The test name claims a guarantee that no test checks.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:747-748 validation precedes the transaction",
+          "src/store.rs:752-765 transaction",
+          "src/store.rs:1649"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/store.rs:1067-1084",
+        "severity": "WARNING",
+        "claim": "The commit says 'a dropped column is never reported as part of the primary key', but no test drops a PK column and then asserts describe_table's primary_key list and the column's primary_key flag. describe_table_gathers_structure_and_meaning only checks primary_key == [\"id\"] with nothing dropped. A regression in either of the two duplicated conditions (line 1072 and line 1082) would go undetected.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:1072",
+          "src/store.rs:1082",
+          "src/store.rs:1904-1948 no dropped-PK case",
+          "src/store.rs:1592-1662 new tests do not cover it"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/store.rs:1456-1470",
+        "severity": "WARNING",
+        "claim": "The resolve doc says 'anything still ambiguous is an error' (line 616), but pick_one silently prefers a table over a column when both readings match. Example: a Postgres schema `sales` with table `orders`, and a table `public.sales` with a column `orders`. The path `sales.orders` returns the table sales.orders without the ambiguity error, so an agent that meant the column gets annotate/note writes attached to the wrong object. The same applies across sources when no source is given: one source's table `x.y` silently beats another source's column x.y.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/store.rs:616",
+          "src/store.rs:1465 filter |o| o.column.is_empty()",
+          "src/store.rs:1437-1447 both (Some schema, table) and (None, table, column) readings are generated"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/store.rs:1431-1441",
+        "severity": "SUGGESTION",
+        "claim": "A trailing dot is accepted as naming the table. For \"orders.\", parts = [\"orders\", \"\"], and column_start = 1 gives the reading (None, \"orders\", join(1..2) = \"\"). The empty column then matches the table row, so a malformed reference resolves to `orders` instead of being refused. The empty last part counts as 'found'.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:1432-1441",
+          "src/store.rs:664 o.column_name = ?4 with ?4 = ''"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/store.rs:471-481",
+        "severity": "SUGGESTION",
+        "claim": "The generation guard rejects whichever sync commits second, not the one with the older snapshot. If the sync that read later (the newer data) finishes second, it is discarded and the older snapshot stays. Also, when the source was removed (or removed and re-added, which gives a new id) during introspection, the UPDATE matches no row and the user is told 'another sync of this source finished first; run sync again', which is misleading. No sync-level test exercises overlapping syncs.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:473-474 WHERE id = ?1 AND sync_generation = ?3",
+          "src/store.rs:480",
+          "src/sync.rs:18-30 record read, lock released during introspect"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/config.rs:17-25",
+        "severity": "SUGGESTION",
+        "claim": "The doc comment limits the override to macOS and Windows, but the code applies it to every non-Linux target (FreeBSD, OpenBSD and others). On those targets the config and data directories do not coincide, and XDG_CONFIG_HOME is ignored in favor of a hard-coded ~/.config.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/config.rs:17-19 doc",
+          "src/config.rs:21 cfg!(target_os = \"linux\")"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "odd/review-results/schemacard-v0-1/8c0c8d3535cd-2.json:1-209",
+        "severity": "SUGGESTION",
+        "claim": "All five committed records are well-formed JSON with a consistent binding and reply. But two of them bind heads (8c0c8d3535cd, 986f5382c45c) that are not commits in the stated history, and the parent commit 8379a13 gets only a sweep record (8379a13e0c81-1.sweep.json) with no full reviewer record. The record that is present (8c0c8d3535cd-2.json) holds a CRITICAL finding (F1, empty token fails open), and no committed record links it to the commit that landed, so the chain of review evidence for 8379a13 is incomplete.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "odd/review-results/schemacard-v0-1/8c0c8d3535cd-2.json:5",
+          "odd/review-results/schemacard-v0-1/986f5382c45c-1.sweep.json:4",
+          "Glob of odd/review-results/schemacard-v0-1/: no 8379a13e0c81-2.json"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/store.rs in full (1-1987), including the new tests at 1592-1662",
+      "Read src/config.rs, src/crypto.rs and src/sync.rs in full",
+      "Read the five odd/review-results JSON files; each is valid JSON with the expected record shape (sweep or binding/rows/reply)",
+      "Grep for apply_snapshot / sync_generation callers: only src/sync.rs:30 and tests",
+      "Read src/cli.rs:225-281 (cipher_or_create vs existing_cipher) and src/mcp.rs:170-199 (agent input reaching resolve_table under the store lock)",
+      "Glob of odd/review-results/schemacard-v0-1/ to check record coverage",
+      "Base file versions were not available; disposition is judged from the commit message and the prompt's list of changed functions",
+      "Not run: no build, test, clippy or fmt (read-only review)"
+    ]
+  }
+}

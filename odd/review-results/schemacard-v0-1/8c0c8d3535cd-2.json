@@ -1,0 +1,209 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "16b49583adabec37b4f51da0951b04560621350f",
+    "head": "8c0c8d3535cd7bc6ecc810b473fd71c3fa81a644",
+    "diff_sha256": "eba7c28dd6fb9f36bcdd8a8293e95d023016632979454e07840440cbf0a255ac",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "odd/review-results/schemacard-v0-1/16b49583adab-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/c8f861de3481-2.json",
+      "src/cli.rs",
+      "src/lib.rs",
+      "src/main.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "16b49583adabec37b4f51da0951b04560621350f",
+      "head": "8c0c8d3535cd7bc6ecc810b473fd71c3fa81a644",
+      "diff_sha256": "eba7c28dd6fb9f36bcdd8a8293e95d023016632979454e07840440cbf0a255ac"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/README.md",
+        "docs/playbook/works/schemacard-v0-1/spec.md",
+        "odd/review-results/schemacard-v0-1/16b49583adab-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/c8f861de3481-2.json",
+        "src/cli.rs",
+        "src/lib.rs",
+        "src/main.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:489-500",
+        "severity": "CRITICAL",
+        "claim": "An empty token fails open with no warning. The non-loopback warning tests `args.token.is_none()` on the raw value, but the token is only filtered with `.filter(|t| !t.is_empty())` later, at line 499. With `--token \"\"`, or with SCHEMACARD_HTTP_TOKEN set but empty (common when a deployment interpolates a secret that is missing), `serve --http 0.0.0.0:8080` serves the catalog with no bearer check and logs no warning. The default Host allow-list does not stop a direct client, because the client can send `Host: localhost`. Fix: reject an empty or blank token, or at least run the warning on the filtered value.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:489 `if !addr.ip().is_loopback() && args.token.is_none()`",
+          "src/cli.rs:499 `token: args.token.filter(|t| !t.is_empty())`",
+          "src/mcp.rs:357 bearer middleware is installed only when `options.token` is Some"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli.rs:423-432",
+        "severity": "WARNING",
+        "claim": "`sync` calls `paths.cipher()`, which is `Cipher::load_or_create`. If the key file is missing, for example after a typo in --key-file or SCHEMACARD_KEY_FILE or when the store was copied to another host, sync creates a fresh unrelated key file at that path and then fails every source with 'stored secret cannot be decrypted with this key'. That leaves a stray key file. It also creates the key before the 'no sources to sync' check, so it does so even when there are no sources. Sync only decrypts, so it should use `Cipher::load` and fail with a clear 'key file not found' error.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:424 `let cipher = paths.cipher()?;`",
+          "src/cli.rs:235-244 cipher() -> Cipher::load_or_create",
+          "src/crypto.rs:42-54 creates a new random key when path does not exist"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/cli.rs:53-54",
+        "severity": "WARNING",
+        "claim": "`search --limit 0` passes LIMIT 0 to the store, which returns no rows, and the CLI then prints 'no match' even when matches exist. This is a false negative. The MCP search tool clamps its limit to 1..100 (src/mcp.rs:163), but the CLI does not validate the limit at all.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:266-271",
+          "src/store.rs:977 `ORDER BY weighted LIMIT ?3`",
+          "src/mcp.rs:305-307 clamp(1, max)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/cli.rs:72-73",
+        "severity": "WARNING",
+        "claim": "`join --max-paths 0` makes find_paths return an empty list (src/joinpath.rs:50-52), and the CLI then prints 'no join path between X and Y' even when a path exists. There is also no upper bound, unlike the MCP tool's clamp(…, 3, 10), so a very large value lets path enumeration run without the limit agents get.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:305-317",
+          "src/joinpath.rs:50-52",
+          "src/mcp.rs:207 clamp(p.max_paths, 3, 10)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/cli.rs:51-52",
+        "severity": "WARNING",
+        "claim": "`search --source <unknown>` is never validated. The store query accepts `source = ?2 OR kind = 'term'`, so a typo in the source name prints only glossary hits, or 'no match'. It should fail with 'no source named X', as describe, join and annotate do through resolve().",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:266-268",
+          "src/store.rs:976 `(?2 = '' OR source = ?2 OR kind = 'term')`",
+          "src/store.rs:598-602 resolve() rejects unknown sources"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/cli.rs:176-178",
+        "severity": "WARNING",
+        "claim": "The HTTP token can be given as `--token <value>` on the command line, which exposes it in the process list (/proc/*/cmdline, ps) and in shell history. The commit added a stdin option (`--dsn -`) to keep connection strings out of those places, but the token, also a secret under S3, has no such option. Only the env var avoids exposure, and the help text advertises the flag first.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:121-124 stdin option rationale for dsn",
+          "src/cli.rs:176-178 token flag"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/cli.rs:607-626",
+        "severity": "WARNING",
+        "claim": "The unit tests cover only parse_addr and clap's debug_assert. Nothing tests the behaviors on the risk line: the token is never printed, an empty token is refused or warned about (F1), `--dsn -` reads stdin and refuses empty input, and sync does not create a key. The hand-run smoke test is not repeatable, so a regression on S3 would go unnoticed.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:611-625 only two tests"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/cli.rs:521-526",
+        "severity": "SUGGESTION",
+        "claim": "author_or_user takes `std::env::var(\"USER\").ok()` without checking for an empty value. With USER set but empty, the author becomes \"\", and annotate, note and glossary add fail with an 'author' must-not-be-empty error instead of falling back to \"human\". This is an empty-value-counts-as-found defect.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:731 non_empty(author)",
+          "src/store.rs:858 non_empty(author)"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/cli.rs:349-352",
+        "severity": "SUGGESTION",
+        "claim": "`glossary add --link \"\"` resolves an empty path. When there is exactly one source, resolve() treats an empty path as that source's database (src/store.rs:604-619), so an empty link silently links the term to the database object instead of being refused.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:603-620"
+        ]
+      },
+      {
+        "id": "F10",
+        "location": "src/cli.rs:191-194",
+        "severity": "SUGGESTION",
+        "claim": "`EnvFilter::try_from_env(\"SCHEMACARD_LOG\").unwrap_or_else(...)` returns the same error for an unset variable and for an invalid one. A malformed SCHEMACARD_LOG is therefore silently replaced by the default level, and the error is swallowed.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      },
+      {
+        "id": "F11",
+        "location": "src/cli.rs:218-229",
+        "severity": "SUGGESTION",
+        "claim": "Paths::from always resolves the default key path, even for commands that never read the key (search, describe, join, review, serve). On a host with no config directory, these commands fail with 'no config directory; pass --key-file' even when --db is given.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/config.rs:16-20"
+        ]
+      },
+      {
+        "id": "F12",
+        "location": "src/cli.rs:528-536",
+        "severity": "SUGGESTION",
+        "claim": "`--dsn -` read from an interactive terminal shows no prompt and does not turn off echo, so a postgres password typed at the terminal stays visible on screen and in terminal scrollback.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      },
+      {
+        "id": "F13",
+        "location": "src/cli.rs:383",
+        "severity": "SUGGESTION",
+        "claim": "For sqlite, a failed `source add` prints the connection string back to stderr through normalize_dsn's 'sqlite database file {dsn} does not exist' (src/drivers/sqlite.rs:39). The sqlite DSN is a file path, so the exposure is small, but it is the first place the CLI prints a connection string, against the letter of S3.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": []
+      }
+    ],
+    "evidence": [
+      "Read src/cli.rs, src/main.rs, src/lib.rs and Cargo.toml in the head worktree",
+      "Read src/config.rs, src/crypto.rs (load_or_create, load, create_private_dir) and src/store.rs (open, add_source, remove_source, resolve, resolve_target, set_description, review, glossary_upsert, glossary_lookup, search)",
+      "Read src/mcp.rs serve_http, the token middleware and the clamp helpers, to compare with the CLI",
+      "Grepped drivers for normalize_dsn and error messages (postgres hides the DSN; sqlite echoes the path)",
+      "Grepped joinpath::find_paths for max_paths handling",
+      "Grepped docs/playbook for the U6 and CLI spec text (spec.md:23, 25, 48)",
+      "Cargo.lock (generated) and odd/review-results/*.json (stored review records) were listed as changed paths but not reviewed as code",
+      "Did not read /tmp/claude-1000/s/281335529516/scratchpad/reviews/u6.diff because it lies outside the worktree path; changed files were read in the worktree instead",
+      "No command was built, run or tested"
+    ]
+  }
+}

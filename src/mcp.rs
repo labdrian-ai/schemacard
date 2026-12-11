@@ -81,7 +81,9 @@ pub struct ProposeParams {
     pub source: Option<String>,
     #[schemars(description = "The proposed description, plain text")]
     pub description: String,
-    #[schemars(description = "Who proposes it, such as the agent or model name")]
+    #[schemars(
+        description = "Who proposes it, such as the agent or model name; stored as agent:<name>"
+    )]
     pub author: String,
 }
 
@@ -95,7 +97,7 @@ pub struct NoteParams {
     pub source: Option<String>,
     #[schemars(description = "The note, plain text")]
     pub note: String,
-    #[schemars(description = "Who writes it (default: agent)")]
+    #[schemars(description = "Who writes it; stored as agent:<name> (default: agent)")]
     pub author: Option<String>,
 }
 
@@ -111,7 +113,7 @@ pub struct SampleQueryParams {
     pub title: String,
     #[schemars(description = "The SQL text. It is stored, never executed")]
     pub sql: String,
-    #[schemars(description = "Who adds it (default: agent)")]
+    #[schemars(description = "Who adds it; stored as agent:<name> (default: agent)")]
     pub author: Option<String>,
     #[schemars(description = "True only if you ran the query and checked its result")]
     pub verified: Option<bool>,
@@ -188,10 +190,14 @@ impl CatalogServer {
     ) -> Result<CallToolResult, ErrorData> {
         respond(lock(&self.store).and_then(|s| {
             let from = s.resolve_table(p.source.as_deref(), &p.from_table)?;
-            let to = s.resolve_table(
-                Some(p.source.as_deref().unwrap_or(&from.source)),
-                &p.to_table,
-            )?;
+            // A to_table that names its own source is resolved there, so a
+            // join across sources is reported rather than silently narrowed.
+            let to_source = match (p.source.as_deref(), p.to_table.split_once(':')) {
+                (Some(given), _) => Some(given),
+                (None, Some((prefix, _))) if s.source(prefix)?.is_some() => None,
+                (None, _) => Some(from.source.as_str()),
+            };
+            let to = s.resolve_table(to_source, &p.to_table)?;
             if from.source != to.source {
                 bail!(
                     "{} and {} are in different sources",
@@ -237,7 +243,8 @@ impl CatalogServer {
         respond(lock(&self.store).and_then(|mut s| {
             let object =
                 s.resolve_target(p.source.as_deref(), p.table.as_deref(), p.column.as_deref())?;
-            let id = s.propose_description(object.id, &p.description, &p.author)?;
+            let id =
+                s.propose_description(object.id, &p.description, &agent_author(Some(&p.author)))?;
             Ok(Written {
                 id,
                 reference: object.reference(),
@@ -257,7 +264,7 @@ impl CatalogServer {
         respond(lock(&self.store).and_then(|mut s| {
             let object =
                 s.resolve_target(p.source.as_deref(), p.table.as_deref(), p.column.as_deref())?;
-            let id = s.add_note(object.id, &p.note, p.author.as_deref().unwrap_or("agent"))?;
+            let id = s.add_note(object.id, &p.note, &agent_author(p.author.as_deref()))?;
             Ok(Written {
                 id,
                 reference: object.reference(),
@@ -281,7 +288,7 @@ impl CatalogServer {
                 object.id,
                 &p.title,
                 &p.sql,
-                p.author.as_deref().unwrap_or("agent"),
+                &agent_author(p.author.as_deref()),
                 p.verified.unwrap_or(false),
             )?;
             Ok(Written {
@@ -299,6 +306,18 @@ impl ServerHandler for CatalogServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("schemacard", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
+    }
+}
+
+/// What an agent writes is attributed as `agent:<name>`, so the catalog
+/// never shows it as a person's words, whatever name the agent gives.
+fn agent_author(name: Option<&str>) -> String {
+    let name = name.map(str::trim).unwrap_or("");
+    let name = name.strip_prefix("agent:").unwrap_or(name).trim();
+    if name.is_empty() {
+        "agent".to_string()
+    } else {
+        format!("agent:{name}")
     }
 }
 
@@ -340,22 +359,45 @@ pub struct HttpOptions {
     pub token: Option<String>,
 }
 
-/// Serves the tools over streamable HTTP at `/mcp` until Ctrl-C.
-pub async fn serve_http(store: Arc<Mutex<Store>>, options: HttpOptions) -> Result<()> {
+/// Host header values accepted when none are given: loopback only.
+pub const DEFAULT_ALLOWED_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
+
+/// The HTTP app: the MCP endpoint at `/mcp`, the Host check, and the bearer
+/// check when a token is set. An empty host list means the loopback
+/// defaults, never "any host"; a blank token is refused, never "no auth".
+pub fn http_router(
+    store: Arc<Mutex<Store>>,
+    allowed_hosts: Vec<String>,
+    token: Option<String>,
+    ct: tokio_util::sync::CancellationToken,
+) -> Result<axum::Router> {
     use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
     use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 
-    let ct = tokio_util::sync::CancellationToken::new();
+    let mut allowed_hosts: Vec<String> = allowed_hosts
+        .into_iter()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .collect();
+    if allowed_hosts.is_empty() {
+        allowed_hosts = DEFAULT_ALLOWED_HOSTS.map(String::from).to_vec();
+    }
+    let token = match token {
+        Some(t) if t.trim().is_empty() => bail!("the HTTP token is empty"),
+        Some(t) => Some(t.trim().to_string()),
+        None => None,
+    };
+
     let server = CatalogServer::new(store);
     let config = StreamableHttpServerConfig::default()
-        .with_allowed_hosts(options.allowed_hosts)
-        .with_cancellation_token(ct.clone());
+        .with_allowed_hosts(allowed_hosts)
+        .with_cancellation_token(ct);
     let service: StreamableHttpService<CatalogServer, LocalSessionManager> =
         StreamableHttpService::new(move || Ok(server.clone()), Default::default(), config);
 
     let mut router = axum::Router::new().route_service("/mcp", service);
-    if let Some(token) = options.token {
-        let expected = Arc::new(format!("Bearer {token}"));
+    if let Some(token) = token {
+        let expected = Arc::new(token);
         router = router.layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 let expected = expected.clone();
@@ -364,7 +406,10 @@ pub async fn serve_http(store: Arc<Mutex<Store>>, options: HttpOptions) -> Resul
                         .headers()
                         .get(axum::http::header::AUTHORIZATION)
                         .and_then(|v| v.to_str().ok())
-                        .is_some_and(|v| constant_time_eq(v.as_bytes(), expected.as_bytes()));
+                        .and_then(bearer_token)
+                        .is_some_and(|given| {
+                            constant_time_eq(given.as_bytes(), expected.as_bytes())
+                        });
                     if authorized {
                         next.run(request).await
                     } else {
@@ -374,7 +419,20 @@ pub async fn serve_http(store: Arc<Mutex<Store>>, options: HttpOptions) -> Resul
             },
         ));
     }
+    Ok(router)
+}
 
+/// The credentials of an `Authorization: Bearer <token>` header; the scheme
+/// name is case-insensitive (RFC 9110).
+fn bearer_token(header: &str) -> Option<&str> {
+    let (scheme, token) = header.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+}
+
+/// Serves the tools over streamable HTTP at `/mcp` until Ctrl-C.
+pub async fn serve_http(store: Arc<Mutex<Store>>, options: HttpOptions) -> Result<()> {
+    let ct = tokio_util::sync::CancellationToken::new();
+    let router = http_router(store, options.allowed_hosts, options.token, ct.clone())?;
     let listener = tokio::net::TcpListener::bind(options.addr).await?;
     tracing::info!(
         "serving MCP over HTTP at http://{}/mcp",
