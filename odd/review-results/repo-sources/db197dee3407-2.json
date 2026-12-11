@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+    "head": "db197dee34076a76321103cd01f90862a8f63363",
+    "diff_sha256": "ba9bbdb4f99e55fab62c4647fec71ded83ff4f99d710da5b60418fb548a31bb2",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "src/cli.rs",
+      "src/cli/repo.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs",
+      "src/store/repos.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+      "head": "db197dee34076a76321103cd01f90862a8f63363",
+      "diff_sha256": "ba9bbdb4f99e55fab62c4647fec71ded83ff4f99d710da5b60418fb548a31bb2"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "src/cli.rs",
+        "src/cli/repo.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs",
+        "src/store/repos.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:186-189",
+        "severity": "WARNING",
+        "claim": "This range adds process_group(0), so git and git-remote-https no longer get signals sent to the terminal's foreground process group. until_interrupted (src/cli.rs:274-316) handles only SIGINT, SIGTERM and SIGHUP. Other fatal signals from the terminal still kill schemacard without running any Drop: SIGQUIT (Ctrl-\\) is the clearest case. Because no Drop runs, Group::drop and kill_on_drop never fire, and git keeps running after schemacard is gone. It still holds the token, which it reads from GIT_CONFIG_VALUE_n (http.extraHeader). A working clone runs to completion, and only a stalled transfer is bounded, by lowSpeedTime 30 s. At base, git shared schemacard's process group and died with it on these signals.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "diff src/repos/git.rs +243-246 (process_group(0) added)",
+          "src/cli.rs:274-316 until_interrupted listens to interrupt/terminate/hangup only",
+          "src/repos/git.rs:165-168 token carried as http.extraHeader in git's environment"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/service.rs:192-197",
+        "severity": "WARNING",
+        "claim": "clone_repo writes the .schemacard-clones marker into any existing clones directory without checking that schemacard created it or that it is empty. Pointing --repos-dir at a folder the user owns and running one clone therefore makes that folder 'schemacard's'. After that, remove_orphans (run by `repo check`) deletes every <digits>/<digits>-<digits> subfolder that no repository records and that is older than about 15 min. That contradicts the stated guarantee at OWNER_MARKER ('a --repos-dir pointed at a folder of the user's own never loses anything'). The test a_folder_without_the_marker_is_never_cleaned uses a folder shaped like this, 12/20240101-1. folder_age parses 20240101 as milliseconds since 1970, so the folder would be removed once any clone had run there.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:192-197 marker written whenever absent",
+          "src/repos/service.rs:405 remove_folder gates only on marker presence",
+          "diff src/repos/service.rs +918-921 OWNER_MARKER doc claim",
+          "diff src/repos/service.rs +1097-1107 test folder 12/20240101-1"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/git.rs:273-350",
+        "severity": "WARNING",
+        "claim": "With a relative --repos-dir, or a relative --db that leaves the default repos folder relative, clones_dir and dest stay relative. Git::new now makes config_dir absolute, and git runs with current_dir set to <abs repos>/.git-config/home, so git clone writes the relative dest under that home and not at dest. Three things follow. (1) The size watcher's folder_size(dest) checks the path relative to schemacard's cwd, sees 0 bytes, and never applies the 1 GiB limit. (2) run_in(dest, rev-parse) fails because the folder is missing, so the clone fails. (3) The misplaced clone under .git-config/home is not a clone folder, so no cleanup ever removes it. The acceptance criteria name the relative case. The new test covers only command()'s ceiling, not cloning. The same paths resolve the same way at base.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/cli.rs:352-361 repos_dir returned as given (relative allowed)",
+          "src/repos/git.rs:133-135 current_dir(home) with absolute home",
+          "src/repos/git.rs:294 .arg(dest) relative",
+          "src/repos/git.rs:331-333 folder_size(dest) from caller cwd",
+          "src/repos/git.rs:567-570 run_in current_dir(dest)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/service.rs:289-300",
+        "severity": "SUGGESTION",
+        "claim": "remove_idle forgets the store record (clear_clone_if_idle) before remove_folder, and remove_folder now refuses when the marker is missing. A clones directory created before this range has no marker. On upgrade, `repo check` drops the records of its idle clones but leaves their folders on disk. remove_orphans also requires the marker, so those full checkouts stay until some later clone writes it. `repo remove` on such a directory likewise reports FoldersKept.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:297 record cleared before folder removal",
+          "src/repos/service.rs:405 marker gate added in this range",
+          "diff src/repos/service.rs +669-672 marker only written by clone_repo"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/121839557513/scratchpad/corr.diff",
+      "Read worktree src/repos/git.rs lines 95-354 and run_in (567-579)",
+      "Read worktree src/repos/service.rs lines 60-259 and checked remove_idle, remove_orphans, remove, is_clone_folder, remove_folder in the diff",
+      "Read worktree src/cli.rs lines 330-500 (Paths, repos_dir, until_interrupted dispatch)",
+      "Read worktree src/cli/repo.rs lines 60-195",
+      "Grepped src/mcp.rs: no Repos/git use at head, so only repo commands run git",
+      "Grepped src/store/repos.rs: timestamp format of clone_used_at in clear_clone_if_idle matches idle_clones",
+      "Nothing was built, run or tested (reviewer contract: never run)"
+    ]
+  }
+}

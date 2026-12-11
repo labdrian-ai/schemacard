@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "4a10ea1b9c7242c540acba2a7374ac66d6673917",
+    "head": "f11c36637f545d6da4855dbce1bc1c2fe1a1db84",
+    "diff_sha256": "2884c36e6593debdb1ccc07ba1dd10089807b0542880cae21f46b6fa363821e2",
+    "paths": [
+      "src/cli.rs",
+      "src/cli/repo.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs",
+      "src/store/repos.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "4a10ea1b9c7242c540acba2a7374ac66d6673917",
+      "head": "f11c36637f545d6da4855dbce1bc1c2fe1a1db84",
+      "diff_sha256": "2884c36e6593debdb1ccc07ba1dd10089807b0542880cae21f46b6fa363821e2"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/cli/repo.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs",
+        "src/store/repos.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:440",
+        "severity": "WARNING",
+        "claim": "until_interrupted now wraps the whole repo::run, including `repo add --token-file -`, which reads the token with a blocking stdin.read_line inside the future (src/cli/repo.rs:241-247, src/cli.rs:812-814). The SIGTERM and SIGHUP handlers are registered eagerly before the select, and SIGINT is registered as soon as ctrl_c() is polled, so the default terminate behavior is replaced. While the thread is blocked at the token prompt, the select cannot run, and the signal is only recorded. Concrete failure: Ctrl-C at the interactive token prompt (SIGINT once registered, and SIGTERM/SIGHUP always) no longer stops the command, which waits for Enter. In the base, SIGINT killed it right away.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff src/cli.rs hunk @@ -400,7 +437,7 @@: Command::Repo(cmd) => until_interrupted(repo::run(&paths, cmd)).await?",
+          "src/cli.rs:277-300 signal(SignalKind::terminate())? / signal(SignalKind::hangup())? before tokio::select!",
+          "src/cli/repo.rs:73 RepoCommand::Add => add(...) synchronous; src/cli/repo.rs:241-247 read_secret_line(&mut stdin.lock(), \"token\")"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/service.rs:724-746",
+        "severity": "WARNING",
+        "claim": "The new test waiting_requests_share_a_failure does not observe the property it claims (one attempt for N waiting requests). A failed clone always removes its dest folder (src/repos/git.rs:266-269), and the existing test at service.rs:634 already asserts the folder count is 0 after a single failure. So `read_dir(clones/1).count() == 0` holds whether 1 or 4 attempts ran. The spawned tasks can also finish one after another, with no waiting at all. If the failure-sharing branch at service.rs:164-168 regressed, the test would still pass.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:266-269 shallow_clone removes dest on any error",
+          "src/repos/service.rs:634 pre-existing assert_eq!(read_dir(dir).count(), 0) after one failed clone",
+          "src/repos/service.rs:745 same assertion used as proof of 'one attempt'"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/service.rs:164-168",
+        "severity": "WARNING",
+        "claim": "The shared-failure bail runs before the usable/fresh clone check. Suppose request R asks with max_age and a fresh clone exists on disk. If another in-process request started a forced re-clone (max_age None) and it failed after R asked, R gets that failure instead of the fresh clone it would have reused in the base. Today the CLI always passes None, so the trigger is not shown to be reachable; it becomes reachable once callers pass max_age (the later MCP unit).",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff src/repos/service.rs hunk @@ -159,8 +159,15 @@ adds bail! before `if let Some(clone) = self.usable_clone(&repo)?`",
+          "src/cli/repo.rs:164 clone_repo(&name, None)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/service.rs:315-318",
+        "severity": "WARNING",
+        "claim": "Orphan protection for another process's in-flight clone depends on folder_age, which is wall-clock time derived from the folder name (now_millis). The clone's own time limit uses tokio::time::Instant (monotonic, git.rs:321-326). If the system is suspended or the wall clock jumps forward while another process is cloning, the folder can look older than timeout+10 min while that clone is still running. A cron `repo check` would then delete the clone in progress, which goes against the acceptance criterion that a check must not destroy another process's clone in progress.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:300 min_age = self.limits.timeout + ORPHAN_MARGIN; :316 folder_age(&child) from name millis",
+          "src/repos/git.rs:321-326 started = tokio::time::Instant::now(); started.elapsed() > limits.timeout"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/service.rs:296-331",
+        "severity": "WARNING",
+        "claim": "'Made by schemacard' is decided only from names: any `<digits>/<digits>-<digits>` folder under the repos dir that is older than about 15 min and not recorded is deleted by `repo check`. `repo remove` deletes every clone-named child of `<id>/` with no age check. If --repos-dir points at a folder that already holds user data with such names (for example `2024/20240101-1`), that data is deleted. This goes against the acceptance criterion that nothing schemacard did not create is ever deleted. No marker file or registry proves who created a folder.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:433 is_clone_name: digits '-' digits",
+          "src/repos/service.rs:302-331 remove_orphans deletes by name+age",
+          "diff src/repos/service.rs remove(): for child in clone_children(&parent) { remove_folder }"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/repos/git.rs:325",
+        "severity": "SUGGESTION",
+        "claim": "The clone watch interval went from 250 ms to 1 s. The size limit (and the time limit) can now be overrun by up to about 1 s of transfer before git is stopped, so a fast clone can write far more than max_bytes to disk before the kill. The final check at git.rs:347 runs only after a clone that finished.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "worsened",
+        "proof_refs": [
+          "diff src/repos/git.rs: - Duration::from_millis(250) + Duration::from_secs(1)"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/cli.rs:277-300",
+        "severity": "SUGGESTION",
+        "claim": "SIGINT is registered lazily by the first poll of tokio::signal::ctrl_c() inside select!, and select's branch order is random. When the work branch is polled first, git is spawned (in its own process group) before the SIGINT handler exists. A Ctrl-C in that window kills schemacard by the default disposition, and git keeps running with the token. The window is very small. Registering signal(SignalKind::interrupt()) eagerly, as is already done for SIGTERM and SIGHUP, closes it, and it also removes a possible flake in tests/repos.rs an_interrupted_repo_command_leaves_no_git_behind.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:281-287 term/hangup created before select, ctrl_c() only inside select",
+          "src/repos/git.rs:188-189 process_group(0)"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/repos/git.rs:205-209",
+        "severity": "SUGGESTION",
+        "claim": "The SAFETY comment on Group::kill_now claims every caller runs before the leader is reaped, but the probe does not guarantee this. output_of try_joins child.wait() with the pipe reads, so the leader can already be reaped while a transport helper still holds the pipes open; the timeout then calls kill_now on a reaped leader pid. On Linux the pgid stays reserved while helper members live, so the risk is low. The comment overstates the invariant, though, and the same applies to the `output?` error path, where Group is dropped after a possible reap.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:377 tokio::try_join!(read_out, read_err, child.wait())",
+          "src/repos/git.rs:411-413 SAFETY comment"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/repos/service.rs:693-719",
+        "severity": "SUGGESTION",
+        "claim": "The test named links_and_a_tampered_store_cannot_point_a_removal_outside never writes a tampered clone_path to the store; it calls remove_folder directly. The new CLI branch Removal::FoldersKept (src/cli/repo.rs:173-179) has no test, so the warning path and its exit status are unverified.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff src/repos/service.rs test hunk @@ -545,6 +686,76 @@: assert!(!repos.remove_folder(...)) with no store update",
+          "diff src/cli/repo.rs Removal::FoldersKept branch; no test in tests/repos.rs exercises it"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/121839557513/scratchpad/fix3.diff covering all six changed paths",
+      "Read /home/labdrian/schemacard-worktrees/review-f11c36637f54/src/repos/git.rs:55-419 (command isolation, probe, clone_within, output_of, Group)",
+      "Read /home/labdrian/schemacard-worktrees/review-f11c36637f54/src/repos/service.rs:20-339 (Repos::new absolutizes clones_dir, clone_repo shared failure, remove_idle, remove_orphans)",
+      "Read /home/labdrian/schemacard-worktrees/review-f11c36637f54/src/store/repos.rs:295-364 (clear_clone_if_idle uses the same timestamp predicate as idle_clones)",
+      "Read /home/labdrian/schemacard-worktrees/review-f11c36637f54/src/cli/repo.rs:67-259 and src/cli.rs:300-339, 800-820 (repos_dir, read_secret_line, repo add token read from stdin)",
+      "Grep for callers of clone_repo/probe/remove_idle in src (CLI only, max_age None)",
+      "Grep for the repos schema: id INTEGER PRIMARY KEY without AUTOINCREMENT",
+      "No commands run: nothing was built, tested or executed"
+    ]
+  }
+}

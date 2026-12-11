@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f6612840ec8cc71b1cba24f7c87e6fc389dcb1d7",
+    "head": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+    "diff_sha256": "a89f5d003606310ffd1fdf0a4a158dc7adf6a42ac2f04e0bc160dfbab80801a8",
+    "paths": [
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli/repo.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs",
+      "src/store/repos.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f6612840ec8cc71b1cba24f7c87e6fc389dcb1d7",
+      "head": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+      "diff_sha256": "a89f5d003606310ffd1fdf0a4a158dc7adf6a42ac2f04e0bc160dfbab80801a8"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli/repo.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs",
+        "src/store/repos.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/service.rs:298-303",
+        "severity": "WARNING",
+        "claim": "A path that looks inside the clones directory but goes through a symbolic link can lead to deletions outside it. remove_orphans accepts any entry whose name is a number, then calls std::fs::read_dir(entry.path()), which follows a symlink. It then passes each child path to remove_folder. inside_clones_dir (lines 324-330) checks the path text only: a starts_with test plus no '..' components. It never resolves links. So if <clones>/7 is a symlink to /some/dir, `repo check` runs remove_dir_all on <clones>/7/<child>, and that deletes the real folders under /some/dir. The same applies when a tampered store records a clone_path such as <clones>/x/target, where <clones>/x is a symlink, and remove_idle or a refresh then removes it. That is the tampered-store case the guard says it handles. This breaks the rule that nothing outside the clones directory is ever deleted (Risk 1). No test covers a symlink in the clones directory.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:298-303 read_dir(entry.path()) then remove_folder(child)",
+          "src/repos/service.rs:324-330 inside_clones_dir is a lexical starts_with plus a ParentDir check, with no canonicalize or symlink_metadata",
+          "src/repos/service.rs:334-339 remove_folder calls std::fs::remove_dir_all(path)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/service.rs:280-307",
+        "severity": "WARNING",
+        "claim": "`repo check` can delete a clone that another schemacard process is making or has just recorded. The spec says `repo check` is meant to run once a day from cron, which makes it a separate process. Its remove_orphans relies on op.try_lock(), and that lock lives in a per-process HashMap, so it never sees a clone running in a `repo clone` or server process. It deletes every child of <clones>/<id> that is not the recorded clone path. Failure 1: the in-flight dest folder of the other process is deleted, so that clone fails. Failure 2: the records list is read once (line 280) before the loop. A clone recorded after that read is not the 'current' path in the old list, so it is deleted. The store then points to a missing folder. That makes current_clone fail, while mark_studied still passes (see F6). The spec only excludes sharing clone operations across processes (spec.md:25). It does not excuse this destructive interference. The concurrency test covers only one process.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:290-293 the in-process op_lock try_lock is the only guard",
+          "src/repos/service.rs:280 the records list is read once before the loop",
+          "src/cli/repo.rs:151-156 remove_idle (and so remove_orphans) runs on every `repo check`",
+          "docs/playbook/works/repo-sources/spec.md:16 repo check is cron-friendly and meant for once a day"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/service.rs:283-320",
+        "severity": "WARNING",
+        "claim": "Nothing marks a folder as made by schemacard before it is deleted. The clones directory can be set by the user with --repos-dir or SCHEMACARD_REPOS_DIR, and by default it is `repos/` beside the store. With --db ~/x.db, that default becomes ~/repos. If that directory already exists and has subfolders named with numbers (for example 2024/), `repo check` deletes every child directory under them. Folders of ids that no repository uses are all treated as orphans. `repo remove` also runs remove_dir_all on the whole <clones>/<id> folder. All of these folders count as 'inside the clones directory', but schemacard did not create them.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:283-289 any entry whose name parses as i64 is scanned",
+          "src/repos/service.rs:301-305 every child that is not the recorded clone is removed",
+          "src/repos/service.rs:320 remove_dir_all(clones_dir.join(id))",
+          "src/cli.rs:294-302 repos_dir comes from --repos-dir or `repos` beside the store"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/service.rs:160-184",
+        "severity": "WARNING",
+        "claim": "Requests that arrive at the same time share a successful operation only. last_done is set only on success (line 200). When the running clone fails, for example by timing out after 5 minutes, each waiting request takes the lock in turn and starts its own clone of the same remote. N requests made together against a slow or failing remote can then take N times the 5-minute limit, and they hit the remote N times. Acceptance says concurrent requests share one operation. requests_at_the_same_time_share_one_clone tests only the success path.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:163 shared = last_done.is_some_and(|done| done >= asked)",
+          "src/repos/service.rs:200 last_done is set only after a recorded success",
+          "src/repos/service.rs:184 the error returns early without recording the failure for waiters"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/git.rs:272-288",
+        "severity": "WARNING",
+        "claim": "When the time or size limit is hit, child.kill() stops only the top-level `git clone` process. Its helpers (git-remote-https, fetch-pack, index-pack) are separate processes and keep running. They can keep writing into dest while shallow_clone runs remove_dir_all on it (lines 233-235). Removal can then fail or leave a partial folder, and that error is ignored with `let _`. A helper can also keep downloading past the 1 GiB limit until http.lowSpeedTime ends it. The leftover folder is cleaned only by a later orphan scan, so the 'stopped and removed' promise depends on timing.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:277 and 283 child.kill() on the direct child only, no process group",
+          "src/repos/git.rs:233-235 let _ = std::fs::remove_dir_all(dest) with the error ignored"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/repos/service.rs:233-243",
+        "severity": "WARNING",
+        "claim": "mark_studied accepts a clone record whose folder does not exist or lies outside the clones directory. It checks only clone.url and clone.branch. It skips the folder-exists and inside-the-clones-directory checks that usable_clone and current_clone use. So when the folder was deleted (by hand, by the race in F2, or after --repos-dir changed), current_clone says 'no current clone', yet mark_studied records studied_commit and clears needs-study. Acceptance says mark studied is refused without a clone. No test covers a record whose folder is missing.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:235-242 only checks for a record plus url/branch",
+          "src/repos/service.rs:210-216 usable_clone also requires inside_clones_dir and is_dir"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/cli/repo.rs:168-171",
+        "severity": "WARNING",
+        "claim": "`repo remove` can now fail because of the key file. The command now builds paths.repos(), which calls optional_cipher, and optional_cipher runs Cipher::load whenever the key file exists. A key file that is corrupt or unreadable therefore stops `repo remove`, even for a repository with no token. Before this change, remove needed only the store (`paths.store()?.remove_repo`). Removing and re-adding a repository is the documented way to edit one (spec.md:24), so a broken key now blocks that recovery.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff src/cli/repo.rs hunk: `-if !paths.store()?.remove_repo(&name)?` replaced by `let repos = paths.repos(...)?`",
+          "src/cli.rs:306-313 optional_cipher loads the key when the file exists",
+          "src/cli.rs:316-324 repos() calls optional_cipher()?"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/repos/service.rs:320",
+        "severity": "SUGGESTION",
+        "claim": "remove() ignores the result of remove_dir_all, yet the CLI always prints 'removed repository {name} and its clone'. When deletion fails (for example a permission error), the folder stays behind and the user is told it was removed.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:320 let _ = std::fs::remove_dir_all(...)",
+          "src/cli/repo.rs:173 outln!(\"removed repository {name} and its clone\")"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/repos/service.rs:265-268",
+        "severity": "SUGGESTION",
+        "claim": "remove_idle clears the store record before it tries to delete the folder. When remove_folder refuses the path, for example because the clone was made under an earlier --repos-dir and is now 'outside', the record is gone and the folder is never removed. No later scan can find it.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:266 clear_clone before remove_folder",
+          "src/repos/service.rs:335-337 remove_folder refuses paths outside the current clones_dir"
+        ]
+      },
+      {
+        "id": "F10",
+        "location": "src/cli/repo.rs:151-156",
+        "severity": "SUGGESTION",
+        "claim": "Clones idle for 24 h are removed only as a side effect of `repo check`. If no cron job runs it, or for a long-running process, clones stay on disk forever. Acceptance says clones are removed after 24 h idle.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli/repo.rs:151-156 remove_idle is called only in the Check command"
+        ]
+      },
+      {
+        "id": "F11",
+        "location": "src/repos/git.rs:262-288",
+        "severity": "SUGGESTION",
+        "claim": "Two load and failure-mode issues in the wait loop. (a) The stderr reader stops after 64 KiB, and stdout is piped but never read. If git writes more than that, it blocks on a full pipe until the time limit, and the result is reported as a timeout rather than git's real error. (b) folder_size walks the whole tree every 250 ms, so a large clone with many files costs a full directory walk four times a second.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:267 stderr.take(64 * 1024)",
+          "src/repos/git.rs:281 spawn_blocking(folder_size) on every 250 ms tick"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/121839557513/scratchpad/u3.diff (all 6 changed paths, including the tests/repos.rs and docs/playbook/works/repo-sources/spec.md hunks)",
+      "Read /home/labdrian/schemacard-worktrees/review-941259ce91a8/src/repos/service.rs lines 150-339 (clone_repo, usable_clone, current_clone, mark_studied, remove_idle, remove_orphans, remove, inside_clones_dir, remove_folder)",
+      "Read /home/labdrian/schemacard-worktrees/review-941259ce91a8/src/repos/git.rs lines 1-200 (command environment, kill_on_drop, piped stdio) and searched classify, redact, run_in, is_commit_id",
+      "Read /home/labdrian/schemacard-worktrees/review-941259ce91a8/src/store/repos.rs lines 1-130 (schema, CloneRecord, record mapping) and src/store.rs now()",
+      "Read /home/labdrian/schemacard-worktrees/review-941259ce91a8/src/cli/repo.rs lines 110-177 and src/cli.rs lines 293-332 (repos_dir default, optional_cipher, repos())",
+      "Read /home/labdrian/schemacard-worktrees/review-941259ce91a8/docs/playbook/works/repo-sources/spec.md lines 1-45 and searched decisions.md for repo-sources-5/6",
+      "Nothing was run: no build, tests, clippy or fmt (reviewer contract: never run)"
+    ]
+  }
+}

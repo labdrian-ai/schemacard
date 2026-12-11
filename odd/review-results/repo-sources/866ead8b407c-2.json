@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1e13798773636488df8de49b7b357d00884bf2df",
+    "head": "866ead8b407ca236147292db0ed33f49b7f0d4fa",
+    "diff_sha256": "f22c69982a572b23117b0419b4949dba6b41fd6f29c32fb314f25ec444ccf1da",
+    "paths": [
+      "Dockerfile",
+      "scripts/image-smoke.sh"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "1e13798773636488df8de49b7b357d00884bf2df",
+      "head": "866ead8b407ca236147292db0ed33f49b7f0d4fa",
+      "diff_sha256": "f22c69982a572b23117b0419b4949dba6b41fd6f29c32fb314f25ec444ccf1da"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Dockerfile",
+        "scripts/image-smoke.sh"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "scripts/image-smoke.sh:55-62",
+        "severity": "WARNING",
+        "claim": "The image now ships git so that code repositories can be cloned over HTTPS with the trusted roots (Dockerfile:29-31), but the smoke test never checks this. It does not run `git --version` as uid 10001, and it does not check that the HTTPS helper (git-remote-https) is present. The release workflow runs only this script before it pushes the image (.github/workflows/release.yml:225-240). If a later change drops git or its HTTPS helper, or if the Alpine package splits it out, an image whose repository sync fails at runtime would still pass the smoke test and be published. This acceptance item (git over HTTPS with the trusted roots) is not checked by the smoke test or by any other check in this diff.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Dockerfile:29-31 adds `git` to apk add for cloning over HTTPS",
+          "scripts/image-smoke.sh:20-62 checks the version, uid, the refusal without a token, the 401 answer and the stop exit code; nothing calls git",
+          "/home/labdrian/schemacard-worktrees/review-866ead8b407c/.github/workflows/release.yml:225-240 pushes after only `sh scripts/image-smoke.sh`"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff /tmp/claude-1000/s/121839557513/scratchpad/image.diff (Dockerfile apk line and STOPSIGNAL comment; smoke expects 130 instead of 0)",
+      "Read /home/labdrian/schemacard-worktrees/review-866ead8b407c/Dockerfile in full: USER schemacard:schemacard and adduser -u 10001 unchanged, STOPSIGNAL SIGINT unchanged, exec-form ENTRYPOINT so schemacard is PID 1 and receives SIGINT directly",
+      "Read /home/labdrian/schemacard-worktrees/review-866ead8b407c/scripts/image-smoke.sh in full: the check is now exactly 130, so a SIGKILL (137) or any other code still fails; the uid 10001 check is kept",
+      "Read src/cli.rs:295-370: until_interrupted maps SIGINT to stop_after_signal, which calls kill_running_commands and then exit(128+2)=130; it listens only when the signal was not inherited as ignored, and docker run does not ignore SIGINT",
+      "Read src/cli.rs:933-946: serve --http is wrapped in until_interrupted, so the 130 expectation matches the code",
+      "Grep src/repos/git.rs: git runs with GIT_CONFIG_NOSYSTEM, an empty global config and protocol allow-lists; PATH and SSL env are not cleared, so the system ca-certificates bundle stays available to git",
+      "Read .github/workflows/release.yml:170-249: the smoke script gates the push on both arches",
+      "Not run: docker build, image-smoke.sh, any git command (reviewer may not run anything)"
+    ]
+  }
+}

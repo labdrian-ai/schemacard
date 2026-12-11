@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f6af61db45d85a28503b2b7cd95b1336724d34fd",
+    "head": "f6612840ec8cc71b1cba24f7c87e6fc389dcb1d7",
+    "diff_sha256": "34914fa015e2133a8663451dcfb4113b01cc690dc9a0c95d19f3b6f803ec27a4",
+    "paths": [
+      "src/repos/git.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f6af61db45d85a28503b2b7cd95b1336724d34fd",
+      "head": "f6612840ec8cc71b1cba24f7c87e6fc389dcb1d7",
+      "diff_sha256": "34914fa015e2133a8663451dcfb4113b01cc690dc9a0c95d19f3b6f803ec27a4"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/repos/git.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:112-151",
+        "severity": "WARNING",
+        "claim": "The protection against surrounding repositories depends on config_dir being an absolute path, and nothing makes it absolute. In src/cli.rs:294-301 repos_dir comes from a user-given --repos-dir or from db.parent(), so `--repos-dir repos` or `--db shop.db` produces a relative config_dir such as `repos/.git-config`. git skips GIT_CEILING_DIRECTORIES entries that are not absolute. current_dir(&home) is then resolved against the caller's working directory, so git starts in <cwd>/repos/.git-config/home, walks up into the caller's repository and reads its .git/config (insteadOf, http.* and the like). This is the case the acceptance rules out and the code comment says cannot happen. Base behaved the same way (git ran in the cwd), so this is an incomplete fix and not a regression. The new test only uses an absolute tempdir.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:112-118 (home = config_dir.join(\"home\"); current_dir(&home))",
+          "src/repos/git.rs:151 (GIT_CEILING_DIRECTORIES = config_dir, not canonicalized)",
+          "src/cli.rs:294-301 (repos_dir from --repos-dir or db.parent(), may be relative)",
+          "src/cli.rs:321 (Git::new(&dir.join(\".git-config\")))",
+          "src/repos/git.rs:553 (test uses an absolute tempdir only)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/git.rs:151",
+        "severity": "WARNING",
+        "claim": "The ceiling is config_dir (<repos>/.git-config), not the clones directory. run_in replaces current_dir with a clone directory under <repos>/. If that clone has no .git (for example a partial or failed clone, or a removed .git), git walks up past <repos>/ into any repository around it. That repository's config, including core.fsmonitor, core.hooksPath and insteadOf, is then read and can run commands. The acceptance names folders around the clones directory. run_in has no production caller at head, so no realistic trigger is shown today.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:151 (ceiling = config_dir only)",
+          "src/repos/git.rs:292-295 (run_in overrides current_dir with dir)",
+          "src/cli.rs:317-322 (config_dir = <repos>/.git-config; clones live in <repos>)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/git.rs:132-135",
+        "severity": "WARNING",
+        "claim": "http.lowSpeedLimit=1 with lowSpeedTime=30 only drops a transfer that averages under 1 byte/s. A server that sends a few bytes every 30 s keeps git-remote-https alive with no time limit. That helper is not covered by kill_on_drop, which kills only the direct git child after Probe::Timeout. The acceptance says a helper must not hang indefinitely, which this does not guarantee. The low-speed check also does not cover the connect phase, where libcurl's own connect timeout applies. No test exercises the helper's lifetime after a timeout.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:132-135 (lowSpeedLimit 1, lowSpeedTime 30)",
+          "src/repos/git.rs:165 (kill_on_drop on direct child only)",
+          "src/repos/git.rs:176-177 (timeout returns Probe::Timeout and drops the child)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/git.rs:151",
+        "severity": "SUGGESTION",
+        "claim": "GIT_CEILING_DIRECTORIES is a colon-separated list. If config_dir contains ':', git splits it into pieces that do not match, the ceiling stops working and discovery can go above home. A path that is not valid UTF-8 or that contains ':' should be rejected, or the ceiling built from a canonical path.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:151"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/git.rs:247-252",
+        "severity": "SUGGESTION",
+        "claim": "char::is_control covers only Unicode Cc (C0, DEL, C1). Format characters such as U+202E RIGHT-TO-LEFT OVERRIDE, U+2066-2069 isolates and zero-width characters get through. A remote can send them in an error text to reorder or hide what the user sees. These are not terminal escapes, so this is presentation spoofing, not control of the terminal. The new test only checks ESC and BEL.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:251 (map is_control to space)",
+          "src/repos/git.rs:580-584 (test covers only \\u{1b} and \\u{7})"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/repos/git.rs:569-577",
+        "severity": "SUGGESTION",
+        "claim": "The netrc check only asserts that HOME points under the repos folder and that home/.netrc does not exist. It never shows that a real ~/.netrc goes unused when git makes a request. Likewise, http.followRedirects and the low-speed settings are only checked through `config --list`, never with a redirecting or trickling server. A regression in how libcurl finds netrc, or a later config override, would not be caught. A behavior-level test is missing: a fake HOME with .netrc for an HTTP server on 127.0.0.1 that checks for no Authorization header, and a 302 server that checks the second host gets no request.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:560-563",
+          "src/repos/git.rs:569-577"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff /tmp/claude-1000/s/121839557513/scratchpad/u2fix.diff (file named in the prompt)",
+      "Read /home/labdrian/schemacard-worktrees/review-f6612840ec8c/src/repos/git.rs in full",
+      "Grep for Git::new, run_in, probe and config_dir under worktree src/",
+      "Read /home/labdrian/schemacard-worktrees/review-f6612840ec8c/src/cli.rs:285-339 (repos_dir and Git::new caller)",
+      "No commands, builds or tests were run (not run)"
+    ]
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "03ad3a8ca5ab272aac8f7c8aa0294bbc29c3a632",
+    "head": "1e725844517bd5d9e12bddd532edbd909b50967d",
+    "diff_sha256": "82bb8c86640f647eb703ea31db9509c0e629fd3c0817118adcf0945c5080ab2e",
+    "paths": [
+      "src/cli.rs",
+      "src/mcp.rs",
+      "src/store.rs",
+      "src/store/links.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "03ad3a8ca5ab272aac8f7c8aa0294bbc29c3a632",
+      "head": "1e725844517bd5d9e12bddd532edbd909b50967d",
+      "diff_sha256": "82bb8c86640f647eb703ea31db9509c0e629fd3c0817118adcf0945c5080ab2e"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/mcp.rs",
+        "src/store.rs",
+        "src/store/links.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store/links.rs:366-378",
+        "severity": "WARNING",
+        "claim": "A confirmed link remembers only the last rejected proposal text (single column rejected_proposal, overwritten at line 514). If a person rejects text A and later rejects text B, an agent can propose A again with exactly the evidence A was rejected with, and it is accepted as a new waiting proposal. This breaks the acceptance rule that a rejected proposal's text comes back only with new evidence. The opposite mismatch also happens: `known` collects every rejected-state fingerprint from all past rejections, so evidence that was rejected only with A counts as 'not new' when B is proposed again.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:32 rejected_proposal TEXT is one value per link",
+          "src/store/links.rs:514 UPDATE code_links SET rejected_proposal = proposal overwrites the earlier rejected text",
+          "src/store/links.rs:371 only the current rejected_proposal is compared with normalize(&explanation)",
+          "src/store/links.rs:372 fingerprints(... state = 'rejected') includes evidence from every earlier rejection, not only the one rejected_proposal holds"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/store/links.rs:30-53",
+        "severity": "WARNING",
+        "claim": "MIGRATION_3 is edited in place. It adds code_links.rejected_proposal and evidence.state, but SCHEMA_VERSION stays 3. A store created by the parent commits (c81038d..03ad3a8) already has user_version 3 and never gets these columns. On such a store, link_code, review_link, links_where and insert_evidence then fail with 'no such column'. The Risk line says schema 3 is unreleased, so this only reaches development or dogfood stores, and nothing detects or reports the mismatch.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:23-24 MIGRATIONS has 3 entries, SCHEMA_VERSION = MIGRATIONS.len()",
+          "src/store.rs:1290-1298 migrations run only when user_version is below their index",
+          "src/store/links.rs:211-212,258,381,493-510,514 new SQL references evidence.state and code_links.rejected_proposal"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/cli.rs:830-834",
+        "severity": "WARNING",
+        "claim": "shown() replaces only characters where char::is_control is true (Cc: C0, DEL, C1). Unicode format characters (Cf) pass through: bidi overrides and isolates (U+202A-U+202E, U+2066-U+2069) and zero-width characters (U+200B-U+200F). An agent can therefore still change how the review list displays text it wrote (proposal, explanation, path, evidence note, author), for example by visually reordering a proposed text. Terminal escape sequences are neutralized, but the claim that agent text is shown safely holds only for Cc characters.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:832 .map(|c| if c.is_control() { ' ' } else { c })",
+          "src/cli.rs:775-801 every agent-written field in review list goes through shown()"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff file /tmp/claude-1000/s/121839557513/scratchpad/u5fix.diff in full",
+      "Read /home/labdrian/schemacard-worktrees/review-1e725844517b/src/store/links.rs lines 1-560 (schema, insert_evidence, link_code, propose_description_with_evidence, review_link, links_where)",
+      "Read /home/labdrian/schemacard-worktrees/review-1e725844517b/src/cli.rs lines 735-864 (review list, shown, evidence_line)",
+      "Searched src/mcp.rs for evidence callers: both link_code (line 510) and propose_description (line 481) go through CatalogServer::evidence, whose MAX_EVIDENCE check runs before any current_clone/read_file (lines 535-547). The 20-item cap is enforced before any clone is read",
+      "Searched src/store.rs for the migration runner (lines 22-24, 1290-1298)",
+      "Checked the acceptance items against the code: confirmed text and active evidence stay unchanged while a proposal waits (lines 362-391); proposal evidence is stored with state 'proposed' and replaced by a newer proposal; it is promoted only on approve (lines 489-507); duplicate citations are skipped per owner and state (lines 209-220); a discarded link needs a fingerprint not already cited (lines 393-399); review list shows the proposal author and proposal evidence",
+      "Not run: cargo fmt, clippy, tests (the contract forbids running anything)"
+    ]
+  }
+}

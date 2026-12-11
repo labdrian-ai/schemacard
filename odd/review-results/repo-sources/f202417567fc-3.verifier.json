@@ -1,0 +1,60 @@
+{
+  "verdicts": [
+    {
+      "id": "F1",
+      "result": "reproduced",
+      "command": "cd /home/labdrian/schemacard-worktrees/review-f202417567fc && git -C /home/labdrian/schemacard show 83dbe702d3464cb3948a9809a328b052a532f2f8:tests/repos.rs > tests/repos.rs && export PATH=$HOME/.cargo/bin:$PATH; cargo test --test repos a_stopped_server_leaves_no_git_behind 2>&1 | tail -15",
+      "output": "---- a_stopped_server_leaves_no_git_behind stdout ---- thread 'a_stopped_server_leaves_no_git_behind' panicked at tests/repos.rs:510:5: git was left running ... test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.44s. Afterwards 'git checkout -- tests/repos.rs' left the worktree clean (git status --short printed nothing). 'ps -eo pid,args | rg acme/served.git' found no leftover git process, so nothing was killed.",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F2",
+      "result": "not-run",
+      "command": "",
+      "output": "not run: only the CRITICAL F1 needs reproduction",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F3",
+      "result": "not-run",
+      "command": "",
+      "output": "not run: only the CRITICAL F1 needs reproduction",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F4",
+      "result": "not-run",
+      "command": "",
+      "output": "not run: only the CRITICAL F1 needs reproduction",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F5",
+      "result": "not-run",
+      "command": "",
+      "output": "not run: only the CRITICAL F1 needs reproduction",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F6",
+      "result": "not-run",
+      "command": "",
+      "output": "not run: only the CRITICAL F1 needs reproduction",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F7",
+      "result": "not-run",
+      "command": "",
+      "output": "not run: only the CRITICAL F1 needs reproduction",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F8",
+      "result": "not-run",
+      "command": "",
+      "output": "not run: only the CRITICAL F1 needs reproduction",
+      "base_result": "not-run"
+    }
+  ]
+}

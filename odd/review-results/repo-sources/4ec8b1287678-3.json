@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f21efc54a8dd0240de99531d0df81f8de681d17c",
+    "head": "4ec8b1287678a561373c1fab4c32942a7386868e",
+    "diff_sha256": "181b8c60ccc5b512a0f7805ab251cb56884b193c8151dc1a2b826d671b77c6b9",
+    "paths": [
+      "docs/playbook/works/repo-sources/decisions.md",
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli.rs",
+      "src/cli/repo.rs",
+      "src/lib.rs",
+      "src/repos/mod.rs",
+      "src/store.rs",
+      "src/store/repos.rs",
+      "tests/cli.rs",
+      "tests/common/mod.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f21efc54a8dd0240de99531d0df81f8de681d17c",
+      "head": "4ec8b1287678a561373c1fab4c32942a7386868e",
+      "diff_sha256": "181b8c60ccc5b512a0f7805ab251cb56884b193c8151dc1a2b826d671b77c6b9"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/repo-sources/decisions.md",
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli.rs",
+        "src/cli/repo.rs",
+        "src/lib.rs",
+        "src/repos/mod.rs",
+        "src/store.rs",
+        "src/store/repos.rs",
+        "tests/cli.rs",
+        "tests/common/mod.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store.rs:343-350",
+        "severity": "WARNING",
+        "claim": "The schema 1 to 2 upgrade runs the first time any command (or serve) opens an existing store. Before this change, existing stores never ran a migration. Store::init reads user_version outside a transaction and then runs a deferred 'BEGIN; CREATE TABLE repos ...; PRAGMA user_version = 2; COMMIT;'. If two processes open the same version-1 store at the same time (for example `serve` and a CLI command started right after an upgrade), both read version 1. The second one waits on busy_timeout and then fails with 'table repos already exists'. The data is not damaged, because the failed batch is never committed, but the command fails once. The base had the same pattern only when it created a new store. This change activates it for every existing store.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/store.rs:336-352 (version read before BEGIN, deferred transaction, no IF NOT EXISTS)",
+          "src/store/repos.rs:10-38 (MIGRATION_2 uses plain CREATE TABLE repos)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/store/repos.rs:162-175",
+        "severity": "WARNING",
+        "claim": "'One repository per (URL, branch)' compares raw strings. For --url, check_https_url stores the URL exactly as given, without normalizing it. So https://h/acme/shop.git, https://h/acme/shop.git/, https://H/acme/shop.git and https://h/acme/shop all register the same remote and branch as separate repositories. For --github and --bitbucket, owner/repo keeps the user's capitalization, and both forges treat case as the same, so acme/Shop and acme/shop also pass. The acceptance rule can be bypassed by ordinary spelling differences.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/mod.rs:78-89 (generic stores url.to_string() unchanged)",
+          "src/repos/mod.rs:105-122 (owner_and_repo keeps case)",
+          "src/store/repos.rs:37 (UNIQUE (url, branch) on raw text)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/cli/repo.rs:148-151",
+        "severity": "SUGGESTION",
+        "claim": "If the user passes the token itself as the --token-file value (for example `--token-file ghp_...`), the read fails and the error 'reading token file ghp_...: No such file or directory' is written to stderr. That copies the token into terminal or CI logs, against the 'token never printed' rule. The token was already in argv, so this widens an exposure the user started rather than creating a new one.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli/repo.rs:140-161 (with_context formats path.display() into the error)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/store.rs:20-22",
+        "severity": "SUGGESTION",
+        "claim": "Any command, including read-only ones such as search or `repo list`, now silently upgrades an existing store to schema 2 the first time it opens it. After that, a v0.2 binary refuses the store with 'created by a newer schemacard (schema 2)'. Going back to the old binary then requires a backup made beforehand. Nothing warns about this or makes a backup automatically.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:340-342 (newer-schema bail)",
+          "src/store.rs:343-350 (unconditional upgrade on open)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full candidate diff /tmp/claude-1000/s/121839557513/scratchpad/u1.diff",
+      "src/store.rs:315-352 Store::open/init and the migration loop (busy_timeout 5s, WAL, deferred BEGIN)",
+      "src/store.rs:1584-1595 validate_source_name (no ':' allowed, so the 'repo:NAME' context cannot collide with a source context)",
+      "src/crypto.rs:60-164 seal/open with AAD 'schemacard/v1/source:{context}' and warn_if_readable_by_others",
+      "src/cli.rs:270-350 Paths key helpers: the key is checked against an existing sealed secret before the token is read, and no new key file is created when secrets exist",
+      "Grep of existing_cipher/cipher_or_create/source_names: no other key-rotation or re-seal path ignores repository tokens",
+      "Checked that repo add validates the name, branch, URL and duplicate name before it reads the token, and that list/serialization never includes token_sealed",
+      "No commands were run; tests, clippy and fmt were not run"
+    ]
+  }
+}

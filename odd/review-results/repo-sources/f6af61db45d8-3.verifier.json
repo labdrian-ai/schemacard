@@ -1,0 +1,18 @@
+{
+  "verdicts": [
+    {
+      "id": "F1",
+      "result": "reproduced",
+      "command": "Head: copied f6af61d into the scratch dir /tmp/tmp.U4i1XYFaCG with git archive, then added the test verifier_f1_local_repo_config_is_read to src/repos/git.rs. In the fixture work tree the test ran `git config url.file://<tmpdir>/.insteadOf https://acme.invalid/` and `git config http.sslVerify false`. It then took Git::command(None) with .current_dir(work) and ran `config --list --show-origin`, then `config --get-regexp url`, then `ls-remote --heads --exit-code https://acme.invalid/shop.git refs/heads/main`. As a control it ran the same ls-remote from the parent dir, which is not a work tree. Run with: export PATH=$HOME/.cargo/bin:$PATH; cd /tmp/tmp.U4i1XYFaCG && cargo test --lib verifier_ -- --nocapture --test-threads=1. Base: git -C /home/labdrian/schemacard cat-file -e 9ec708130c9f95b68b8e0da71d308a6fda0e7713:src/repos/git.rs",
+      "output": "config --list --show-origin printed: `file:.git/config\turl.file:///tmp/.tmpKWE2XZ/.insteadof=https://acme.invalid/` and `file:.git/config\thttp.sslverify=false`, next to the command-line keys credential.helper=, core.askpass= and protocol.*. config --get-regexp url: status=Some(0) out=url.file:///tmp/.tmpKWE2XZ/.insteadof https://acme.invalid/. ls-remote https://acme.invalid/shop.git run from the work tree: status=Some(0) stdout=681b9385d6eb0da2f86feb7ecc4e6f0a16ecd9ba\trefs/heads/main, which equals the fixture commit, so local insteadOf sent the https request somewhere else. Control from outside the work tree: status=Some(128) stderr=fatal: unable to access 'https://acme.invalid/shop.git/': Could not resolve host: acme.invalid. Test result: ok. Base: `fatal: path 'src/repos/git.rs' exists on disk, but not in '9ec708130c9f95b68b8e0da71d308a6fda0e7713'` (exit 128). The file is new in this commit, so the defect was introduced by it.",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F2",
+      "result": "reproduced",
+      "command": "Head: in the same scratch copy /tmp/tmp.U4i1XYFaCG, added the test verifier_f2_helper_survives_timeout. It starts a silent local TCP server that accepts connections and holds them without answering. It runs Git::probe(http://127.0.0.1:<port>/r.git, main) with with_test_timeout(1500ms), so not the 30 s production timeout. It runs `ps -eo pid,ppid,etime,args` 800 ms into the probe, and `ps -eo pid,ppid,etime,stat,args` 3 s after the probe returned. Run with: export PATH=$HOME/.cargo/bin:$PATH; cd /tmp/tmp.U4i1XYFaCG && cargo test --lib verifier_ -- --nocapture --test-threads=1. Base: same git cat-file -e check as F1",
+      "output": "During the probe: `557589 557554 git ls-remote --heads --exit-code http://127.0.0.1:45759/r.git refs/heads/main`, `557590 557589 /usr/lib/git-core/git remote-http ...` and `557591 557590 /usr/lib/git-core/git-remote-http ...`. Probe result: Timeout. 3 s after the timeout: `557590 1 00:04 S /usr/lib/git-core/git remote-http http://127.0.0.1:45759/r.git ...` (reparented to PID 1) and `557591 557590 00:04 S /usr/lib/git-core/git-remote-http ...`. Both were still alive after the direct git child had been killed. Test result: ok. After the test process exited, the helpers were gone: `kill` reported No such process, and `ps | rg remote-http` found nothing. The likely cause is that the test's own server socket closed, so this test cannot say how long they would live against a real silent remote. I used a 1.5 s timeout, not 30 s. The kill reaches only the direct child whatever the timeout length is, but a full 30 s wait was not run. Base: src/repos/git.rs does not exist at 9ec7081 (exit 128), so the defect was introduced by this commit.",
+      "base_result": "not-run"
+    }
+  ]
+}

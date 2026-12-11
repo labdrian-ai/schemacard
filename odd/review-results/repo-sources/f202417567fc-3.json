@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "69fb281aa6f1e4ea0f40c2b22f116100e340b81a",
+    "head": "f202417567fcbe23e822e03f170d058a97619ad6",
+    "diff_sha256": "b8b2557f5a93eb2b94d96c0692401ae97fa49e10638ec737e7c29b8d7657acba",
+    "paths": [
+      "src/cli.rs",
+      "src/mcp.rs",
+      "src/repos/files.rs",
+      "src/repos/service.rs",
+      "tests/mcp.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "69fb281aa6f1e4ea0f40c2b22f116100e340b81a",
+      "head": "f202417567fcbe23e822e03f170d058a97619ad6",
+      "diff_sha256": "b8b2557f5a93eb2b94d96c0692401ae97fa49e10638ec737e7c29b8d7657acba"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/mcp.rs",
+        "src/repos/files.rs",
+        "src/repos/service.rs",
+        "tests/mcp.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:324-332",
+        "severity": "CRITICAL",
+        "claim": "stop_after_signal now calls std::process::exit right after dropping `work`. This skips runtime shutdown. In base, until_interrupted returned an error with bail!, so main returned and the runtime was dropped, and that drop dropped every spawned task. For `serve` on stdio, `work` is mcp::serve_stdio, which only holds rmcp's RunningService. rmcp runs the service loop, and the tool handlers it starts (clone_repo -> Git::shallow_clone), in tokio-spawned tasks, not inside `work`. On SIGTERM, SIGINT, SIGHUP or SIGQUIT during an MCP clone_repo, the process exits without ever dropping the handler future. Group::drop (killpg) never runs, so git and its remote-https helper keep running in their own process group with the token. The acceptance says the stdio server leaves no git process holding the token. The repo CLI path is unaffected, because git runs inside `work` there. No test covers the stdio server being stopped during a clone.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:324-332 (head: drop(work); std::process::exit(128 + number))",
+          "src/cli.rs:781 (serve stdio wrapped in until_interrupted)",
+          "src/mcp.rs:532-537 (serve_stdio holds only RunningService; handlers run in rmcp-spawned tasks, not verified inside the worktree)",
+          "src/repos/git.rs:427-434 (git is killed only by Group::drop)",
+          "diff hunk @@ -299,22 +299,38 @@ src/cli.rs: base used bail!, which returned through main and dropped the runtime"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/service.rs:411-431",
+        "severity": "WARNING",
+        "claim": "claim_clones_dir races with itself. Two clones of different repositories run under different op locks: two MCP tool calls in one server, or two CLI processes. Both can pass the `marker.is_file()` check on a new repos folder. The first then writes .schemacard-clones (and creates its `<id>/` parent). The second runs read_dir, sees that entry (only GIT_SETTINGS_DIR is exempt) and fails with 'the repos folder holds files schemacard did not make'. So a legitimate first clone fails spuriously in a folder schemacard itself made.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:412-421 (check-then-read_dir without a lock; the marker and `<id>` folders count as foreign)",
+          "src/repos/service.rs:162-163,194-196 (op lock is per repository id; claim runs before create_private_dir(parent))"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/mcp.rs:226-236",
+        "severity": "WARNING",
+        "claim": "respond_repo replaces every substring that equals the clones directory's spelling. With a relative store path (`--db catalog.db`), Paths::repos_dir is Path::new(\"\").join(\"repos\") = \"repos\". Every repo tool error then gets mangled: 'repository models has no current clone' becomes '<repos folder>itory models has no current clone', and 'code repositories are not available' is mangled the same way. Errors from this hunk become unreadable without any path being hidden. Replacement is not anchored to path boundaries, and no test uses a relative directory.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:228,235 (text.replace(dir.to_string_lossy(), ...))",
+          "src/cli.rs:368-376 (default repos dir = db.parent().join(\"repos\"))",
+          "src/repos/service.rs:253 (error text 'repository {name} has no current clone')"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/files.rs:213-261",
+        "severity": "WARNING",
+        "claim": "A search can still report a partial result as complete. clone_repo removes the old clone with remove_dir_all (service.rs:226-228) while read_clone holds no lock. read_dir of a folder whose subfolders were already deleted returns the remaining entries without an error. If the walk lists a folder after a subtree is gone, and reads the remaining files before they are deleted, it returns Ok with files_capped=false and the subtree missing. The new error-on-IO handling narrows this window but does not close it. A check that the clone is still current after the search would close it. No test covers this.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/repos/files.rs:225-229",
+          "src/repos/service.rs:226-228",
+          "src/mcp.rs:248-256 (no lock against a refresh during the read)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/files.rs:231-253",
+        "severity": "WARNING",
+        "claim": "A capped search does not cover the first files by name across folders. The walk takes a folder's own files before any of its subfolders. Example: a root with MAX_SEARCH_FILES files named z00000.txt and later, plus a folder a/ holding hit.txt. The root files fill the cap, and a/hit.txt is never searched, although 'a/hit.txt' sorts before 'z00000.txt' in the path order the result uses (files.sort()). The acceptance says 'a capped search covers the first files by name'. The cap test (files.rs:436-442) uses a single folder and checks only the count, so it cannot catch this.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/files.rs:233-253 (files pushed before folders are descended)",
+          "src/repos/files.rs:255 (final order is the full path sort)",
+          "src/repos/files.rs:436-442"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/repos/files.rs:216",
+        "severity": "SUGGESTION",
+        "claim": "Every IO failure in search now becomes 'the clone changed while it was searched; search again', including one unrelated to a refresh (EMFILE, EACCES, EIO). The caller is told to retry a search that will fail the same way, and the real cause is lost.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/files.rs:216,220,226,229,241,257,261 (map_err(|_| changed()))"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "tests/repos.rs:440-445",
+        "severity": "SUGGESTION",
+        "claim": "Parts of the acceptance have no externally observable test. SIGHUP and SIGQUIT, both newly handled, are not tested. Neither is the exit code 131 for SIGQUIT, a signal inherited as ignored staying ignored, the stdio server being stopped during a clone (see F1), or a refresh that waited on a failed refresh getting that failure while a usable clone exists (the service.rs:168-170 change). The existing test a_failed_refresh_leaves_the_clone_for_others uses max_age=MAX, so it passes with or without the change.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/repos.rs:442 (only -INT and -TERM)",
+          "src/cli.rs:302,309 (SIGQUIT added)",
+          "src/repos/service.rs:168-170",
+          "src/repos/service.rs:813-832"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/mcp.rs:221-239",
+        "severity": "SUGGESTION",
+        "claim": "Redaction covers only the lossy and canonical spellings of the clones directory. A server path in another form is still returned: for example a path git prints quoted with octal escapes for non-ASCII bytes, or a Debug-formatted path. Nothing stops a server disk path outside the clones directory from reaching an error either. The acceptance says MCP repository tools never return a server disk path in errors, and nothing beyond the one test case backs that up.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/mcp.rs:228-236",
+          "tests/mcp.rs:432-444 (single ASCII tempdir case)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff /tmp/claude-1000/s/121839557513/scratchpad/fix5.diff in full",
+      "Read src/cli.rs:230-430 (until_interrupted, stop_after_signal, Paths::repos_dir, repos_with) and the call sites at lines 490 and 781",
+      "Read src/repos/service.rs:120-479 (clone_repo shared/failure logic, remove_orphans name comparison, claim_clones_dir, remove_folder) and tests at 775-849",
+      "Read src/repos/files.rs in full (is_git, resolve, list_folder, search, tests)",
+      "Read src/mcp.rs:180-370 (respond_repo, read_clone, repository tools) and grepped serve_stdio at 532-537",
+      "Grepped src/repos/git.rs for Group/killpg/kill_on_drop (Group::drop kills synchronously)",
+      "Grepped tests/ for signal coverage",
+      "rmcp internals (spawned handler tasks) not inspected: they are outside the worktree; F1 is inferential on that point",
+      "No commands were run (no build, no tests)"
+    ]
+  }
+}

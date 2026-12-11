@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f6612840ec8cc71b1cba24f7c87e6fc389dcb1d7",
+    "head": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+    "diff_sha256": "a89f5d003606310ffd1fdf0a4a158dc7adf6a42ac2f04e0bc160dfbab80801a8",
+    "paths": [
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli/repo.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs",
+      "src/store/repos.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f6612840ec8cc71b1cba24f7c87e6fc389dcb1d7",
+      "head": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+      "diff_sha256": "a89f5d003606310ffd1fdf0a4a158dc7adf6a42ac2f04e0bc160dfbab80801a8"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli/repo.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs",
+        "src/store/repos.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/service.rs:276-310",
+        "severity": "WARNING",
+        "claim": "The orphan sweep deletes every child of every directory with a numeric name directly under the clones directory unless that child is the recorded current clone. The clones directory can be set by the user with --repos-dir or SCHEMACARD_REPOS_DIR, or defaults to repos/ beside a possibly relative --db that is made absolute from the current directory. If it points at an existing folder that has numerically named subfolders (for example 2024/), the daily `repo check` (and `repo check <name>`, which also calls remove_idle) recursively deletes that user data. `repo remove` likewise runs remove_dir_all on <clones_dir>/<id> (service.rs:320). Nothing checks that the folder was created by schemacard, for example with a marker file or the name pattern <millis>-<u32> that clone_repo uses. Deletion of the user's own files is irreversible.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:282-307 deletes every non-current child of any numeric entry",
+          "src/repos/service.rs:320 remove_dir_all(clones_dir.join(id))",
+          "src/cli.rs:63-65 and src/cli.rs:294-302 clones dir is user-configurable",
+          "src/cli/repo.rs:151-156 remove_idle runs on every repo check",
+          "src/repos/service.rs:51 relative dir made absolute against cwd"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/service.rs:324-340",
+        "severity": "WARNING",
+        "claim": "remove_folder and inside_clones_dir only compare paths as text (starts_with, no '..'), and do not resolve symbolic links. In remove_orphans, read_dir(entry.path()) follows a symlinked numeric entry such as <clones_dir>/5 -> /elsewhere, and remove_folder then runs remove_dir_all on <clones_dir>/5/<child>. That removes /elsewhere/<child>, which lies outside the clones directory. A tampered stored clone_path that goes through such a symlink passes the same check. This contradicts the acceptance item 'nothing outside the clones directory is ever deleted' and the doc comment's claim that a tampered store cannot point the removal elsewhere. The trigger needs a symlink inside the clones directory, so it is a WARNING.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:298-303 read_dir on a possibly symlinked entry then remove_folder on its children",
+          "src/repos/service.rs:324-330 lexical-only containment check",
+          "src/repos/service.rs:332-333 doc comment promise"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/service.rs:276-310",
+        "severity": "WARNING",
+        "claim": "The orphan sweep reads the clone records once (line 280) before its loop, and its op_lock protects only within one process. (1) In one process, a clone_repo that finishes after line 280 but before the try_lock at line 291 has its new, recorded folder deleted, because it differs from the stale 'current' path. (2) Across processes, the daily `repo check` (cron) running beside `repo clone` or a server process gets its own lock map, so try_lock always succeeds. It can delete a clone folder that is still being written. In the sequence 'snapshot old path P0 -> other process records P1 and removes P0 -> sweep removes P1', the store is left pointing at a missing folder and both the old and the new clone are gone. The spec's non-goal is sharing operations across processes, not destroying another process's clone. Risk 4 (concurrency) is named in the Risk line.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:280 records snapshot before the loop",
+          "src/repos/service.rs:290-293 in-process try_lock only",
+          "src/repos/service.rs:192-199 clone_repo records the new path then removes the old one",
+          "docs/playbook/works/repo-sources/spec.md:25 only sharing across processes is out of scope"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/service.rs:156-206",
+        "severity": "WARNING",
+        "claim": "A failure is not shared between concurrent requests. last_done is set only on success (line 200), so every request that waited on a failed clone gets the lock and starts its own clone in turn. With N requests at the same time against a host that stops answering, the clone runs N times in a row and the last caller waits up to N x 5 minutes. This weakens the acceptance item that concurrent requests share one operation. The CLI cannot reach this yet (one request per process). Multi-request callers such as the U4 MCP tools would.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:163 shared requires last_done >= asked",
+          "src/repos/service.rs:180-184 error returns before line 200 updates last_done",
+          "src/repos/service.rs:162 no usable clone -> falls through to a new clone"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/service.rs:233-249",
+        "severity": "SUGGESTION",
+        "claim": "mark_studied checks only that a clone record exists and that its URL and branch match. It does not use usable_clone, so it accepts a record whose folder is missing or outside the clones directory, for example after the deletion in F3 or an external removal. current_clone refuses the same state. Using usable_clone would make 'refused without a clone' hold for the folder as well as the record.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:235-242 record-only checks",
+          "src/repos/service.rs:210-217 usable_clone also checks inside_clones_dir and is_dir"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/121839557513/scratchpad/u3.diff",
+      "Read src/repos/service.rs:150-341 in the worktree (clone_repo, usable_clone, mark_studied, remove_idle, remove_orphans, remove, inside_clones_dir, remove_folder)",
+      "Read src/repos/git.rs:90-199 (isolated git command, lowSpeedLimit, kill_on_drop) and the new shallow_clone/folder_size hunk",
+      "Read src/cli.rs:55-74 and 285-330 (repos_dir default and override, Repos construction)",
+      "Read src/cli/repo.rs:110-177 (check calls remove_idle; clone and remove commands)",
+      "Read src/store/repos.rs schema lines 15-38 and the new record_clone/clear_clone/touch_clone/idle_clones/clone_age_seconds/mark_studied; store.rs now() uses the same strftime format as idle_clones",
+      "Read docs/playbook/works/repo-sources/spec.md:1-51 for acceptance and out-of-scope",
+      "Not run: cargo fmt, clippy, cargo test (reviewer may not run commands)"
+    ]
+  }
+}

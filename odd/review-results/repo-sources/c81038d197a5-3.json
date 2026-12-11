@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "83dbe702d3464cb3948a9809a328b052a532f2f8",
+    "head": "c81038d197a55df2f639d8c914039758f0a2e22f",
+    "diff_sha256": "b9c86962435b1a072856bb0c772214248de21fa7c3b47314220c361492aca2c7",
+    "paths": [
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli.rs",
+      "src/mcp.rs",
+      "src/store.rs",
+      "src/store/links.rs",
+      "tests/cli.rs",
+      "tests/mcp.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "83dbe702d3464cb3948a9809a328b052a532f2f8",
+      "head": "c81038d197a55df2f639d8c914039758f0a2e22f",
+      "diff_sha256": "b9c86962435b1a072856bb0c772214248de21fa7c3b47314220c361492aca2c7"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli.rs",
+        "src/mcp.rs",
+        "src/store.rs",
+        "src/store/links.rs",
+        "tests/cli.rs",
+        "tests/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store/links.rs:329-354",
+        "severity": "WARNING",
+        "claim": "When an agent calls link_code on a confirmed link, the confirmed row's text is kept, but insert_evidence still attaches the agent's unreviewed evidence to that confirmed link at once (line 354 runs on every branch). If the reviewer rejects the proposal, review_link (confirmed, true, false) only clears proposal/proposal_author/proposal_at and the evidence stays. describe_table (links_of) then shows the confirmed link with evidence nobody reviewed, and nothing marks which items belong to the dropped proposal. So a confirmed link's content still changes without review.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:329-336 confirmed branch only sets proposal columns",
+          "src/store/links.rs:354 insert_evidence(&tx, Owner::Link(id), evidence) runs after the match for every status",
+          "diff u5.diff lines 817-822: the reject-proposal UPDATE leaves the evidence rows alone",
+          "src/store/links.rs:462-463 links_of returns every non-discarded link with all its evidence"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/store/links.rs:329-336",
+        "severity": "WARNING",
+        "claim": "A rejected proposal on a confirmed link leaves no record. The same agent text with the same evidence can be proposed again right away and comes back for review each time. A second agent's proposal also silently replaces a pending one (UPDATE proposal = ?2 with no check). Descriptions (rejected-text memory) and discarded links both refuse a repeat without new evidence, so this path is the one place an agent can re-submit forever.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:329-336 has no fingerprint or has_new check, unlike the discarded branch at 337-343",
+          "diff u5.diff lines 817-822: rejecting the proposal sets proposal columns to NULL and keeps no history"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/store/links.rs:466-507",
+        "severity": "SUGGESTION",
+        "claim": "The proposal_author column is stored but never read. links_where selects l.author (the confirmed link's author), and the CLI's 'confirmed; new text proposed' line shows no author. A reviewer cannot see which agent proposed the replacement text.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:466-507 SELECT list has l.author and l.proposal but not l.proposal_author",
+          "diff u5.diff lines 76-84: CLI output for a pending proposal prints no author"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/mcp.rs:505-573",
+        "severity": "SUGGESTION",
+        "claim": "link_code and propose_description are sync tool handlers. They now do clone filesystem IO inline on the async runtime: canonicalize, plus read_file of up to 256 KiB for each of up to 20 code evidence items. The existing clone-read tools move this work off the async threads with read_clone/spawn_blocking.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:290-307 read_clone runs clone reads in spawn_blocking 'off the async threads'",
+          "src/mcp.rs:505-512 and 541-543 call current_clone, files::resolve and files::read_file directly in sync fns"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/cli.rs:771-796",
+        "severity": "SUGGESTION",
+        "claim": "review list prints agent-supplied link explanations, pending proposals and evidence notes to the terminal as raw text, with no control-character filtering. The agent-written fields that reach the reviewer's terminal now include links and notes, not only proposal text, which was already printed raw.",
+        "evidence_class": "inferential",
+        "causal_disposition": "worsened",
+        "proof_refs": [
+          "diff u5.diff lines 74-99 and 133-153: l.explanation, proposal and e.note interpolated into outln! unmodified",
+          "src/cli.rs:758-766 pre-existing raw p.text output"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/store/links.rs:322-328",
+        "severity": "SUGGESTION",
+        "claim": "Updating an inferred link replaces body and author with the new agent's, but keeps the earlier agent's evidence attached. Repeated citations are stored again as duplicate rows, which the store test confirms by expecting 3 evidence items after re-citing code(1). The evidence shown for a link may then back a different explanation by a different author.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:322-328 UPDATE body/author only",
+          "src/store/links.rs:354 evidence appended unconditionally",
+          "diff u5.diff line 1016 asserts evidence.len() == 3 after a duplicate code(1)"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/store.rs:23",
+        "severity": "SUGGESTION",
+        "claim": "No test opens a populated schema-2 store (one with existing descriptions, including rejected ones) and checks it upgrades to schema 3 in place, nor that v0.1 rejected texts are then refused without evidence. The upgrade tests that exist start from version 1 with an empty schema and only check user_version.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/store.rs:23 MIGRATIONS gains links::MIGRATION_3",
+          "src/store/repos.rs:517-538 the only upgrade test starts from MIGRATION_1 with no data"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full candidate diff /tmp/claude-1000/s/121839557513/scratchpad/u5.diff",
+      "src/store.rs: init/migrate (BEGIN IMMEDIATE, per-migration user_version), objects/descriptions schema (soft drop via dropped_at, so no cascade loss on sync), review(), propose_description, object_ref",
+      "src/store/links.rs: migration 3, link_code branches, propose_description_with_evidence, review_link, links_where",
+      "src/mcp.rs: respond_repo, read_clone, link_code, evidence validation, mark_repo_studied",
+      "src/repos/files.rs: resolve and read_file (path normalization, 256 KiB limit, line count)",
+      "src/repos/service.rs: current_clone",
+      "src/cli.rs: review list/approve/reject and review_id parsing",
+      "src/store/repos.rs: upgrade tests",
+      "Nothing was run (no build, test or clippy); every finding comes from reading the code only"
+    ]
+  }
+}

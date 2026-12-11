@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "de59cea3db48af416a9c556a9474b1dd8bf8c4fa",
+    "head": "2fd214de3785642dba59511bb97778e5db0b7f42",
+    "diff_sha256": "fdfa06b263dd2b0a8923b04c79a38bf713de0a02a6cc4447fb7f18dccf0de902",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/dbt-import/decisions.md",
+      "docs/playbook/works/dbt-import/spec.md",
+      "docs/playbook/works/fix-broken-pipe/decisions.md",
+      "docs/playbook/works/fix-broken-pipe/spec.md",
+      "docs/playbook/works/forge-apis/decisions.md",
+      "docs/playbook/works/forge-apis/spec.md",
+      "docs/playbook/works/repo-sources/decisions.md",
+      "docs/playbook/works/repo-sources/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git diff --name-only de59cea3db48af416a9c556a9474b1dd8bf8c4fa 2fd214de3785642dba59511bb97778e5db0b7f42",
+        "result": "pass",
+        "output": "docs/playbook/README.md docs/playbook/works/dbt-import/decisions.md docs/playbook/works/dbt-import/spec.md docs/playbook/works/fix-broken-pipe/decisions.md docs/playbook/works/fix-broken-pipe/spec.md docs/playbook/works/forge-apis/decisions.md docs/playbook/works/forge-apis/spec.md docs/playbook/works/repo-sources/decisions.md docs/playbook/works/repo-sources/spec.md (all under docs/playbook)"
+      },
+      {
+        "command": "sh check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 66 decisions"
+      }
+    ]
+  }
+}

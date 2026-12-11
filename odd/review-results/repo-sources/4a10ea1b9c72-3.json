@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+    "head": "4a10ea1b9c7242c540acba2a7374ac66d6673917",
+    "diff_sha256": "9b1f347e43fbdae66759b9729480b88d9e929ea92af3883db85b1d22c142d50f",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "src/repos/git.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+      "head": "4a10ea1b9c7242c540acba2a7374ac66d6673917",
+      "diff_sha256": "9b1f347e43fbdae66759b9729480b88d9e929ea92af3883db85b1d22c142d50f"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "src/repos/git.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:118-128",
+        "severity": "CRITICAL",
+        "claim": "On Windows, every Git::command call now fails, so repo test, check and clone stop working on a platform the project ships. Git::new makes config_dir absolute with std::path::absolute (line 76). On Windows that gives a drive-letter path such as C:\\Users\\...\\repos. The new guard then bails on any ceiling whose text contains ':'. Every probe, shallow_clone and run_in goes through command(), so all of them return 'the repos folder ... must be an absolute path without ':''. The ':' rule is also the wrong separator on Windows, where git splits GIT_CEILING_DIRECTORIES on ';'. The accepted limitation ('refused when the path holds ':'') only makes sense for Unix. Before this change there was no guard and Windows ran git. CI does not catch this: on Windows it only runs cargo check (ci.yml msrv job), and a_relative_or_colon_repos_folder_cannot_lift_the_ceiling would panic at the unwrap on line 795 there.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:76 (std::path::absolute added; yields a drive-letter path on Windows)",
+          "src/repos/git.rs:123 (ceiling.to_str().is_none_or(|s| s.contains(':')) -> bail!, new in this diff)",
+          "src/repos/git.rs:109-110,192,269,493 (probe, clone_within and run_in all call command())",
+          ".github/workflows/release.yml:66 (x86_64-pc-windows-msvc built and shipped, run: true)",
+          ".github/workflows/ci.yml:48-59 (Windows only runs cargo check, never cargo test)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/git.rs:182-185",
+        "severity": "CRITICAL",
+        "claim": "Because process_group(0) moves git out of the terminal's foreground process group, Ctrl-C (or a SIGHUP passed on by the shell) on an interactive `schemacard repo clone` / `repo test` / `repo check` no longer reaches git. The CLI path installs no SIGINT handler, so the parent dies on the default action and no destructors run: neither Group::drop (killpg) nor kill_on_drop fires. The git clone and its git-remote-https helper, which holds the token in the GIT_CONFIG_* env, keep running as orphans. Only the parent enforced the time and size limits (clone_within loop), so the orphan clone has no limit on time or disk and writes to a dest folder nobody records or removes. Before this change git inherited the parent's process group and got the same SIGINT, and git clone cleans up its partial folder on SIGINT. This breaks the acceptance item 'a command stopped ... takes its transport helpers with it (no process left holding the token)' for the most common interactive stop. Possible fixes: handle Ctrl-C in the CLI and cancel the future, or keep git in the foreground group and kill helpers some other way.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:184-185 (#[cfg(unix)] cmd.process_group(0), added in this diff; base had none, so the child shared the CLI's process group)",
+          "src/cli/repo.rs:97-167 (Test/Check/Clone await the git futures with no signal handling)",
+          "grep tokio::signal / ctrl_c in src: only src/mcp.rs:429 (serve_http), none on the CLI repo path",
+          "src/repos/git.rs:295-311 (time and size limits enforced only by the parent loop)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/git.rs:348-361",
+        "severity": "WARNING",
+        "claim": "The SAFETY comment says the group's leader is 'not yet waited for', but that is not always true. In clone_within, on the timeout and size-limit paths (lines 300 and 306), `child.kill().await` kills the leader and reaps it before `bail!` drops Group, which then calls killpg(pid). If every group member is already gone at that point, the pid is free. If the kernel reuses it as the pgid of an unrelated process group, SIGKILL hits that group. In probe the leader is dropped with kill_on_drop before Group, and tokio's orphan reaper (on another worker thread in a multi-thread runtime) can reap it in between. The window is tiny and needs pid wraparound, so it is unlikely in practice, but the unsafe block's soundness argument is wrong. Safer: killpg first, then kill and wait the leader, for example by calling a group-kill method explicitly before child.kill().",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:300-301 and 306-307 (child.kill().await reaps the leader, then bail drops Group)",
+          "src/repos/git.rs:354-358 (SAFETY comment claims leader not yet waited for; killpg(pid, SIGKILL))"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/git.rs:455-462",
+        "severity": "WARNING",
+        "claim": "is_invisible_format is a short denylist that misses other invisible format characters. Unicode tag characters U+E0000..U+E007F, which are invisible and used to smuggle hidden ASCII, pass through to the user. So do U+180B..U+180D, U+034F, U+115F/U+1160/U+3164/U+FFA0 (Hangul fillers), U+17B4/U+17B5 and U+1D173..U+1D17A. A remote's error text, shown via Probe::Unreachable/CredentialRejected detail and the clone error, can still carry hidden content. This falls short of the acceptance item 'no ... zero-width characters'. The test only checks U+202E and U+2066. Filtering by Unicode general category Cf (plus Zl/Zp), or at least adding the tag block, would close the gap.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/git.rs:457-462 (ranges listed do not include U+E0000-E007F, U+180B-180D, U+034F, U+3164)",
+          "src/repos/git.rs:436-443 (only is_control or is_invisible_format are replaced)",
+          "src/repos/git.rs:782-786 (test covers only U+202E and U+2066)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/git.rs:123",
+        "severity": "WARNING",
+        "claim": "On Unix, the guard now also refuses any repos folder whose path is not valid UTF-8 (to_str() returns None, so is_none_or is true). That makes every git command fail with a message about ':' that does not match the cause. Before the change such paths worked. The acceptance only accepts refusing ':'. The error text should at least name the real cause; alternatively, check for b':' on the OsStr bytes instead.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:123 (ceiling.to_str().is_none_or(...) treats a non-UTF-8 path as refused)",
+          "src/repos/git.rs:124-127 (message says only 'absolute path without ':'')"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/repos/git.rs:853-881",
+        "severity": "SUGGESTION",
+        "claim": "The only test of the new group kill covers the probe timeout path. Three paths the acceptance names have no test: the clone timeout, the clone size limit (clone_within kill + Group drop), and a dropped or cancelled request future. A regression there, for example reordering group.done() or losing the Group on the clone path, would leave a token-holding helper behind and no test would fail. Add the same `ps`-based assertion after a clone stopped by CloneLimits{timeout} against the held-connection server, and after aborting a spawned probe/clone task.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:857-880 (only probe + Probe::Timeout exercised)",
+          "src/repos/git.rs:284,299-312 (clone paths using Group untested for leftover helpers)"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/repos/git.rs:813-851",
+        "severity": "SUGGESTION",
+        "claim": "a_redirect_is_not_followed can pass without testing anything: it checks only that the target was never reached and that the probe is not Connected. It never checks that git actually reached the redirector and received the 302. If git failed earlier for any other reason (spawn error, protocol refused, the ceiling guard), the test would still pass. Add a flag set in the redirector's accept loop and assert it is true.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:827-836 (redirector records nothing)",
+          "src/repos/git.rs:846-850 (assertions only on target not reached and not Connected)"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/repos/git.rs:793-809",
+        "severity": "SUGGESTION",
+        "claim": "This test creates relative-repos/.git-config/home in the process working directory, which is the crate root under cargo test. It removes that folder only after its asserts pass, so a failing assert leaves a stray folder in the source tree. The test also never shows that git honours the ceiling: the crate root is itself inside a git repository, so a `rev-parse --git-dir` that fails would be the observable proof. Use a tempdir as working directory or a drop guard for cleanup, and add the rev-parse check.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:794-795 (Git::new on a relative path; command() creates folders under cwd)",
+          "src/repos/git.rs:802-804 (remove_dir_all runs only after the asserts)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff /tmp/claude-1000/s/121839557513/scratchpad/u2fix2.diff (Cargo.lock, Cargo.toml, src/repos/git.rs hunks)",
+      "Read /home/labdrian/schemacard-worktrees/review-4a10ea1b9c72/src/repos/git.rs in full (command, probe, clone_within, Group, redact, is_invisible_format, run_in, tests)",
+      "Read /home/labdrian/schemacard-worktrees/review-4a10ea1b9c72/Cargo.toml header (edition 2024, rust-version 1.89; libc added for cfg(unix) only)",
+      "Read src/cli.rs:290-331 (repos_dir and Git::new caller, relative --repos-dir/--db path)",
+      "Read src/cli/repo.rs:90-177 (interactive Test/Check/Clone commands, no signal handling)",
+      "Read src/repos/service.rs:140-229 (clone_repo -> shallow_clone)",
+      "Read src/mcp.rs:410-434 (only ctrl_c handler is in serve_http)",
+      "Grep src for signal handling, process_group, run_in, Git::new callers",
+      "Read .github/workflows/ci.yml:40-74 and release.yml:55-94 (Windows shipped; Windows CI runs only cargo check)",
+      "No commands, builds or tests were run (reviewer contract: never run); all test behavior is not run"
+    ]
+  }
+}

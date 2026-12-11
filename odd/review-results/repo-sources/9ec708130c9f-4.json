@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "4ec8b1287678a561373c1fab4c32942a7386868e",
+    "head": "9ec708130c9f95b68b8e0da71d308a6fda0e7713",
+    "diff_sha256": "793c86d45a53a6ec77d03c9c43e6dfe1a46ba91fc5a6474d9995905fe7fe5f50",
+    "paths": [
+      "CHANGELOG.md",
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli.rs",
+      "src/cli/repo.rs",
+      "src/repos/mod.rs",
+      "src/store.rs",
+      "src/store/repos.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "4ec8b1287678a561373c1fab4c32942a7386868e",
+      "head": "9ec708130c9f95b68b8e0da71d308a6fda0e7713",
+      "diff_sha256": "793c86d45a53a6ec77d03c9c43e6dfe1a46ba91fc5a6474d9995905fe7fe5f50"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli.rs",
+        "src/cli/repo.rs",
+        "src/repos/mod.rs",
+        "src/store.rs",
+        "src/store/repos.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/mod.rs:104-115",
+        "severity": "SUGGESTION",
+        "claim": "remote_key misses some spellings of the same remote. If the host carries an explicit port ('https://github.com:443/Acme/Shop') or a 'www.' alias, it becomes a different key, and github.com path case-folding is then skipped. So `--url https://github.com:443/Acme/Shop --branch main` is accepted next to an existing `--github acme/shop --branch main`. The duplicate rule the commit is meant to enforce is bypassed and two rows follow one remote. A generic host whose paths ignore case (for example a self-hosted forge) also gets duplicates. That is a stated tradeoff, but it is not tested or documented as a limit.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/mod.rs:106-113 lowercases the host string including any ':port' and compares it to the literal 'github.com'/'bitbucket.org'",
+          "src/repos/mod.rs:167-173 check_https_url accepts an authority with a port"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/mod.rs:109",
+        "severity": "SUGGESTION",
+        "claim": "On generic hosts, remote_key drops a trailing '.git', so 'https://h/a' and 'https://h/a.git' count as the same remote. A plain HTTP git server can serve distinct repositories at both paths. There, `repo add` would wrongly refuse the second with 'already follows'. Nothing tests this, and the only workaround is to change the URL spelling.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/mod.rs:109 path.strip_suffix(\".git\") applied for every host",
+          "diff hunk src/repos/mod.rs test asserts remote_key(\"https://git.example.com/a.git\") == remote_key(\"https://GIT.example.com/a/\")"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "tests/repos.rs:373-397",
+        "severity": "SUGGESTION",
+        "claim": "a_duplicate_remote_is_refused_before_the_token_is_read checks that stderr contains 'already follows' and that no key file was created. It never asserts a non-zero exit status, so a regression that prints the message but still exits 0 would pass. The sibling tests in this diff do assert !out.status.success().",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/repos.rs:389-397 has no out.status assertion, unlike tests/repos.rs:423 and :448"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/store/repos.rs:169-189",
+        "severity": "SUGGESTION",
+        "claim": "The normalized duplicate rule is enforced only in application code. add_repo checks it inside a deferred transaction. The table's UNIQUE (url, branch) compares raw stored URLs, so it no longer backs the rule for equivalent spellings. Two concurrent `repo add` calls with different spellings of one remote are kept from both inserting only by SQLite WAL snapshot conflicts. The loser then gets a raw SQLite busy/locked error, not the 'already follows' message. Nothing tests this.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/repos.rs:173 self.conn.transaction() (deferred)",
+          "src/store/repos.rs:36 UNIQUE (url, branch) on raw url",
+          "src/store/repos.rs:146-158 same_remote compares keys in Rust"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff file /tmp/claude-1000/s/121839557513/scratchpad/u1fix.diff in full",
+      "Read /home/labdrian/schemacard-worktrees/review-9ec708130c9f/src/cli/repo.rs in full: duplicate check before key lookup and token read, read_token error no longer formats the path, short() is char-boundary safe",
+      "Read /home/labdrian/schemacard-worktrees/review-9ec708130c9f/src/repos/mod.rs lines 1-190: Location::generic normalization, remote_key, check_https_url",
+      "Read /home/labdrian/schemacard-worktrees/review-9ec708130c9f/src/store.rs lines 300-360 and grep of MIGRATIONS and migrate(): busy_timeout 5 s, then BEGIN IMMEDIATE, then user_version re-read under the lock, with ROLLBACK on error",
+      "Read /home/labdrian/schemacard-worktrees/review-9ec708130c9f/src/store/repos.rs lines 1-240: same_remote, repo_following, add_repo transaction",
+      "Grep of /home/labdrian/schemacard-worktrees/review-9ec708130c9f/src/crypto.rs warn_if_readable_by_others: it prints the path only when the file exists and is group/other readable, so a token mistaken for a path is not echoed",
+      "Grep of /home/labdrian/schemacard-worktrees/review-9ec708130c9f/tests helpers: run_with_key, TOKEN, stderr and path exist",
+      "CHANGELOG.md, spec.md and the src/cli.rs message and help changes: reviewed in the diff; spec wording matches the 'a token needs --username' rule in src/cli/repo.rs:122-124",
+      "No commands were run: cargo test, clippy and fmt were not run"
+    ]
+  }
+}

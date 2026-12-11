@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "2fd214de3785642dba59511bb97778e5db0b7f42",
+    "head": "984e0f420a7a4190eef4a687e6a06cacda7f8ea0",
+    "diff_sha256": "d500750c781c0559dbc61febb66389cdbc968aefcc8a470c79d76216358bf96e",
+    "paths": [
+      "CHANGELOG.md",
+      "docs/playbook/works/fix-broken-pipe/spec.md",
+      "src/cli.rs",
+      "src/lib.rs",
+      "tests/cli.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "2fd214de3785642dba59511bb97778e5db0b7f42",
+      "head": "984e0f420a7a4190eef4a687e6a06cacda7f8ea0",
+      "diff_sha256": "d500750c781c0559dbc61febb66389cdbc968aefcc8a470c79d76216358bf96e"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "docs/playbook/works/fix-broken-pipe/spec.md",
+        "src/cli.rs",
+        "src/lib.rs",
+        "tests/cli.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:544-566",
+        "severity": "WARNING",
+        "claim": "In `sync`, the success line for each source is now written with `outln!`, whose `?` returns from `sync` as soon as the write fails with a broken pipe. Two things are lost: the remaining sources are never synced, and the `failed > 0` bail never runs. `main` then maps the BrokenPipe to ExitCode::SUCCESS. Concrete failure: with sources A, B and C, if A fails to sync (its error goes to stderr), B succeeds and stdout is `| grep -q B` or `| head -1` whose reader has exited, the write for B returns EPIPE. The process exits 0 even though A failed and C was never attempted. Before this change the `println!` panicked, so the exit status was 101 and the failure was still visible, for example under `set -o pipefail`. For this command, which changes data, the spec's rule (exit 0 on a closed pipe) hides a real sync failure. A fix: on a write error, keep syncing (or stop) but still report `failed`, or let only commands without side effects treat BrokenPipe as success.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk @@ -522,9 +544,15 @@ (println! -> outln! inside the sync loop)",
+          "diff hunk @@ -217,6 +226,9 @@ (Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS)",
+          "src/cli.rs:563-565 bail on failed > 0 is skipped by the early return"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli.rs:231-245",
+        "severity": "WARNING",
+        "claim": "`is_broken_pipe` walks the whole anyhow chain of every error that `run` returns, not only errors from stdout writes. So any BrokenPipe io::Error from another source now exits 0 and prints nothing. `serve --stdio` is the clearest case: `mcp::serve_stdio` propagates rmcp transport errors with `?`, and stdio traffic is exactly where the peer can close the pipe. That path used to print `error: ...` and exit 1. It now exits 0 with no message, which changes the behavior of `serve`, a command the spec puts out of scope. Whether rmcp exposes the io::Error in its `source()` chain was not verified. The check could be limited to errors raised by `outln!`, for example by tagging them with a marker type that `main` matches.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/cli.rs:239-245 e.chain().any(... BrokenPipe)",
+          "src/mcp.rs:330-337 serve_stdio propagates transport errors with ?",
+          "src/cli.rs:443 Command::Serve(args) => serve(&paths, args).await?"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "tests/cli.rs:207-234",
+        "severity": "SUGGESTION",
+        "claim": "The new test closes the reader before the child starts, so only a failing first write is covered. The real `| head -1` case, where some lines are written and then a later write gets EPIPE, is not tested. Neither are the sync and mutating paths (F1), nor that partial output reaches the reader. A test that reads one line and then drops the reader for a command with several lines of output (`describe orders`, or `sync` with two sources) would cover the mid-stream path and pin down the sync exit-status contract.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/cli.rs:217-218 reader dropped before spawn"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/121839557513/scratchpad/bp.diff (the path named in the prompt)",
+      "Read /home/labdrian/schemacard-worktrees/review-984e0f420a7a/src/cli.rs lines 200-718 (main, is_broken_pipe, run, source, sync, review, serve)",
+      "Read /home/labdrian/schemacard-worktrees/review-984e0f420a7a/src/mcp.rs lines 325-354 (serve_stdio error propagation)",
+      "Read /home/labdrian/schemacard-worktrees/review-984e0f420a7a/src/main.rs (bin target has no println!, outside the lib-level deny)",
+      "Read /home/labdrian/schemacard-worktrees/review-984e0f420a7a/tests/cli.rs lines 1-110 and the new test hunk",
+      "Grep for print!/println!/stdout/rust-version/BrokenPipe in src, tests and Cargo.toml: rust-version 1.89 covers std::io::pipe (stable since 1.87); no print!/println! is left in src",
+      "No secrets, permission, path-escape, exec or network changes found, which matches `Risk: none`",
+      "Not run: cargo fmt, clippy, test (the reviewer does not execute)"
+    ]
+  }
+}

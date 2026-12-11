@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f202417567fcbe23e822e03f170d058a97619ad6",
+    "head": "83dbe702d3464cb3948a9809a328b052a532f2f8",
+    "diff_sha256": "9c50224ac41bd899238b7285d1a67ff1370fd776e58e6a75bafa39f3ed4ad88e",
+    "paths": [
+      "src/cli.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs",
+      "src/store.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f202417567fcbe23e822e03f170d058a97619ad6",
+      "head": "83dbe702d3464cb3948a9809a328b052a532f2f8",
+      "diff_sha256": "9c50224ac41bd899238b7285d1a67ff1370fd776e58e6a75bafa39f3ed4ad88e"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs",
+        "src/store.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:405-419",
+        "severity": "WARNING",
+        "claim": "kill_running_commands copies LIVE_GROUPS once and then lets stop_after_signal reach exit(). Nothing stops the runtime's other worker threads from starting new git commands in that time. Two kinds of git escape the kill. First, git that a concurrent tool call spawns after the copy, for example a clone_repo for another repo that was waiting on the CLAIM mutex or busy in self.auth(). Second, git that has already been spawned but is not yet in the list, because Group::of only pushes the pid after cmd.spawn() returns. Both survive exit() in their own process group, carrying the token as GIT_CONFIG_VALUE_n 'Authorization: Basic ...'. They keep running until the clone ends, the 5-minute timeout hits, or http.lowSpeedTime (30 s) stops a stalled transfer. Possible fix: set a 'stopping' flag under the LIVE_GROUPS lock in kill_running_commands. Group::of then kills any group it registers once that flag is set, and the spawn path checks the flag before it spawns.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:405-410 (snapshot via live_groups().clone(), then lock released)",
+          "src/repos/git.rs:413-419 (registration happens after spawn)",
+          "src/repos/git.rs:199-200 and 295-296 (spawn then Group::of)",
+          "src/cli.rs:328-335 (kill then eprintln then exit, no runtime stop)",
+          "src/repos/git.rs:165-181 (token carried in the git env)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/git.rs:432-453",
+        "severity": "SUGGESTION",
+        "claim": "A pid stays in LIVE_GROUPS after its leader has been reaped and until group.done() runs. In clone_within, child.wait() reaps the leader at line 324 and group.done() follows at line 341. In probe, output_of reaps it (lines 203/211) and done() follows at line 213. kill_running_commands now runs on another thread at any moment, so it can killpg a group whose leader is gone. If that group is empty and its id has been reused, an unrelated process group gets SIGKILL. The SAFETY comment assumes this can only happen 'within this call', which no longer holds now that the kill comes from another thread. A pid wrap is very unlikely in that window.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:322-341",
+          "src/repos/git.rs:203-213",
+          "src/repos/git.rs:440-447 (SAFETY rationale)",
+          "src/repos/git.rs:405-410"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/mcp.rs:628-643",
+        "severity": "WARNING",
+        "claim": "The HTTP transport only listens for Ctrl-C (graceful shutdown) and never calls kill_running_commands. A SIGTERM, SIGHUP or SIGQUIT to 'serve --http' takes the default action and ends the process. Any git a tool call started then lives on in its own process group, still holding the token. This change does not cover this path.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/mcp.rs:636-641",
+          "src/cli.rs:782-786 (only stdio is wrapped in until_interrupted)",
+          "src/repos/git.rs:186-189 (process_group(0))"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/service.rs:411-435",
+        "severity": "WARNING",
+        "claim": "The CLAIM mutex is local to one process, so two processes still race on a fresh repos folder, for example 'repo clone' and a running server. B finds the marker missing, A writes the marker, then B's read_dir sees OWNER_MARKER as a foreign entry and fails with 'holds files schemacard did not make'. If the foreign check also accepted OWNER_MARKER (as it already does GIT_SETTINGS_DIR), both the in-process and cross-process races would go away.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/service.rs:414-415 (static per-process Mutex)",
+          "src/repos/service.rs:416-425 (marker check, then read_dir where any entry except GIT_SETTINGS_DIR counts as foreign)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/service.rs:411-415",
+        "severity": "WARNING",
+        "claim": "No test checks acceptance item 2 (two first clones of different repositories in one process both succeed on a fresh repos folder). The diff adds only the server-signal test. The existing waiting_requests_share_a_failure test clones a single repo that is meant to fail, and it never runs against a folder without the marker under concurrency. Nothing catches the fix being reverted.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff: tests/repos.rs adds only a_stopped_server_leaves_no_git_behind",
+          "src/repos/service.rs:786-812 (the only concurrent clone test: one repo, a failure)"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/store.rs:336-353",
+        "severity": "WARNING",
+        "claim": "No test covers the new WAL retry loop (acceptance item 3: opening a store while another process opens or upgrades it). The wait bound is also unclear. Every attempt can spend the full busy_timeout (5 s) when SQLite does call the busy handler, and the loop only checks elapsed time between attempts. The worst case is close to 10 s, not the 'about 5 s' the acceptance states. Only SQLITE_BUSY is retried, while the comment says 'locked'. SQLITE_LOCKED (DatabaseLocked) still fails at once, which is likely right for a separate process but is not documented or tested.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:337 (busy_timeout 5 s)",
+          "src/store.rs:341-353 (retry loop, elapsed checked only between attempts)",
+          "no test in the diff touches Store::init concurrency"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "tests/repos.rs:449-511",
+        "severity": "SUGGESTION",
+        "claim": "The new server test sends only SIGTERM and registers the repo without a token. The acceptance names SIGINT, SIGHUP and SIGQUIT for the stdio server as well, and the defect being fixed is git holding the token. The test is also timing-based (a 300 ms sleep before the ps check, and ps matching on the URL), which could give a false pass if git were left running but its args changed. Running the test once per signal and configuring a token would bring it in line with the acceptance.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/repos.rs: kill -TERM only, expects exit code 143",
+          "tests/repos.rs: 'repo add served --url ... --branch main' with no token",
+          "tests/repos.rs: sleep(300ms) then !running(&url)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff file /tmp/claude-1000/s/121839557513/scratchpad/fix6.diff in full",
+      "src/repos/git.rs:150-480 (command env with token, probe, clone_within, Group, LIVE_GROUPS, Drop) and 570-608 (run_in spawns without a Group and without auth)",
+      "src/cli.rs:260-349 (until_interrupted, stop_after_signal) and 756-800 (serve: stdio wrapped, http not)",
+      "src/mcp.rs:626-643 (serve_http graceful shutdown on Ctrl-C only)",
+      "src/repos/service.rs:185-204 (claim before clone), 395-455 (claim_clones_dir with CLAIM mutex), 786-812 (concurrent test); searched for retry logic (none)",
+      "src/store.rs:300-362 (open, init, WAL retry loop)",
+      "Searched tests/*.rs, src/store.rs and src/repos/service.rs for concurrency tests",
+      "No commands were run (review only: nothing built, tested or executed)"
+    ]
+  }
+}

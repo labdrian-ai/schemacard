@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+    "head": "4a10ea1b9c7242c540acba2a7374ac66d6673917",
+    "diff_sha256": "9b1f347e43fbdae66759b9729480b88d9e929ea92af3883db85b1d22c142d50f",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "src/repos/git.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+      "head": "4a10ea1b9c7242c540acba2a7374ac66d6673917",
+      "diff_sha256": "9b1f347e43fbdae66759b9729480b88d9e929ea92af3883db85b1d22c142d50f"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "src/repos/git.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:182-185",
+        "severity": "CRITICAL",
+        "claim": "cmd.process_group(0) moves git and its transport helpers out of the terminal's foreground process group. Before this change, pressing Ctrl-C (SIGINT) or closing the terminal (SIGHUP) during `schemacard repo clone`, `repo test`, `repo check` or a stdio MCP session also signalled git and git-remote-https, because they shared the caller's group. Now only schemacard receives the signal. The CLI installs no SIGINT handler: cli.rs main uses runtime.block_on, and ctrl_c is handled only in mcp.rs serve_http. So schemacard dies without running destructors, and neither kill_on_drop nor Group::drop runs. The orphaned git clone keeps running with the Basic token in its environment (GIT_CONFIG_VALUE_n, http.extraHeader). The 5-minute and 1 GiB limits that the parent enforced in clone_within are gone, so the clone runs to completion, limited only by http.lowSpeedLimit/lowSpeedTime. It writes into repos/<id>/<millis>-<rand>, a folder that is never recorded. This is a new path to the outcome the acceptance rules out ('no process left holding the token').",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk @@ -163,6 +179,10 @@ adds `#[cfg(unix)] cmd.process_group(0);` (src/repos/git.rs:184-185)",
+          "src/repos/git.rs:161-176 puts the Authorization header in the child's GIT_CONFIG_VALUE_n env",
+          "src/repos/git.rs:295-311 enforces the timeout and size limit only from the parent's loop",
+          "src/mcp.rs:429 is the only tokio::signal::ctrl_c in src; src/cli.rs:257 runs the CLI via runtime.block_on with no signal handler",
+          "src/cli/repo.rs:162-166 interactive `repo clone` path reaching Repos::clone_repo -> Git::shallow_clone (src/repos/service.rs:180-184)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/git.rs:348-362",
+        "severity": "WARNING",
+        "claim": "The SAFETY argument of Group::drop ('its leader not yet waited for, so the id cannot belong to anyone else') does not hold. On the clone timeout and size-limit paths, `child.kill().await` (src/repos/git.rs:300 and 306) kills and reaps the leader before `bail!` drops Group, which then calls killpg on a pid that is already reaped. On the probe timeout path (line 198), the Child inside the dropped timeout future is dropped first; kill_on_drop then hands it to tokio's orphan reaper, which can reap it on another worker before Group drops. If no helper is still alive in the group, the number is free to be reused. A concurrent git command started by this same process gets pgid == pid through process_group(0), so a reused number can be a live group, and the SIGKILL can hit an unrelated concurrent clone or probe. The window is small, but the invariant the unsafe block relies on is false. Fix: call killpg before child.kill(), or drop Group before the Child is dropped or reaped.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:300 `let _ = child.kill().await;` then line 301 bail! drops `group` (declared line 284) after the leader is reaped",
+          "src/repos/git.rs:197-198 Child moved into wait_with_output future, dropped on timeout before `group` (line 196)",
+          "src/repos/git.rs:354-356 SAFETY comment claims the leader was not waited for"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/git.rs:455-462",
+        "severity": "WARNING",
+        "claim": "is_invisible_format is meant to remove every zero-width and invisible character the acceptance names, but it misses invisible format and filler characters a remote can echo into stderr: the Unicode tag block U+E0000-U+E007F (invisible, used to smuggle hidden ASCII text), variation selectors U+FE00-U+FE0F and U+E0100-U+E01EF, U+034F COMBINING GRAPHEME JOINER, the Hangul fillers U+115F, U+1160 and U+3164, and the musical format controls U+1D173-U+1D17A. They pass through redact into Probe details and clone error messages that are shown to users and to MCP clients.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:457-462 match arms list only U+00AD, U+061C, U+180E, U+200B-200F, U+2028-202E, U+2060-206F, U+FEFF, U+FFF9-FFFB",
+          "src/repos/git.rs:218 and 315 route remote stderr through redact into user-visible detail"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/git.rs:123-128",
+        "severity": "SUGGESTION",
+        "claim": "The ceiling guard also rejects any repos folder whose path is not valid UTF-8 (`to_str().is_none_or(...)`). Every git command, including probe, now fails with a misleading message ('must be an absolute path without ':''). Such paths worked before. The accepted limit only covers ':'.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk @@ -110,6 +113,19 @@ adds `ceiling.to_str().is_none_or(|s| s.contains(':'))` with bail!"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/git.rs:792-809",
+        "severity": "SUGGESTION",
+        "claim": "The test a_relative_or_colon_repos_folder_cannot_lift_the_ceiling creates `relative-repos/.git-config/home` (private dirs) in the process's current directory, normally the crate root, and removes it only after its asserts pass. A failing assert leaves the folder in the source tree.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:794-801 Git::new(Path::new(\"relative-repos/.git-config\")).command(None) creates dirs relative to cwd; remove_dir_all runs after the asserts"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff /tmp/claude-1000/s/121839557513/scratchpad/u2fix2.diff (Cargo.lock, Cargo.toml, src/repos/git.rs hunks)",
+      "Read /home/labdrian/schemacard-worktrees/review-4a10ea1b9c72/src/repos/git.rs lines 1-470 (Git::new, command, probe, clone_within, Group, redact, is_invisible_format) and test call sites via grep",
+      "Read /home/labdrian/schemacard-worktrees/review-4a10ea1b9c72/src/cli.rs:290-349 (repos_dir, Git::new caller)",
+      "Read /home/labdrian/schemacard-worktrees/review-4a10ea1b9c72/src/cli/repo.rs:90-177 (interactive test/check/clone paths)",
+      "Read /home/labdrian/schemacard-worktrees/review-4a10ea1b9c72/src/repos/service.rs:150-229 (clone_repo dest under clones_dir)",
+      "Read /home/labdrian/schemacard-worktrees/review-4a10ea1b9c72/src/mcp.rs:405-439 (only ctrl_c handler is in serve_http)",
+      "Grep for ctrl_c/signal handlers, probe/shallow_clone callers, Git::new callers",
+      "Ceiling relocation to the repos folder and std::path::absolute of config_dir checked: no defect found; redirect, netrc, credential helper and prompt isolation are unchanged by this diff",
+      "No commands run (no build, test or git execution)"
+    ]
+  }
+}

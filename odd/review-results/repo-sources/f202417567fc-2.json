@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "69fb281aa6f1e4ea0f40c2b22f116100e340b81a",
+    "head": "f202417567fcbe23e822e03f170d058a97619ad6",
+    "diff_sha256": "b8b2557f5a93eb2b94d96c0692401ae97fa49e10638ec737e7c29b8d7657acba",
+    "paths": [
+      "src/cli.rs",
+      "src/mcp.rs",
+      "src/repos/files.rs",
+      "src/repos/service.rs",
+      "tests/mcp.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "69fb281aa6f1e4ea0f40c2b22f116100e340b81a",
+      "head": "f202417567fcbe23e822e03f170d058a97619ad6",
+      "diff_sha256": "b8b2557f5a93eb2b94d96c0692401ae97fa49e10638ec737e7c29b8d7657acba"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/mcp.rs",
+        "src/repos/files.rs",
+        "src/repos/service.rs",
+        "tests/mcp.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:324-332",
+        "severity": "CRITICAL",
+        "claim": "A signal to the stdio MCP server can now leave git running with the token. stop_after_signal drops only the `work` future (serve_stdio) and then calls std::process::exit, which skips dropping the tokio runtime. In base, the error was returned up through main and the Runtime local in main (src/cli.rs:250-257) was dropped. That drop removed every spawned task, so Group::drop ran killpg(SIGKILL) for any git started by an in-flight tool call. In head, a clone_repo request handled on a task the transport spawns (rmcp handles requests on tokio::spawn'd tasks, outside the `work` future) is never dropped. git runs in its own process group (process_group(0)), so a terminal SIGINT or a SIGTERM sent to the server never reaches it, and it outlives schemacard holding the credentials. This breaks the acceptance item 'the stdio server, stopped by SIGINT, SIGTERM, SIGHUP or SIGQUIT leaves no git process holding the token'. The new test covers only `repo clone` on the CLI, where git runs inside `work`; no test signals the stdio server during a clone.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/cli.rs @@ -299,22 +299,38 @@: `bail!(...)` replaced by `stop_after_signal(work, ...)`, which calls `std::process::exit(128 + number)` after `drop(work)`; its doc comment says the exit is there to avoid the wait when the runtime is dropped",
+          "src/cli.rs:781 `return until_interrupted(mcp::serve_stdio(server)).await;`",
+          "src/mcp.rs:532-537 serve_stdio: `server.serve(rmcp::transport::stdio()).await?; service.waiting().await?` (handlers run inside rmcp's service, not in this future)",
+          "src/repos/git.rs:185-189 kill_on_drop(true) plus process_group(0); src/repos/git.rs:427-434 Group::drop is the only path that kills the group",
+          "tests/repos.rs:441-445: the signal test covers only `repo clone`, not `serve --stdio`",
+          "The claim that rmcp spawns request handlers is from my knowledge of rmcp; I could not verify it because the rmcp source is outside the worktree"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/service.rs:411-431",
+        "severity": "WARNING",
+        "claim": "claim_clones_dir can wrongly refuse when two clones of different repositories start together on a fresh repos folder. This can happen in the same server (each repository has its own op lock) or across processes. Clone A writes the marker and then creates `<id>/`. Clone B checked `marker.is_file()` before A wrote the marker, so when it reads the folder afterwards it finds the marker or A's `<id>` folder and fails with 'holds files schemacard did not make'. Nothing is lost, but a valid first clone fails.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:412-415 marker check; :418-421 read_dir treats every entry except GIT_SETTINGS_DIR as foreign, including OWNER_MARKER and digit-named clone parents; :194-196 claim runs under the per-repo op lock only, then create_private_dir(parent)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/mcp.rs:221-240",
+        "severity": "WARNING",
+        "claim": "respond_repo hides the repos folder only where the error text contains it byte for byte: the absolute spelling and the canonical one. git writes paths with non-ASCII bytes in C-quoted octal form (core.quotePath defaults to on). If the repos folder path has such characters, git's clone error shows the path in a form neither replacement matches, and the server disk path reaches the MCP client. Paths outside the repos folder, such as its parent or the store, are never redacted.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/mcp.rs:225-236: only `dir.to_string_lossy()` and `dir.canonicalize()` are replaced with plain `str::replace`",
+          "src/repos/service.rs:209-211: git's error text is put into the returned error with `format!(\"{e:#}\")`"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/files.rs:232-255",
+        "severity": "SUGGESTION",
+        "claim": "A capped search does not cover the first files in the path order it reports. The walk takes all files of a folder before going into its subfolders, so with `a/x.rs` and `z.rs` at the root, `z.rs` is taken before `a/x.rs`. The final `files.sort()` then orders results by full path, so a capped result can hold `z.rs` but leave out `a/x.rs`, even though `a/x.rs` sorts first. Whether this meets 'a capped search covers the first files by name' depends on what 'by name' means.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/repos/files.rs:232-253: each folder's files are pushed to `files` (capped at MAX_SEARCH_FILES) before its subfolders are popped from `pending`",
+          "src/repos/files.rs:255 `files.sort()` sorts by full path after the cap"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/121839557513/scratchpad/fix5.diff",
+      "Read src/cli.rs:260-420 (until_interrupted, stop_after_signal, Paths::repos_with) and src/cli.rs:755-809 (serve, stdio path)",
+      "Read src/repos/service.rs:130-460 (clone_repo shared/failure logic, remove_orphans name comparison, claim_clones_dir, remove_folder) and Repos::new, which makes clones_dir absolute",
+      "Grepped src/mcp.rs for serve_stdio, respond/respond_repo use and read_clone spawn_blocking",
+      "Grepped src/repos/git.rs for kill_on_drop, process_group and the Group Drop/killpg",
+      "Grepped tests/ for the signal tests; only tests/repos.rs covers signals, and only the CLI `repo clone`",
+      "Grepped docs/playbook/works/repo-sources/decisions.md for the search cap wording",
+      "Checked the clone_repo change (only a successful shared clone answers; a failure falls through to the error bail), the .git case-insensitive checks and remove_orphans comparing by file_name; found no defect there",
+      "Nothing was run (no cargo build or test)"
+    ]
+  }
+}

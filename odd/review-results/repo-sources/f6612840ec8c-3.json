@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f6af61db45d85a28503b2b7cd95b1336724d34fd",
+    "head": "f6612840ec8cc71b1cba24f7c87e6fc389dcb1d7",
+    "diff_sha256": "34914fa015e2133a8663451dcfb4113b01cc690dc9a0c95d19f3b6f803ec27a4",
+    "paths": [
+      "src/repos/git.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f6af61db45d85a28503b2b7cd95b1336724d34fd",
+      "head": "f6612840ec8cc71b1cba24f7c87e6fc389dcb1d7",
+      "diff_sha256": "34914fa015e2133a8663451dcfb4113b01cc690dc9a0c95d19f3b6f803ec27a4"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/repos/git.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:112-151",
+        "severity": "WARNING",
+        "claim": "The isolation from surrounding repositories only holds when config_dir is absolute. config_dir is <repos_dir>/.git-config, and repos_dir comes straight from --repos-dir / SCHEMACARD_REPOS_DIR, or from the parent of --db / SCHEMACARD_DB. Neither is made absolute (cli.rs:284-301, cli.rs:321). git drops GIT_CEILING_DIRECTORIES entries that are not absolute paths (setup.c canonicalize_ceiling_entry). With a relative path, git starts in ./repos/.git-config/home, walks up past ./repos into the caller's working directory, and reads that repository's .git/config. Settings there that GIT_CONFIG_COUNT does not override then apply to the probe, for example url.<evil>.insteadOf, which rewrites the remote so the Authorization extraHeader goes to another host, or http.sslVerify=false. Example: `schemacard --db ./shop.db repo test ...` run inside a git checkout. This breaks the acceptance item 'no repository config of the caller's working directory'. The new test only uses an absolute tempdir, so it does not catch this. Base always read the caller's cwd repository, so this is an incomplete fix, not a regression.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/git.rs:112-118 (current_dir and HOME set to config_dir/home, not made absolute)",
+          "src/repos/git.rs:151 (GIT_CEILING_DIRECTORIES = self.config_dir, possibly relative)",
+          "src/cli.rs:284-301 (db and repos_override taken verbatim from CLI/env; repos_dir = db.parent().join(\"repos\"))",
+          "src/cli.rs:321 (Git::new(&dir.join(\".git-config\")))",
+          "src/repos/git.rs:553 (test uses only an absolute tempdir path)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/git.rs:132-135",
+        "severity": "WARNING",
+        "claim": "http.lowSpeedLimit=1 with lowSpeedTime=30 only drops a transfer that averages under 1 byte/s over 30 s. It puts no limit on total time. kill_on_drop kills only the git process on Probe::Timeout. An orphaned git-remote-https is still downloading the ref advertisement, which it buffers in memory before writing to the dead pipe, so it never hits EPIPE. A remote that trickles 1 byte/s or more keeps it alive forever, and each repeated test leaves another one. The acceptance item 'a timed-out transfer must not leave a helper hanging indefinitely' is therefore not met against a slow or hostile server. A hard bound is still missing: kill the process group, or set a total transfer timeout.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/git.rs:131-135 (only low-speed limits added; no total timeout)",
+          "src/repos/git.rs:165 (kill_on_drop kills the git child only, not its helper)",
+          "src/repos/git.rs:176-177 (timeout drops the wait and returns Probe::Timeout)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/git.rs:247-252",
+        "severity": "SUGGESTION",
+        "claim": "char::is_control removes only Unicode Cc characters (C0, DEL, C1). Text from the remote can still carry format characters such as bidi overrides (U+202A-U+202E, U+2066-U+2069) and the line and paragraph separators U+2028/U+2029. These can reorder or spoof how the message looks in a terminal or UI. Replacing Cf, Zl and Zp characters as well would complete the 'no terminal control characters' intent.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:251 (map(|c| if c.is_control() { ' ' } else { c }))",
+          "src/repos/git.rs:580-584 (test covers only ESC and BEL)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/git.rs:292-295",
+        "severity": "SUGGESTION",
+        "claim": "The new ceiling is config_dir (<repos_dir>/.git-config). That is a sibling of the clone directories, not one of their ancestors. run_in replaces the cwd with the clone directory. If that directory has no .git (a partial or removed clone), git walks up through repos_dir and into whatever repository surrounds it, so the acceptance item 'folders around the clones directory' is not covered for run_in. run_in has no production callers yet, so this is latent. Setting the ceiling to the parent of repos_dir, or adding it to the list, would close it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/repos/git.rs:151 (ceiling = config_dir only)",
+          "src/repos/git.rs:293-294 (run_in overrides current_dir with the clone dir)",
+          "Grep of src for run_in: only the definition at src/repos/git.rs:292"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff file /tmp/claude-1000/s/121839557513/scratchpad/u2fix.diff (src/repos/git.rs only)",
+      "Read /home/labdrian/schemacard-worktrees/review-f6612840ec8c/src/repos/git.rs in full",
+      "Read /home/labdrian/schemacard-worktrees/review-f6612840ec8c/src/cli.rs:50-74 and 270-340 (how db, repos_dir and config_dir are derived; no absolutization)",
+      "Grep of src for Git::new, .command(, run_in and current_dir callers",
+      "Nothing was run: no build, tests or git commands; the git ceiling behaviour comes from knowledge of git's setup.c, not from an observed run"
+    ]
+  }
+}

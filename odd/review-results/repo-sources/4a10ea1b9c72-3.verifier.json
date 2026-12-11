@@ -1,0 +1,60 @@
+{
+  "verdicts": [
+    {
+      "id": "F1",
+      "result": "reproduced",
+      "command": "Scratch copies of head (4a10ea1b9c72) and base (941259ce91a8) extracted with git archive to /tmp/tmp.EyBYC4GQ4L/{head,base}. I appended a verify_tests module to src/repos/git.rs in each copy and ran `export PATH=$HOME/.cargo/bin:$PATH; cargo test --lib verify_tests -- --nocapture --test-threads=1` in each. vf1_guard_expression_on_windows_path evaluates `PathBuf::from(p).to_str().is_none_or(|s| s.contains(':'))` for the Windows paths C:\\Users\\acme\\repos, D:\\data\\repos and \\\\?\\C:\\Users\\acme\\repos. vf1_colon_path_command calls Git::new(tmp/a:b/.git-config).command(None). I also ran `rg -n cfg src/repos/git.rs` on head.",
+      "output": "Head: 'VF1 C:\\Users\\acme\\repos refused=true', 'VF1 D:\\data\\repos refused=true', 'VF1 \\\\?\\C:\\Users\\acme\\repos refused=true', 'VF1B colon command is_err=true'. The rg output lists cfg attributes only at lines 184 (process_group), 333, 350 (Group drop), 506 (tests) and 855. The guard at lines 123-128 has no cfg, so it is compiled on Windows. Git::new at line 76 makes config_dir absolute, which gives a drive-letter path there. release.yml:66 ships x86_64-pc-windows-msvc. Windows was not run. Base: the standalone expression gives the same 'refused=true', because it is only the expression. But base has no guard in Git::command, and 'VF1B colon command is_err=false'.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F2",
+      "result": "reproduced",
+      "command": "Built both copies with `cargo build`. Ran `python3 -I /tmp/tmp.EyBYC4GQ4L/scripts/f2.py <target-{head,base}/debug/schemacard> {pid|group}`. The script starts a 127.0.0.1 listener that accepts and never answers. It uses a temp SCHEMACARD_DB and SCHEMACARD_KEY_FILE, runs `schemacard repo add --url https://127.0.0.1:<port>/acme/held.git --branch main held`, starts `schemacard repo test held` in the background and polls `ps -eo pid,pgid,args` until git processes with the URL appear. Mode 'pid' sends SIGINT to the schemacard pid only, as asked. Mode 'group' starts schemacard in its own session and sends SIGINT to its process group, which is what a terminal's Ctrl-C does. Each mode then waits 300 ms, lists git processes with the URL again and SIGKILLs only the git pids it found.",
+      "output": "head pid: schemacard rc -2. After 300 ms all three were still listed in pgid 656753: 'git ls-remote --heads --exit-code https://127.0.0.1:45707/acme/held.git refs/heads/main', 'git remote-https ...', 'git-remote-https ...'. The script killed 656753, 656754 and 656755. head group (Ctrl-C-like): schemacard pgid 656781, git pgid 656803. schemacard rc -2. After 300 ms all three git processes were still listed and were killed. base pid: schemacard rc -2. git, in the same pgid as the caller (656891), was still listed, because only the pid was signalled. It was killed. base group (Ctrl-C-like): git shared schemacard's pgid 657259. schemacard rc -2. After 300 ms the list was []. So with a terminal-style SIGINT to the process group, git outlives schemacard on head and does not on base.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F3",
+      "result": "not-run",
+      "command": "",
+      "output": "Not run. The claimed unsoundness needs the reaped leader's pid to be reused as the pgid of an unrelated group between child.kill().await and Group::drop, which takes pid wraparound in a tiny window. No deterministic check is possible here. Reading head src/repos/git.rs confirms the order at lines 300-301 and 306-307: child.kill().await comes before bail!, which drops Group and calls killpg at line 358. The SAFETY comment at lines 354-356 says the leader is 'not yet waited for'. This is reading only, not a reproduction.",
+      "base_result": "not-run"
+    },
+    {
+      "id": "F4",
+      "result": "reproduced",
+      "command": "Same verify_tests run on the head and base copies. vf4_invisible_chars_survive_redact calls redact(&format!(\"x{c}y\"), None) for U+E0041, U+180B, U+034F, U+3164, U+115F, U+17B4 and U+1D173, and prints whether the character is still in the output.",
+      "output": "Head: 'VF4 U+E0041 survives=true', 'U+180B survives=true', 'U+034F survives=true', 'U+3164 survives=true', 'U+115F survives=true', 'U+17B4 survives=true', 'U+1D173 survives=true'. Base printed identical lines (base redact replaces only is_control).",
+      "base_result": "reproduced"
+    },
+    {
+      "id": "F5",
+      "result": "reproduced",
+      "command": "Same verify_tests run on the head and base copies. vf5_non_utf8_path calls Git::new(tmp/OsStr::from_bytes(b\"r\\xffepos\")/.git-config).command(None) and prints Ok or the error.",
+      "output": "Head: \"VF5 non-utf8 command err: the repos folder /tmp/.tmp5VQvgP/r\\u{FFFD}epos must be an absolute path without ':'\". The path has no ':', yet the message names ':'. Base: 'VF5 non-utf8 command ok'.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F6",
+      "result": "reproduced",
+      "command": "On head: `rg -n 'Command::new\\(\"ps\"\\)|\"ps\"' src tests` and `rg -n 'CloneLimits \\{|abort\\(\\)' src tests`. On base: `rg -n '\"ps\"|killpg|process_group' /tmp/tmp.EyBYC4GQ4L/base/src`.",
+      "output": "Head: the only ps-based leftover-helper assertion is src/repos/git.rs:872, inside a_timeout_leaves_no_helper_behind, a probe timeout. The clone limit tests at src/repos/service.rs:497 and :517 (CloneLimits) have no ps or leftover-helper check, and no test aborts a probe or clone future (no abort() match). Base: rg found nothing (exit=1). Base has no Group, killpg or process_group code, so this gap concerns code introduced at head.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F7",
+      "result": "reproduced",
+      "command": "Same verify_tests run on the head and base copies. vf7_redirect_assertions_pass_without_redirector repeats the two assertions of a_redirect_is_not_followed (probe is not Connected, and reached == false), but probes http://<closed port>/shop.git, so git never reaches any redirector. On base: `rg -n 'a_redirect_is_not_followed' base/src/repos/git.rs`.",
+      "output": "Head: 'VF7 probe=Unreachable { detail: \"fatal: unable to access ... Failed to connect to 127.0.0.1 port 36415 after 0 ms: Couldn't connect to server\" } assertions_pass=true'. The test's assertions pass even though no 302 was ever received. Base: the same mirror check also prints assertions_pass=true, but base has no a_redirect_is_not_followed test (rg exit=1), so the finding does not apply there.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F8",
+      "result": "reproduced",
+      "command": "In the head scratch copy: `sd -F 'assert!(ceiling.ends_with(\"relative-repos\"));' 'assert!(ceiling.ends_with(\"forced-failure\"));' src/repos/git.rs`, then `test -e relative-repos` (before), `cargo test --lib a_relative_or_colon_repos_folder_cannot_lift_the_ceiling`, then `eza -a relative-repos/.git-config`. After that I removed the folder and restored the line. On base: `rg -n 'a_relative_or_colon' base/src/repos/git.rs`.",
+      "output": "Head: exists-before=1 (absent). The test then failed: 'panicked at src/repos/git.rs:803:9', 'test result: FAILED. 0 passed; 1 failed'. Afterwards relative-repos/.git-config held 'empty-gitconfig' and 'home', left behind in the crate root. The rev-parse gap is shown by reading lines 793-809, which have no rev-parse check. Base: the test does not exist (rg exit=1).",
+      "base_result": "not-reproduced"
+    }
+  ]
+}

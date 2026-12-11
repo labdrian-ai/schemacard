@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "866ead8b407ca236147292db0ed33f49b7f0d4fa",
+    "head": "2417b11b073216ea5ea45d253596a5fd96303f0b",
+    "diff_sha256": "3d73dfc0db5e7872953a079dd8416ad5cfafde82befafba6991d080978f327dc",
+    "paths": [
+      "CHANGELOG.md",
+      "README.md",
+      "docs/playbook/README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/fix-broken-pipe/spec.md",
+      "docs/playbook/works/repo-sources/decisions.md",
+      "docs/playbook/works/repo-sources/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git diff --name-only 866ead8b407ca236147292db0ed33f49b7f0d4fa 2417b11b073216ea5ea45d253596a5fd96303f0b",
+        "result": "pass",
+        "output": "CHANGELOG.md, README.md, docs/playbook/README.md, docs/playbook/product.md, docs/playbook/technology.md, docs/playbook/works/fix-broken-pipe/spec.md, docs/playbook/works/repo-sources/decisions.md, docs/playbook/works/repo-sources/spec.md (exit 0). All 8 paths are README.md, CHANGELOG.md or under docs/. None is code, a script, a Dockerfile or a workflow."
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 67 decisions (exit 0)"
+      },
+      {
+        "command": "git log -1 --format=%B 2417b11b073216ea5ea45d253596a5fd96303f0b",
+        "result": "pass",
+        "output": "Subject: 'docs: repository sources in the README, changelog and wiki'. Body: 'Config examples per source type, the token model, the new MCP tools, evidence review and the known limits; repo-sources and fix-broken-pipe closed in the wiki.' Trailer: 'Risk: none'. There is no Co-Authored-By line and no AI attribution (exit 0)."
+      }
+    ]
+  }
+}

@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "9ec708130c9f95b68b8e0da71d308a6fda0e7713",
+    "head": "f6af61db45d85a28503b2b7cd95b1336724d34fd",
+    "diff_sha256": "f8b119d866bd5bd9e24a655abebad758191aec9e377d179465fbd3def1d15e29",
+    "paths": [
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli.rs",
+      "src/cli/repo.rs",
+      "src/repos/git.rs",
+      "src/repos/mod.rs",
+      "src/repos/service.rs",
+      "src/store.rs",
+      "src/store/repos.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "9ec708130c9f95b68b8e0da71d308a6fda0e7713",
+      "head": "f6af61db45d85a28503b2b7cd95b1336724d34fd",
+      "diff_sha256": "f8b119d866bd5bd9e24a655abebad758191aec9e377d179465fbd3def1d15e29"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli.rs",
+        "src/cli/repo.rs",
+        "src/repos/git.rs",
+        "src/repos/mod.rs",
+        "src/repos/service.rs",
+        "src/store.rs",
+        "src/store/repos.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:153-158",
+        "severity": "CRITICAL",
+        "claim": "The git configuration is only partly isolated. Git::probe starts `git ls-remote` without setting a working directory, and Git::command removes GIT_DIR and the other GIT_* variables without setting GIT_CEILING_DIRECTORIES or a neutral current_dir. So the child runs in the caller's cwd. If `schemacard repo test` or `repo check` is run from inside any git work tree (for example a developer checkout of an untrusted project, or a cron job whose cwd is a repository), git finds that repository and reads its .git/config at local scope. GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL do not cover local scope, and the GIT_CONFIG_COUNT entries override only the keys they set: credential.helper, core.askPass, the protocol.* keys and http.extraHeader. Local `url.<base>.insteadOf = https://github.com/` can then point the request, which carries the injected `Authorization: Basic <token>` header, at another https host, so the sealed token leaks. Local `http.sslVerify=false`, `http.proxy` and `http.sslCAInfo` likewise weaken the token-bearing connection. This breaks the 'isolated configuration' promise of repo-sources-9. The test the_users_git_config_is_never_read checks only the global file and runs in whatever directory the test process uses, so it does not catch this.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:153-158 (created file: probe builds the command and spawns it with no current_dir)",
+          "diff hunk src/repos/git.rs +314-360 (command(): env_remove of GIT_*, sets only GIT_CONFIG_NOSYSTEM/GIT_CONFIG_GLOBAL plus GIT_CONFIG_COUNT keys, never current_dir or GIT_CEILING_DIRECTORIES)",
+          "diff hunk src/repos/git.rs +699-724 (isolation test covers only HOME/.gitconfig)",
+          "docs/playbook/works/repo-sources/decisions.md:15 (repo-sources-9 isolated configuration)",
+          "git config precedence: system < global < local < worktree < command; ls-remote discovers the repository from cwd (git documentation, not executed here)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/git.rs:158-160",
+        "severity": "WARNING",
+        "claim": "When the timeout fires, dropping the wait_with_output future kills only the direct `git` process, through kill_on_drop. For https, `git ls-remote` does the network work in a child `git remote-https` process, which does not receive the kill and is reparented. Git sets no total curl timeout by default, and the command sets no http.lowSpeedLimit or http.lowSpeedTime, so against a silent server that helper can stay blocked indefinitely, holding a socket and the token in its environment. A daily cron `repo check` against a silent host would add one orphan per run. The 30 s limit bounds only the reported answer, not the process lifetime.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:158-160 (timeout drops the child future and returns Probe::Timeout)",
+          "diff hunk src/repos/git.rs +355-358 (kill_on_drop(true) applies only to the spawned git process)",
+          "diff hunk src/repos/git.rs +325-342 (no http.lowSpeedLimit/lowSpeedTime set)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/121839557513/scratchpad/u2.diff (all 9 changed paths)",
+      "Read /home/labdrian/schemacard-worktrees/review-f6af61db45d8/src/repos/git.rs:150-181 (probe in head)",
+      "Grep of the worktree src for remote_key, SCHEMA_VERSION, check_branch, needs_study, current_dir and CEILING: current_dir is used only in run_in and the test helper, never in probe; remote_key is computed at query time and never stored, so the :443/www. normalization needs no migration",
+      "Grep of src/store/repos.rs: the last_test_result, head_commit, checked_at and last_check_error columns exist in MIGRATION_2",
+      "Read docs/playbook/works/repo-sources/decisions.md:1-18 and the spec.md lines about isolation",
+      "Checked against acceptance: outcome classification, the 30 s timeout, test result and time stored, a failed check keeps the head (record_repo_check Err branch leaves head_commit alone), needs_study recomputed after the check, the token only in GIT_CONFIG_VALUE_n env and never in argv, and output redaction. No defect found in these beyond F1 and F2.",
+      "Ran no commands or tests; reviewed by reading only"
+    ]
+  }
+}

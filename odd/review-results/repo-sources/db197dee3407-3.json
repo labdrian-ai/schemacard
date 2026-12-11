@@ -1,0 +1,153 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+    "head": "db197dee34076a76321103cd01f90862a8f63363",
+    "diff_sha256": "ba9bbdb4f99e55fab62c4647fec71ded83ff4f99d710da5b60418fb548a31bb2",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "src/cli.rs",
+      "src/cli/repo.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs",
+      "src/store/repos.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "941259ce91a8ce76519710e24f9c75a4e9e82ab3",
+      "head": "db197dee34076a76321103cd01f90862a8f63363",
+      "diff_sha256": "ba9bbdb4f99e55fab62c4647fec71ded83ff4f99d710da5b60418fb548a31bb2"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "src/cli.rs",
+        "src/cli/repo.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs",
+        "src/store/repos.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:186-189",
+        "severity": "WARNING",
+        "claim": "process_group(0) takes git out of the terminal's foreground process group, but until_interrupted (src/cli.rs:277-316) only catches SIGINT, SIGTERM and SIGHUP. A terminal Ctrl-\\ (SIGQUIT) used to reach git along with schemacard; now it kills only schemacard. The default action skips Drop, so neither Group::drop nor kill_on_drop runs, and git ls-remote or clone plus git-remote-https keep running with the Authorization header in GIT_CONFIG_VALUE_n until the remote ends or the 30 s low-speed limit hits. SIGKILL and an OOM kill also orphan git, as at base.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "diff hunk src/repos/git.rs @@ -163,6 +183,10 @@ adds cmd.process_group(0)",
+          "diff hunk src/cli.rs @@ -270,6 +270,64 @@ listens only for SignalKind::interrupt/terminate/hangup",
+          "src/repos/git.rs:165-168 puts the token in http.extraHeader via the env"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli.rs:277-316",
+        "severity": "WARNING",
+        "claim": "On SIGINT, SIGTERM or SIGHUP, until_interrupted turns the signal into an ordinary error ('interrupted', 'terminated', 'hung up'). The process exits with status 1 rather than dying by the signal or returning 128+n. A shell loop such as `for r in a b c; do schemacard repo test $r; done` checks WIFSIGNALED to decide whether to stop, so Ctrl-C now stops only the current repository and the loop moves on to the next one. Supervisors and cron wrappers also cannot tell an interrupt from a check failure. Failure mode: Ctrl-C on a scripted multi-repo run does not stop the script.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/cli.rs @@ -270,6 +270,64 @@ bail!(\"interrupted\") / bail!(\"terminated\") / bail!(\"hung up\")",
+          "tests/repos.rs:405-462 asserts only !status.success() and the 'interrupted' text"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/service.rs:165-187",
+        "severity": "WARNING",
+        "claim": "LastClone.at is now also set when a clone fails (lines 208-211). So `shared = last_done.at >= asked` is true after a failed attempt too. A request with max_age None (it wants a fresh clone) that waited on a refresh that failed gets Ok(previous clone, fresh=false) instead of the failure. The error check at 183-187 never runs because the reuse branch returns first. Before this change, last_done was set only on success, so 'shared' meant a successful clone. At head no in-process caller makes concurrent requests (mcp.rs does not call clone_repo, and the CLI makes one request per process), so the trigger cannot be shown with realistic input today.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/repos/service.rs @@ -160,7 +163,7 @@ shared = last_done.as_ref().is_some_and(|l| l.at >= asked)",
+          "diff hunk src/repos/service.rs @@ -173,15 +176,42 @@ *last_done = Some(LastClone{at: Instant::now(), error: Some(..)})"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/service.rs:192-197",
+        "severity": "WARNING",
+        "claim": "The owner marker is written into clones_dir on the first clone attempt even when that folder already held the user's own files, and even when the clone then fails. After that, remove_orphans and remove() delete any `<digits>/<digits>-<digits>` folder there: for example the test's own 'theirs' example `12/20240101-1` (folder_age reads it as 1970, so old enough) once no repository records it. So the OWNER_MARKER doc ('a --repos-dir pointed at a folder of the user's own never loses anything') holds only until the first clone. The deletion itself existed at base, which had no guard at all. The new guard is one-shot and does not close it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/service.rs:192-197 writes the marker without checking that the folder is empty or schemacard-made",
+          "src/repos/service.rs:329-344 removes clone-named children once the marker exists",
+          "src/repos/service.rs a_folder_without_the_marker_is_never_cleaned uses 12/20240101-1 as a user folder"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/service.rs:289-302",
+        "severity": "SUGGESTION",
+        "claim": "Clone folders made before this change live in a clones_dir without the marker. On upgrade, remove_idle calls clear_clone_if_idle first, which forgets the record, and then remove_folder refuses because the marker is missing. The folder stays on disk with no record, and nothing reports it except a tracing warn hidden at the default 'warn' filter on stderr. `repo remove` likewise deletes the row and reports FoldersKept, with no way to retry. Base deleted both. Failure mode: disk use grows after upgrade until some later clone writes the marker.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/repos/service.rs @@ -257,32 +292,32 @@ clear_clone_if_idle(..)? && self.remove_folder(&path)",
+          "diff hunk src/repos/service.rs remove_folder now returns false without OWNER_MARKER"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "tests/repos.rs:405-462",
+        "severity": "WARNING",
+        "claim": "Only SIGINT on `repo test` is tested end to end. These acceptance items have no observable test: SIGTERM and SIGHUP leaving no git; signals inherited as ignored (nohup SIGHUP, background-job SIGINT) staying ignored, i.e. inherited_as_ignored; `repo add` keeping default signal behavior at its token prompt; and a size-limit kill removing the helpers (git.rs only tests the time limit). A regression in inherited_as_ignored (e.g. the macOS sigaction field layout) or in runs_git routing would pass CI.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/repos.rs:405-462 sends only kill -INT",
+          "src/repos/git.rs a_timeout_leaves_no_helper_behind covers probe timeout, clone time limit and dropped request only"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/repos/service.rs:775-797",
+        "severity": "SUGGESTION",
+        "claim": "a_failed_refresh_leaves_the_clone_for_others passes no matter how failures are shared. The reuse request uses Some(Duration::MAX), so it returns through the `fresh` branch whether it takes the lock first or waits. The test therefore never exercises the waiter-after-failure path, which is the case where F3 shows the error is hidden from a max_age None waiter.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:165-176 fresh branch returns before the failure check",
+          "test uses clone_repo(\"shop\", Some(Duration::MAX))"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/repos/service.rs:335-341",
+        "severity": "WARNING",
+        "claim": "remove_orphans decides that a folder is the current clone by comparing paths byte for byte. std::path::absolute keeps '..' and does not resolve links. If the same repos folder is reached through another spelling (e.g. cron runs with --db /data/s.db while clones were made with --db ../data/s.db or through a symlinked path), the recorded path differs from the child path, and is_clone_folder fails for the recorded path. The check run then deletes the repository's live clone once it is older than the timeout plus 10 min. Present at base in a different form; the rewrite keeps the comparison.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/service.rs:53 std::path::absolute(&clones_dir)",
+          "src/repos/service.rs:340 current.as_deref() != Some(child.as_path())"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/121839557513/scratchpad/corr.diff",
+      "Read src/cli/repo.rs at head (runs_git, Remove, add has no git call)",
+      "Read src/cli.rs:330-480 (Paths, repos_with, run dispatch) and grep for signal/serve use",
+      "Read src/repos/git.rs:60-360 (command env, ceiling, probe, clone_within, Group) and grep run_in",
+      "Read src/repos/service.rs:40-380 (clone_repo, usable_clone, mark_studied, remove_idle, remove_orphans, remove, is_clone_folder)",
+      "Grep src/store/repos.rs for idle_clones, clear_clone_if_idle, touch_clone, record_clone time formats (consistent)",
+      "Grep src/mcp.rs: no repos/clone use at head; HTTP server keeps its own ctrl_c",
+      "Read Cargo.toml (libc unix-only, no panic=abort)",
+      "Nothing run: no cargo build, test, clippy or fmt was executed; any check is not run"
+    ]
+  }
+}

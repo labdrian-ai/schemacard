@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "c81038d197a55df2f639d8c914039758f0a2e22f",
+    "head": "c3c1d8de8ce11dda1caad5a2293b2f372368f01c",
+    "diff_sha256": "2a9a7a6f790e570c7f47179176029920b8bb8825c011c9856b95b2deb11e6cd6",
+    "paths": [
+      "src/cli.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "c81038d197a55df2f639d8c914039758f0a2e22f",
+      "head": "c3c1d8de8ce11dda1caad5a2293b2f372368f01c",
+      "diff_sha256": "2a9a7a6f790e570c7f47179176029920b8bb8825c011c9856b95b2deb11e6cd6"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/service.rs:416-433",
+        "severity": "WARNING",
+        "claim": "The foreign-entry check now skips an entry named OWNER_MARKER (.schemacard-clones). That entry only gets this far when marker.is_file() was false at line 417, so it is not a regular file. It can be a dangling symlink, a FIFO, a directory or a symlink to one. Before this change, any of these made the folder 'foreign' and the claim was refused. Now the code goes on to std::fs::write(&marker, ...) at line 432, which follows symlinks. A dangling symlink named .schemacard-clones (pointing at, say, ../../elsewhere/file) therefore makes schemacard create and write a file outside the clones folder, which is a path escape (Risk item area). From then on marker.is_file() follows the link and is true, so remove_folder (line 439) and later claims treat the folder as schemacard's. A FIFO named .schemacard-clones makes fs::write block on open with no reader, so the first clone hangs instead of being refused. The acceptance text says that only 'schemacard's marker' is accepted. A non-regular entry with the marker's name is not schemacard's marker and should be refused. A fix is to compare with symlink_metadata and accept the name only when it is a regular file (or only when the claim is racing its own creation), and to write with create_new / O_NOFOLLOW. No test covers this case.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/repos/service.rs @@ -422,7 +422,7 @@: `.any(|e| e.file_name() != GIT_SETTINGS_DIR && e.file_name() != OWNER_MARKER)`",
+          "src/repos/service.rs:417 `if marker.is_file() { return Ok(()); }` (follows symlinks; false for dangling link/FIFO/dir)",
+          "src/repos/service.rs:432 `std::fs::write(&marker, ...)` follows symlinks and blocks on a FIFO",
+          "src/repos/service.rs:439 remove_folder trusts `join(OWNER_MARKER).is_file()`"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/git.rs:449-461",
+        "severity": "WARNING",
+        "claim": "The acceptance says that a git started by another thread while the process stops is not left running. A window remains. Group::of runs only after cmd.spawn() has returned (for example git.rs:295-296), and stop_after_signal calls std::process::exit right after kill_running_commands returns (cli.rs:354-356). Suppose a worker thread has already forked/exec'd git (inside spawn, or between spawn returning and Group::of taking the lock) when kill_running_commands sets `stopping` and takes the list. The process can then exit before that thread reaches Group::of. That git runs in its own process group (process_group(0)), so no terminal signal reaches it. It survives as an orphan with the repository token in its environment. The stopping flag narrows the window but does not close it, because nothing waits for in-flight spawns. A fix is to keep a count of in-flight spawns under the same mutex, held from before spawn until registration, and have kill_running_commands wait for that count to reach zero, with a bound. No test exercises a concurrent spawn during stop.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/git.rs:295-296 spawn then Group::of",
+          "src/repos/git.rs:416-425 kill_running_commands sets stopping and returns without waiting",
+          "src/cli.rs:350-357 stop_after_signal calls exit immediately after kill_running_commands"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/git.rs:396-461",
+        "severity": "WARNING",
+        "claim": "The diff adds no test for any of the new behaviours. These are: a git registered after `stopping` is set gets killed (LiveGroups.stopping in Group::of), serve --http exits with 128+signal and leaves no git child on SIGINT/SIGTERM/SIGHUP/SIGQUIT, and claim_clones_dir accepts a folder holding only the marker and the git settings folder. A grep of tests/ finds no reference to kill_running_commands, stopping or OWNER_MARKER. The only serve --http test (tests/cli.rs:144) checks the exposure refusal. If any of these behaviours regressed, no test would fail. The cheapest useful tests are: a unit test in git.rs that sets stopping and asserts a freshly spawned sleeper process group is gone, a service.rs unit test for a marker-only folder plus a refusal for a non-regular marker (see F1), and a CLI test that sends SIGTERM to serve --http and asserts exit status 143.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff touches only src/cli.rs, src/repos/git.rs, src/repos/service.rs; no test files",
+          "Grep OWNER_MARKER|kill_running_commands|stopping in tests/ -> only tests/cli.rs:144 (serve --http 0.0.0.0:0 exposure check)",
+          "src/repos/service.rs tests: only a_folder_without_the_marker_is_never_cleaned (line 841) concerns the marker"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/cli.rs:899-910",
+        "severity": "SUGGESTION",
+        "claim": "Wrapping serve_http in until_interrupted changes what Ctrl-C does to the HTTP server. Before, it triggered axum's graceful shutdown (mcp.rs:767-771): in-flight requests drained, the cancellation token fired and the exit code was 0. Now the until_interrupted select sees SIGINT and calls process::exit(130) at once. In-flight HTTP responses are cut off, and the graceful-shutdown path in serve_http can no longer complete on SIGINT. This matches the stated acceptance (exit 128+n), but the ctrl_c graceful-shutdown hook and its doc comment ('until Ctrl-C') in mcp.rs are now misleading leftovers. Clients also see a reset connection instead of a clean close.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "diff hunk src/cli.rs @@ -896,14 +896,16 @@ wraps mcp::serve_http in until_interrupted",
+          "src/mcp.rs:758-773 serve_http graceful shutdown on tokio::signal::ctrl_c",
+          "src/cli.rs:326-333,350-357 select returns on SIGINT then exit(128+number)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff file /tmp/claude-1000/s/121839557513/scratchpad/fix7.diff",
+      "Read src/repos/git.rs:280-539 (clone spawn path, Group, LiveGroups, killpg, Drop)",
+      "Read src/cli.rs:290-379 (until_interrupted, stop_after_signal, inherited_as_ignored)",
+      "Grep call sites of until_interrupted/kill_running_commands in src (cli.rs:515, 870, 901, 354)",
+      "Read src/repos/service.rs:390-459 (claim_clones_dir, remove_folder) and grep OWNER_MARKER (const at 471, test at 841)",
+      "Read src/mcp.rs:758-773 (serve_http graceful shutdown)",
+      "Grep tests/ for OWNER_MARKER|kill_running_commands|stopping|serve --http",
+      "No commands run; no build or tests executed"
+    ]
+  }
+}

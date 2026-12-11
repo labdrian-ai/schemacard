@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "2417b11b073216ea5ea45d253596a5fd96303f0b",
+    "head": "6aa8062ebfb404433c423b42ea8e7518b5feefc1",
+    "diff_sha256": "6f38e325fa42d03de9007089d28e09ed397348e9e686e1fa21691a3466c21bd0",
+    "paths": [
+      "scripts/image-smoke.sh",
+      "src/cli.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "2417b11b073216ea5ea45d253596a5fd96303f0b",
+      "head": "6aa8062ebfb404433c423b42ea8e7518b5feefc1",
+      "diff_sha256": "6f38e325fa42d03de9007089d28e09ed397348e9e686e1fa21691a3466c21bd0"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "scripts/image-smoke.sh",
+        "src/cli.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:847-874",
+        "severity": "WARNING",
+        "claim": "The acceptance says review list blanks every character that can hide text, but is_format still lets through several invisible or blank-looking code points. These are U+034F COMBINING GRAPHEME JOINER and U+17B4/U+17B5 (Khmer inherent vowels), which are Default_Ignorable and not Cf, and U+2800 BRAILLE PATTERN BLANK, a blank-looking filler. c.is_control() does not catch them either, so text written by an agent can still carry hidden or blank-looking characters into the output. The Cf ranges themselves look complete: 00AD, 0600-0605, 061C, 06DD, 070F, 0890-0891, 08E2, 180E, 200B-200F, 202A-202E, 2060-206F, FEFF, FFF9-FFFB, 110BD, 110CD, 13430-1343F, 1BCA0-1BCA3, 1D173-1D17A and E0001/E0020-E007F are all covered. The gap is in the non-Cf invisible characters that the new doc comment and the acceptance also claim to cover.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/cli.rs:830-840 shown() maps only c.is_control() || is_format(c)",
+          "src/cli.rs:847-874 is_format arms contain no 034F, 17B4-17B5 or 2800",
+          "diff hunk @@ -839,19 +839,37 @@ broadens the list but leaves these out"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "scripts/image-smoke.sh:22-25",
+        "severity": "SUGGESTION",
+        "claim": "The new git check only runs `git --version` and checks that git-remote-https has the executable bit. It never runs the helper, so an image whose git-remote-https cannot load its shared libraries (for example libcurl) or cannot reach a trusted CA bundle still passes. That does not fully meet the acceptance goal of failing when the HTTPS helper is unusable. Running the helper, or a `git ls-remote` against a local file:// repository, would exercise the binary's loader without needing the network.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "scripts/image-smoke.sh:23-24 'git --version && test -x \"$(git --exec-path)/git-remote-https\"'",
+          "Dockerfile:31 installs ca-certificates and git, but the smoke test checks neither TLS nor the helper's runtime"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/cli.rs:1117-1124",
+        "severity": "SUGGESTION",
+        "claim": "The new unit assertions cover only tag characters, FE0F, U+2028 and E0100. Nothing checks the other newly added ranges (0600-0605, 06DD, 070F, 0890-0891, 08E2, the Hangul fillers 115F-1160/3164/FFA0, 180B-180F, 13430-1343F, 1BCA0-1BCA3, 1D173-1D17A), and nothing checks is_format against the Unicode Cf category. A typo in a range bound, or a gap after a future Unicode update, would go unnoticed.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk @@ -1099,6 +1117,10 @@ adds only two assertions: shown(\"ok\\u{E0041}\\u{E0042}\") and shown(\"a\\u{FE0F}b\\u{2028}c\\u{E0100}\")"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff at /tmp/claude-1000/s/121839557513/scratchpad/last.diff (both hunks of src/cli.rs and scripts/image-smoke.sh)",
+      "Read src/cli.rs:740-890 in the worktree (review list printing, shown, is_format, evidence_line)",
+      "Grep of src/ for created_at/updated_at confirmed both are String (src/store.rs:178, src/store/links.rs:128), so shown(&p.created_at) and shown(&l.updated_at) type-check",
+      "Read Dockerfile (Alpine base with sh available, git and ca-certificates installed, USER 10001, ENTRYPOINT schemacard, which --entrypoint sh overrides)",
+      "Read the full scripts/image-smoke.sh: under set -eu the new check fails through fail() when git or the helper is missing, and an empty $(git --exec-path) makes test -x fail",
+      "Compared is_format's ranges against the Unicode Cf list and the Default_Ignorable_Code_Point set from my own knowledge (not checked against a Unicode data file here)",
+      "Nothing was compiled or run; cargo test, clippy and the image smoke test were not run"
+    ]
+  }
+}

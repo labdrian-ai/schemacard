@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "c81038d197a55df2f639d8c914039758f0a2e22f",
+    "head": "c3c1d8de8ce11dda1caad5a2293b2f372368f01c",
+    "diff_sha256": "2a9a7a6f790e570c7f47179176029920b8bb8825c011c9856b95b2deb11e6cd6",
+    "paths": [
+      "src/cli.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "c81038d197a55df2f639d8c914039758f0a2e22f",
+      "head": "c3c1d8de8ce11dda1caad5a2293b2f372368f01c",
+      "diff_sha256": "2a9a7a6f790e570c7f47179176029920b8bb8825c011c9856b95b2deb11e6cd6"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:899-909",
+        "severity": "WARNING",
+        "claim": "The change wraps mcp::serve_http in until_interrupted, but serve_http still runs its own graceful shutdown on tokio::signal::ctrl_c (src/mcp.rs:767-771). SIGINT reaches both listeners. The tokio::select! in until_interrupted (src/cli.rs:326-332) has no `biased;`, so it polls its branches in random order. On an idle server, the work branch can be polled first: the graceful shutdown completes and `result = &mut work => return result` returns Ok(()). The process then exits with status 0 instead of 130, and kill_running_commands is skipped. This breaks the acceptance item that the process exits with 128 + the signal number, and it does so at random. SIGTERM, SIGHUP and SIGQUIT are not affected because only until_interrupted listens for them.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/cli.rs:899-909 (changed hunk: serve_http now inside until_interrupted)",
+          "src/mcp.rs:767-771 (unchanged: with_graceful_shutdown on tokio::signal::ctrl_c)",
+          "src/cli.rs:326-333 (unbiased select!; work branch returns the result without stop_after_signal)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/git.rs:450-461",
+        "severity": "WARNING",
+        "claim": "The stopping flag only catches a git child that reaches Group::of after kill_running_commands runs. A child that cmd.spawn() has already forked on another runtime thread, but that has not yet been registered (git.rs:199-200 and 295-296), is not in the pids list. The main thread then calls eprintln and std::process::exit (cli.rs:354-356) without waiting for that thread, so this git keeps running, with the repository token in its environment (GIT_CONFIG_VALUE_* http.extraHeader, git.rs:165-168). The acceptance item 'including one another thread starts while the process stops' is narrowed but not closed.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/git.rs:199-200",
+          "src/repos/git.rs:295-296",
+          "src/repos/git.rs:413-425",
+          "src/cli.rs:350-357",
+          "src/repos/git.rs:165-168"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/service.rs:422-433",
+        "severity": "WARNING",
+        "claim": "The foreign-content check now skips any entry named .schemacard-clones, whatever its type. A dangling symlink with that name was refused as foreign before this change. Now it passes the check: marker.is_file() is false for a dangling link (line 417), the entry is excluded at line 425, and std::fs::write(&marker) at line 432 follows the link. That write creates or fills a file at the link's target outside the clones folder, and the folder then counts as claimed, which enables cleaning. A directory with that name is also no longer reported as foreign; the write then fails with 'cannot be written'. The acceptance item asks that only schemacard's marker be accepted, but the code checks only the name, not that the entry is a regular file.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:425 (changed line: e.file_name() != OWNER_MARKER)",
+          "src/repos/service.rs:416-418 (is_file follows symlinks)",
+          "src/repos/service.rs:432 (fs::write follows symlinks)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/git.rs:625-628",
+        "severity": "WARNING",
+        "claim": "run_in starts git without Group::of, so its child is never in LIVE_GROUPS. When a server tool call is running a clone, the clone calls run_in for `rev-parse HEAD` (git.rs:350). That git is in its own process group (process_group(0), git.rs:189), so the terminal's signal does not reach it, and exit() does not run its kill_on_drop. It survives a signal exit, against the 'leave no git process' acceptance. The impact is limited: it runs with auth None, so no token is in its environment, and it is short-lived.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/git.rs:625-628",
+          "src/repos/git.rs:350",
+          "src/repos/git.rs:185-189"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/git.rs:449-461",
+        "severity": "SUGGESTION",
+        "claim": "No test in the worktree covers the new behaviour: kill_running_commands appears only at its call site in cli.rs:354 and its definition, and the stopping branch of Group::of is never exercised. None checks that a marker-only clones folder is accepted, or that serve --http exits with 128+N on a signal. A regression in any of the three changed hunks would go unnoticed. Because the stopping flag is global and never reset, a test that calls kill_running_commands must run in its own process, or every later git in that test binary is killed.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Grep 'kill_running_commands|stopping|LIVE_GROUPS' over the worktree: only src/cli.rs:354 and src/repos/git.rs definitions",
+          "src/repos/service.rs:849 and tests/repos.rs:427 test only the 'did not make' refusal"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff /tmp/claude-1000/s/121839557513/scratchpad/fix7.diff",
+      "Read src/cli.rs:290-370 (until_interrupted, stop_after_signal) and 895-909",
+      "Read src/mcp.rs:755-779 (serve_http graceful shutdown on ctrl_c)",
+      "Read src/repos/git.rs:125-560 (command env with token, probe/clone spawn sites, LiveGroups, killpg, Group)",
+      "Grep spawn/run_in sites in src/repos/git.rs",
+      "Read src/repos/service.rs:400-479 (claim_clones_dir, OWNER_MARKER, GIT_SETTINGS_DIR)",
+      "Grep tests for kill_running_commands, stopping and claim coverage",
+      "No commands were run (review is read-only)"
+    ]
+  }
+}

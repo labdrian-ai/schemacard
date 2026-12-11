@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "984e0f420a7a4190eef4a687e6a06cacda7f8ea0",
+    "head": "f21efc54a8dd0240de99531d0df81f8de681d17c",
+    "diff_sha256": "a9abba7a966995c4ef2c065d8c14dc59aa29ccc5915b75eea0f06cda7362746a",
+    "paths": [
+      "src/cli.rs",
+      "tests/cli.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "984e0f420a7a4190eef4a687e6a06cacda7f8ea0",
+      "head": "f21efc54a8dd0240de99531d0df81f8de681d17c",
+      "diff_sha256": "a9abba7a966995c4ef2c065d8c14dc59aa29ccc5915b75eea0f06cda7362746a"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "tests/cli.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:568-574",
+        "severity": "SUGGESTION",
+        "claim": "In sync, the progress-line write still returns at once on any stdout error that is not BrokenPipe. Examples are ENOSPC or EIO when stdout is sent to a file on a full or failing disk. The remaining sources are then never synced, and the failure count gathered so far is lost: the user sees the write error instead of 'N source(s) failed to sync'. This is the same early-return pattern that F1 of the base review raised, but the fix covers only the closed-pipe case. The base behaved the same way for these errors, because its outln! returned every io error early, so this commit did not introduce it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/cli.rs:572 `Err(e) if !e.is::<StdoutClosed>() => return Err(e)`",
+          "src/cli.rs:43-44 write_stdout_line maps only ErrorKind::BrokenPipe to StdoutClosed"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full candidate diff /tmp/claude-1000/s/121839557513/scratchpad/bp2.diff (src/cli.rs, tests/cli.rs)",
+      "src/cli.rs:17-45 outln!/StdoutClosed/write_stdout_line: BrokenPipe on a stdout write becomes the typed StdoutClosed; other io errors propagate unchanged",
+      "src/cli.rs:249-263 main/is_broken_pipe: a quiet exit 0 now requires e.is::<StdoutClosed>(), so a BrokenPipe io::Error from the serve transport goes to the 'error:' path (answers base F2); the unit test at src/cli.rs:912-917 asserts both sides",
+      "src/cli.rs:552-585 sync: StdoutClosed is ignored per source, the loop goes on, and the failed count still produces bail (answers base F1)",
+      "Grep of src/ for stdout writers: the only stdout writer outside MCP is outln!/write_stdout_line; src/lib.rs:9 denies clippy::print_stdout; no .context() wraps an outln-propagating call, so is::<StdoutClosed> sees the error at the top level",
+      "src/store.rs:413-420 source_names is ORDER BY name, so in tests/cli.rs:236-289 'a-gone' fails first and 'b-shop' then hits the closed pipe. On base that write returned a BrokenPipe that is_broken_pipe accepted, so the run exited 0 with c-shop unsynced; the new test's asserts (failure exit, '1 source(s) failed', 2 synced) are a real before/after differential (reasoned, not run)",
+      "src/cli.rs:745 outln!(\"\") replaces outln!() because format_args!() needs a format string; the output (one empty line) is unchanged",
+      "Risk line 'Risk: none': no secrets, permissions, path, exec or net surface changed in the diff",
+      "No commands were run (cargo fmt/clippy/test: not run)"
+    ]
+  }
+}

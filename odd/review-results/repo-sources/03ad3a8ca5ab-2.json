@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "c3c1d8de8ce11dda1caad5a2293b2f372368f01c",
+    "head": "03ad3a8ca5ab272aac8f7c8aa0294bbc29c3a632",
+    "diff_sha256": "64db9f0e8ee68308a29701c21e90d4ba88b914941546a8ab8c9ccc02a5a58824",
+    "paths": [
+      "src/mcp.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "c3c1d8de8ce11dda1caad5a2293b2f372368f01c",
+      "head": "03ad3a8ca5ab272aac8f7c8aa0294bbc29c3a632",
+      "diff_sha256": "64db9f0e8ee68308a29701c21e90d4ba88b914941546a8ab8c9ccc02a5a58824"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/mcp.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:428-431",
+        "severity": "SUGGESTION",
+        "claim": "kill_running_commands waits at most 2 s for spawns already under way (the `spawning` counter), then the caller goes on to std::process::exit. If another thread's cmd.spawn() is still in fork/exec after 2 s (for example on a host under heavy load or with git on a slow filesystem), the process exits first. That thread's later `live.stopping` check and killpg never run, so a git holding the repository token in its environment can outlive the process in its own process group. This is a residual gap in the acceptance item 'including one another thread is starting while the process stops'. The bound is a deliberate trade against hanging forever, but the timeout passes silently: nothing is logged.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:428-431 (bounded while loop: `started.elapsed() < Duration::from_secs(2)`)",
+          "src/repos/git.rs:465-477 (the spawning thread registers or kills only after cmd.spawn() returns)",
+          "src/cli.rs:350-357 (stop_after_signal calls kill_running_commands, then std::process::exit right away)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/repos.rs:234-268",
+        "severity": "SUGGESTION",
+        "claim": "The new test covers only the HTTP server's exit code for SIGINT and SIGTERM. Three acceptance claims have no automated test: (1) SIGHUP and SIGQUIT on serve --http; (2) a git started by an HTTP tool call is killed on the signal; (3) a git another thread is spawning at the moment of the stop is killed, which is the new `spawning` counter path in Group::spawn and kill_running_commands. Regressions in the counter's ordering (the decrement and the killpg happening under one lock) would pass CI.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/repos.rs:240 (loop over only (\"-INT\",130) and (\"-TERM\",143))",
+          "src/repos/git.rs:459-480 (Group::spawn spawning counter, not exercised by any added test)",
+          "/tmp/claude-1000/s/121839557513/scratchpad/fix8.diff (the only added tests are the_http_server_exits_on_signals and a_linked_marker_is_refused_and_not_followed)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff file /tmp/claude-1000/s/121839557513/scratchpad/fix8.diff in full",
+      "Read src/repos/git.rs:180-669 in the worktree (Group::spawn, LiveGroups, kill_running_commands, killpg, probe, clone_within, run_in)",
+      "Read src/cli.rs:290-357 (until_interrupted, stop_after_signal) and src/cli.rs:880-910 (serve --http wrapped in until_interrupted)",
+      "Read src/repos/service.rs:400-494 (claim_clones_dir, has_marker, remove_folder, OWNER_MARKER)",
+      "Grep for Command::new/.spawn() in src: the only git spawn site is Git::command plus Group::spawn, apart from test fixtures",
+      "Grep for serve_http/CancellationToken: serve_http's only caller is cli.rs:901, which runs inside until_interrupted, so removing the ctrl_c graceful shutdown leaves SIGINT handled by the CLI handler, which kills git",
+      "Grep for OWNER_MARKER/is_file: every marker check now goes through has_marker (symlink_metadata, regular file only); create_new refuses to write through a link or an existing entry",
+      "Checked the race: kill_running_commands sets stopping, takes the pids, then polls spawning under the lock; Group::spawn decrements spawning and runs killpg under the same lock guard, so when the poll sees spawning==0, that killpg has already been sent",
+      "Nothing was run (no build, test or command); this review is static only"
+    ]
+  }
+}

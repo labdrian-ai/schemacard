@@ -1,0 +1,137 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "03ad3a8ca5ab272aac8f7c8aa0294bbc29c3a632",
+    "head": "1e725844517bd5d9e12bddd532edbd909b50967d",
+    "diff_sha256": "82bb8c86640f647eb703ea31db9509c0e629fd3c0817118adcf0945c5080ab2e",
+    "paths": [
+      "src/cli.rs",
+      "src/mcp.rs",
+      "src/store.rs",
+      "src/store/links.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "03ad3a8ca5ab272aac8f7c8aa0294bbc29c3a632",
+      "head": "1e725844517bd5d9e12bddd532edbd909b50967d",
+      "diff_sha256": "82bb8c86640f647eb703ea31db9509c0e629fd3c0817118adcf0945c5080ab2e"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/mcp.rs",
+        "src/store.rs",
+        "src/store/links.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store/links.rs:371-378",
+        "severity": "WARNING",
+        "claim": "Only the most recently rejected proposal is remembered, because rejected_proposal is a single column that each rejection overwrites (links.rs:514). An agent can bring back an earlier rejected text with the same evidence by alternating: propose A with e1, which is rejected; propose B with e2, which is rejected and now rejected_proposal=B; propose A with e1 again. normalize(B) != normalize(A), so the new-evidence check is skipped and A waits again with no new evidence. That breaks the acceptance rule that a rejected proposal's text comes back only with new evidence. The opposite also happens: the 'known' set merges the evidence of every past rejected proposal (state='rejected', with no per-proposal grouping). A text can therefore be refused for citing evidence that only a different rejected text cited, which contradicts the comment 'only with evidence it did not cite'. No test covers more than one rejection.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:30-32 rejected_proposal is one TEXT column",
+          "src/store/links.rs:513-519 the reject path overwrites rejected_proposal = proposal",
+          "src/store/links.rs:371-372 the check fires only when the new text equals the last rejected text; known = all state='rejected' fingerprints of the link",
+          "src/store/links.rs test a_proposal_on_a_confirmed_link_keeps_its_evidence_apart exercises a single rejection only"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/store/links.rs:15-58",
+        "severity": "WARNING",
+        "claim": "The change edits MIGRATION_3 in place: it adds code_links.rejected_proposal and evidence.state to the existing CREATE TABLE statements instead of appending a MIGRATION_4. Any store opened by a build from c81038d to base already has user_version = 3. Store::open migrates only when version < SCHEMA_VERSION (still 3), so such a store never gets the new columns. Every link_code, review_link, pending_links and links_of call then fails with 'no such column: state' or 'no such column: rejected_proposal'. Code links are still under [Unreleased] in CHANGELOG.md, so only development or pre-release stores are affected, which is why this is a WARNING. No test opens a version-3 store from before the change.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/store/links.rs @@ -27,6 +27,9 @@ and @@ -44,6 +47,10 @@ add columns inside MIGRATION_3",
+          "src/store.rs:23-24 MIGRATIONS still has 3 entries, SCHEMA_VERSION = 3",
+          "src/store.rs:363-365 migrate runs only when version < SCHEMA_VERSION",
+          "src/store.rs:1294-1299 each migration runs only for version < target",
+          "src/store/links.rs:211-212,381,493,497,510,581,583 queries reference state; links.rs:366-367,514 reference rejected_proposal",
+          "CHANGELOG.md:5-13 code links are not in a released version"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/cli.rs:828-834",
+        "severity": "SUGGESTION",
+        "claim": "shown() replaces only Unicode Cc characters (char::is_control). Format characters in agent text pass through unchanged: bidi overrides and isolates (U+202A-U+202E, U+2066-U+2069), zero-width characters (U+200B-U+200D) and U+FEFF. They cannot move the cursor, but they can make the 'now' and 'proposed' text look different from what is stored in terminals that apply bidi, and the review decision depends on that text. Also, cli.rs has no test showing that an ESC or newline in a proposal, author, path or evidence note is printed as a space.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:830-833 c.is_control() is the only filter",
+          "src/cli.rs:758-801 the review list prints agent text through shown()"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/cli.rs:760-794",
+        "severity": "SUGGESTION",
+        "claim": "l.reference, p.reference and l.repo go to the terminal without shown(). A reference is built from introspected database object names, and a quoted PostgreSQL identifier may hold ESC or newline characters. Such a name reaches the terminal unfiltered in 'review list', so the goal that no control character reaches the terminal is only partly met. The same output was printed at base.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/cli.rs:764,778-779,788-789 reference and repo are formatted directly",
+          "src/store/links.rs:557-563 reference comes from object_ref(source, schema, table, column) and repo from r.name"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/store/links.rs:508-512",
+        "severity": "SUGGESTION",
+        "claim": "Rejecting a proposal turns every proposed evidence row into 'rejected' without deduplication. insert_evidence deduplicates only within the state being written. When the same text is re-proposed with new evidence plus the evidence it cited before, and rejected again, the shared citations are stored once more as 'rejected' on every cycle. Rejected rows also stay after a later proposal is accepted. Storage grows with each propose/reject cycle, which conflicts with the goal that evidence cited again is not stored twice.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:209-213 the dedup lookup is scoped to the target state",
+          "src/store/links.rs:510 UPDATE evidence SET state = 'rejected' WHERE ... state = 'proposed' has no check for existing rejected rows",
+          "src/store/links.rs:492-499 acceptance deletes only active rows and leaves rejected rows"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/mcp.rs:535-540",
+        "severity": "SUGGESTION",
+        "claim": "The new early cap on evidence items (refused before any clone is read) has no test. A test that sends 21 items whose repo has no clone, and expects the 'at most 20 evidence items' error rather than a clone or repository error, would pin the acceptance rule that the limit is checked before any clone is read.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:538-540 the new check",
+          "diff adds tests only in src/store/links.rs"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/cli.rs:819-822",
+        "severity": "SUGGESTION",
+        "claim": "'review reject L<n>' on a confirmed link with a waiting proposal prints 'discarded L<n>'. The link stays confirmed and only the proposal is rejected (with this change its evidence is kept as rejected). The message tells the reviewer the wrong thing about what happened. The output is unchanged from base.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/cli.rs:819-822 prints discarded for every link rejection",
+          "src/store/links.rs:508-519 the confirmed+proposal reject path keeps status confirmed"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff at /tmp/claude-1000/s/121839557513/scratchpad/u5fix.diff in full",
+      "Read /home/labdrian/schemacard-worktrees/review-1e725844517b/src/store/links.rs lines 1-620 (schema, insert_evidence, link_code, review_link, links_where, new test)",
+      "Read /home/labdrian/schemacard-worktrees/review-1e725844517b/src/cli.rs lines 740-865 (review list, shown, evidence_line)",
+      "Read /home/labdrian/schemacard-worktrees/review-1e725844517b/src/mcp.rs lines 495-584 (link_code tool, evidence cap)",
+      "Read /home/labdrian/schemacard-worktrees/review-1e725844517b/src/store.rs lines 22-24, 350-367, 1284-1303 (migration list and runner)",
+      "Read /home/labdrian/schemacard-worktrees/review-1e725844517b/CHANGELOG.md (code links not yet released)",
+      "Grep for other CLI output of agent text and for migration references",
+      "No commands, builds or tests were run (not run)"
+    ]
+  }
+}

@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "83dbe702d3464cb3948a9809a328b052a532f2f8",
+    "head": "c81038d197a55df2f639d8c914039758f0a2e22f",
+    "diff_sha256": "b9c86962435b1a072856bb0c772214248de21fa7c3b47314220c361492aca2c7",
+    "paths": [
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli.rs",
+      "src/mcp.rs",
+      "src/store.rs",
+      "src/store/links.rs",
+      "tests/cli.rs",
+      "tests/mcp.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "83dbe702d3464cb3948a9809a328b052a532f2f8",
+      "head": "c81038d197a55df2f639d8c914039758f0a2e22f",
+      "diff_sha256": "b9c86962435b1a072856bb0c772214248de21fa7c3b47314220c361492aca2c7"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli.rs",
+        "src/mcp.rs",
+        "src/store.rs",
+        "src/store/links.rs",
+        "tests/cli.rs",
+        "tests/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store/links.rs:322-337",
+        "severity": "WARNING",
+        "claim": "A link row can change after a person has seen it, and the review still applies to the new text. `link_code` rewrites the body of an inferred link in place (Updated) and overwrites any proposal waiting on a confirmed link. `review_link(id, approve)` checks no version or text, so between `review list` and `review approve L<n>` an agent can replace the text, and the person confirms an explanation or proposal they never saw. This is new: description proposals are immutable rows, so `review <id>` always applies to the text that was listed.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:322-337 (UPDATE code_links SET body/proposal on an existing id)",
+          "src/store/links.rs:412-451 (review_link applies by id with no text or updated_at check)",
+          "src/cli.rs:767-791 (review list prints the text the person reviews)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/store/links.rs:330-337",
+        "severity": "WARNING",
+        "claim": "Nothing remembers a rejected proposal on a confirmed link. An agent can send the same text with the same evidence again right away, and it waits for review again (ProposedOnConfirmed), so the reviewer can be asked to reject it again and again. The rejected-text and discarded-link rules do not cover this case. Also, `insert_evidence` attaches the proposal's evidence to the link itself. When the proposal is rejected (review_link clears only proposal* columns), that evidence stays and is shown in describe_table and review list as support for the confirmed text, with no way to tell it apart.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:330-337 (confirmed branch sets proposal without consulting prior rejections)",
+          "src/store/links.rs:355 (insert_evidence(Owner::Link(id)) for every branch, including ProposedOnConfirmed)",
+          "src/store/links.rs:441-446 (reject clears proposal columns only; evidence rows remain)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/mcp.rs:543-581",
+        "severity": "WARNING",
+        "claim": "The MCP layer checks every evidence item before the store's MAX_EVIDENCE (20) and note-length limits run. Each code item calls `current_clone`, which takes the store lock and writes `touch_clone`, then reads a file of up to 256 KiB. So a single `link_code` or `propose_description` call with thousands of items does thousands of SQLite writes and file reads before it is refused. `link_code` and `propose_description` are sync tool functions, so this IO runs on the async runtime thread. The existing repository read tools deliberately move it off that thread (`read_clone` uses spawn_blocking). `propose_description` moved from pure store access to this path.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:543-581 (evidence(): per-item current_clone + files::read_file, no count check)",
+          "src/repos/service.rs:250-257 (current_clone locks store and calls touch_clone)",
+          "src/store/links.rs:152-168 (check_evidence enforces MAX_EVIDENCE only in the store, after the MCP checks)",
+          "src/mcp.rs:290-307 (read_clone runs clone reads via spawn_blocking; link_code/propose_description do not)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/store/links.rs:355",
+        "severity": "WARNING",
+        "claim": "Evidence is always appended and never de-duplicated by fingerprint. Each repeat `link_code` call on an inferred or confirmed link adds up to 20 more rows, even identical ones; the test expects a duplicate (evidence.len() == 3 after [code1] then [code1, code9]). An agent that re-links on every study pass grows the evidence table without limit. `describe_table` returns all evidence for every link on the table and its columns, so its response grows without limit.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:183-245 (insert_evidence inserts every item unconditionally)",
+          "src/store/links.rs:640 (test asserts evidence len 3 including duplicate code(1))",
+          "src/store/links.rs:463-508 (links_where loads all evidence per link for describe_table)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "tests/cli.rs:46-68",
+        "severity": "WARNING",
+        "claim": "No test covers acceptance item 'review list shows both, links with an L id'. The CLI test checks only 'nothing to review' and error paths. No test runs `review list` with a pending link, a successful `review approve L<n>` or `review reject L<n>`, or the confirmed-with-proposal display. The MCP test does not cover a proposal on a confirmed link, a discarded link refused without new evidence, or a rejected description re-proposed through MCP. A regression in the CLI output or the L-id wiring would go undetected at the externally observable level.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/cli.rs:46-68 (only empty list and error ids exercised)",
+          "tests/mcp.rs diff hunk +255-288 (only created link and a description with a note)",
+          "src/cli.rs:767-791 (untested link listing branch)"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/store/links.rs:447",
+        "severity": "SUGGESTION",
+        "claim": "Once confirmed, a link with no waiting proposal can never be discarded or removed: review_link fails with 'already confirmed, with nothing waiting', and no command deletes links. When the code changes and a confirmed link becomes wrong, it stays in describe_table until the whole repository is removed, which cascades away all its links.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/links.rs:426-447 (match arms: confirmed without proposal falls to bail)",
+          "src/store/links.rs:20 (repo_id ON DELETE CASCADE is the only removal path)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full candidate diff /tmp/claude-1000/s/121839557513/scratchpad/u5.diff (named in the prompt)",
+      "Read the worktree src/mcp.rs:255-480 (respond_repo, read_clone, propose_description context)",
+      "Read the worktree src/repos/files.rs:1-220 (resolve path-escape checks, read_file limits and line count)",
+      "Read the worktree src/repos/service.rs:240-280 (current_clone touches the clone under the store lock)",
+      "Read the worktree src/store.rs:840-920 (propose_description, review) and 1100-1310 (describe_table, migrate)",
+      "Grepped migration tests: src/store/repos.rs:497-537 upgrades a v1 store to SCHEMA_VERSION, which now includes MIGRATION_3",
+      "Path escape for link_code and evidence goes through files::resolve (relative only, no '..', no .git, canonicalized inside the clone); no new exec or net imports in the diff",
+      "No commands were run (no cargo build, test, clippy or fmt); all results come from reading the code"
+    ]
+  }
+}

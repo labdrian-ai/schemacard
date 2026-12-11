@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f21efc54a8dd0240de99531d0df81f8de681d17c",
+    "head": "4ec8b1287678a561373c1fab4c32942a7386868e",
+    "diff_sha256": "181b8c60ccc5b512a0f7805ab251cb56884b193c8151dc1a2b826d671b77c6b9",
+    "paths": [
+      "docs/playbook/works/repo-sources/decisions.md",
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli.rs",
+      "src/cli/repo.rs",
+      "src/lib.rs",
+      "src/repos/mod.rs",
+      "src/store.rs",
+      "src/store/repos.rs",
+      "tests/cli.rs",
+      "tests/common/mod.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f21efc54a8dd0240de99531d0df81f8de681d17c",
+      "head": "4ec8b1287678a561373c1fab4c32942a7386868e",
+      "diff_sha256": "181b8c60ccc5b512a0f7805ab251cb56884b193c8151dc1a2b826d671b77c6b9"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/repo-sources/decisions.md",
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli.rs",
+        "src/cli/repo.rs",
+        "src/lib.rs",
+        "src/repos/mod.rs",
+        "src/store.rs",
+        "src/store/repos.rs",
+        "tests/cli.rs",
+        "tests/common/mod.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli/repo.rs:100-125",
+        "severity": "WARNING",
+        "claim": "The comment says everything that can fail without the token is checked before the token is read, but the (URL, branch) uniqueness check runs only inside store.add_repo, after read_token and after cipher_for_new_secret. Failure mode: `repo add other --github acme/shop-api --branch main --token-file -` against an existing (URL, branch) makes the user type or pipe the token first, then refuses it. On a store with no key yet, the run can also create a new key file (cipher_or_create) even though nothing gets sealed. The test urls_with_credentials_and_bad_branches_are_refused_before_the_token_is_read does not cover the duplicate-URL case, and it never shows that the token was left unread.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli/repo.rs:109-124 checks only the name before read_token",
+          "src/store/repos.rs:161-174 holds the url/branch check inside add_repo"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli/repo.rs:133-136",
+        "severity": "WARNING",
+        "claim": "After success, `repo add` tells the user to run `schemacard repo test <name>`, but RepoCommand has only Add, List and Remove in this commit. Following that advice fails with clap's unrecognized-subcommand error. The CLI is part of the contract (Risk 3). The Repo command help 'Register, check and study code repositories' also names actions that do not exist yet.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli/repo.rs:12-34 RepoCommand variants Add, List, Remove only",
+          "src/cli/repo.rs:134 message text"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/store/repos.rs:147-191",
+        "severity": "WARNING",
+        "claim": "The rule of one repository per (URL, branch) compares raw strings, and URLs are not normalized. Each of these pairs registers twice for the same remote and branch: `--github acme/Shop` and `--github acme/shop` (GitHub paths are case-insensitive); `--github acme/shop` and `--url https://github.com/acme/shop` (no .git); `--url https://git.example.com/a.git` and `--url https://GIT.example.com/a.git` or `.../a.git/`. Later units would then clone and study the same branch under two names.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/mod.rs:56-88 builds and stores the URL verbatim",
+          "src/store/repos.rs:36 UNIQUE (url, branch) on raw text"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/store.rs:343-350",
+        "severity": "WARNING",
+        "claim": "Each migration runs as a deferred `BEGIN; <migration> PRAGMA user_version = N; COMMIT;` without re-reading user_version after taking the write lock. Two new-binary processes that open the same version-1 store at once (for example `serve` starting while a CLI command runs) both read version 1. The second waits on busy_timeout, then fails with 'table repos already exists'. The pattern already existed for MIGRATION_1 on empty stores, but schema 2 makes every existing store go through it on upgrade. The failure is transient: a retry succeeds.",
+        "evidence_class": "inferential",
+        "causal_disposition": "worsened",
+        "proof_refs": [
+          "src/store.rs:339 reads version once before the loop",
+          "src/store/repos.rs:13 CREATE TABLE repos has no IF NOT EXISTS"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/cli/repo.rs:113-118",
+        "severity": "WARNING",
+        "claim": "The spec (line 13) and the acceptance define a generic host as 'a URL and a username'. The candidate accepts `--url` with no `--username` whenever no token is given, and stores an empty username; the test a_generic_host_needs_a_user_name_for_its_token asserts this case succeeds. Requiring the username only together with a token may be intended, but it is not what the spec says.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/mod.rs:77-88 username defaults to empty",
+          "tests/repos.rs: `repo add pub --url <url> --branch dev` asserted ok"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/cli/repo.rs:164-169",
+        "severity": "SUGGESTION",
+        "claim": "short() slices `&c[..c.len().min(12)]` by bytes. It panics if a stored studied_commit or head_commit is non-ASCII and has a char boundary that is not at byte 12. Nothing writes those columns in U1, so the trigger can come only from later units or a hand-edited store.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      },
+      {
+        "id": "F7",
+        "location": "src/cli/repo.rs:33",
+        "severity": "SUGGESTION",
+        "claim": "The help for `repo remove` says 'Remove a repository and its clone', but remove_repo only deletes the row, and its own doc says the clone is the caller's to remove. Harmless in U1, where no clone exists, but the help text promises behavior the code does not have.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      },
+      {
+        "id": "F8",
+        "location": "tests/repos.rs:206-231",
+        "severity": "SUGGESTION",
+        "claim": "The key-consistency check is tested in one direction only: source first, then a repo token with another key. Nothing covers the case this commit newly enables: a repo token first, then `source add` with a different key (or no key file), which key_of_sealed_secrets now refuses via the repos branch of any_sealed_secret. Nothing checks the error text either. Also, user-facing messages for repos still talk about sources: validate_source_name says 'source names use...', and existing_cipher says 'the key that sealed these sources'.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/121839557513/scratchpad/u1.diff",
+      "Read worktree src/cli.rs:280-360 (Paths key helpers, existing_cipher, cipher_or_create)",
+      "Read worktree src/store.rs:320-380 (Store::init migration loop, add_source) and 1580-1604 (validate_source_name)",
+      "Read worktree src/crypto.rs in full (AAD 'schemacard/v1/source:<context>'; a source name cannot contain ':', so 'repo:<name>' cannot collide)",
+      "Read worktree src/cli/repo.rs:95-139",
+      "Read worktree docs/playbook/works/repo-sources/spec.md",
+      "Grep of the worktree for dsn_sealed, existing_cipher, source_names, any_sealed_secret and token flag mentions: no other path reseals or rotates secrets",
+      "Checks: token read from a file or stdin only; the key is checked before the token is read; the token is not echoed in output, list or JSON (RepoSummary has no token field); URLs with credentials, a query or a fragment, and http, are refused; branch names starting with '-' are refused",
+      "No commands run: per contract, nothing was built, tested or executed"
+    ]
+  }
+}

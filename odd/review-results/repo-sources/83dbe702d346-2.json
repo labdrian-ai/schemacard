@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f202417567fcbe23e822e03f170d058a97619ad6",
+    "head": "83dbe702d3464cb3948a9809a328b052a532f2f8",
+    "diff_sha256": "9c50224ac41bd899238b7285d1a67ff1370fd776e58e6a75bafa39f3ed4ad88e",
+    "paths": [
+      "src/cli.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs",
+      "src/store.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f202417567fcbe23e822e03f170d058a97619ad6",
+      "head": "83dbe702d3464cb3948a9809a328b052a532f2f8",
+      "diff_sha256": "9c50224ac41bd899238b7285d1a67ff1370fd776e58e6a75bafa39f3ed4ad88e"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs",
+        "src/store.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:403-419",
+        "severity": "WARNING",
+        "claim": "kill_running_commands takes one snapshot of LIVE_GROUPS and nothing stops new registrations afterwards. The CLI builds its runtime with tokio::runtime::Runtime::new() (src/cli.rs:250), which is multi-threaded, so server tool-call tasks keep running on worker threads while stop_after_signal runs on the main thread. Two cases leave a token-bearing git running after exit: (a) a worker has returned from cmd.spawn() (src/repos/git.rs:199 or 295) but has not yet run the push in Group::of when the snapshot is taken; (b) a tool call that was waiting (for example on the per-repo op lock, or between the probe and the clone) spawns a new git between the snapshot and process::exit. Neither git is in the list, std::process::exit drops nothing, so kill_on_drop and Group::drop never run. That git sits in its own process group (process_group(0)), which shields it from the terminal's signal, and it keeps the token in its environment (GIT_CONFIG_VALUE_n carries http.extraHeader). The window is narrow but reachable, and it breaks the acceptance item 'leave no git process holding the token'. A fix: set a stopping flag under the same mutex before taking the snapshot, and have Group::of kill the group at once when the flag is set.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:403-419 (snapshot clone, push in Group::of after spawn, no stopping flag)",
+          "src/cli.rs:250 (Runtime::new, multi-thread)",
+          "src/cli.rs:328-335 (snapshot taken, then process::exit)",
+          "src/repos/git.rs:165-189 (token in env; process_group(0); kill_on_drop)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/repos.rs:447-511",
+        "severity": "SUGGESTION",
+        "claim": "The new server test sends only SIGTERM. The acceptance also names SIGINT, SIGHUP and SIGQUIT for the stdio server (exit code 128 + the signal number), and no test in the diff covers the new CLAIM mutex in claim_clones_dir (two first clones in one process) or the WAL busy retry in Store::init (concurrent open or upgrade). A regression in those paths would pass the suite.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/repos.rs:447-511 (only kill -TERM, expects 143)",
+          "src/repos/service.rs:411-415 (CLAIM mutex, no test in diff)",
+          "src/store.rs:339-353 (busy retry loop, no test in diff)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff file /tmp/claude-1000/s/121839557513/scratchpad/fix6.diff in full",
+      "src/cli.rs:250-349 (runtime construction, until_interrupted, stop_after_signal)",
+      "src/repos/git.rs:150-489 (command env with token, probe, clone_within, Group, LIVE_GROUPS, kill_running_commands, Drop)",
+      "src/repos/git.rs:596-600 run_in (no auth, not tracked; carries no token)",
+      "grep of src for Command::new / spawn / Group::of: every token-bearing spawn goes through Group::of",
+      "src/mcp.rs:225-274 (tool handlers, read_clone with spawn_blocking)",
+      "src/repos/service.rs:160-219 and 395-435 (clone flow, claim_clones_dir with CLAIM mutex; marker written while the lock is held, so the in-process race is closed)",
+      "src/store.rs:304-362 and 1281-1304 (init WAL retry; migrate uses BEGIN IMMEDIATE and checks the version again, so a concurrent upgrade is safe)",
+      "Considered and rejected: pid reuse in the killpg loop (a reaped empty group is forgotten in the same synchronous step, so reuse would need a full pid wrap); a deadlock in kill_running_commands (it clones the list before kill_now takes the lock again)",
+      "Nothing was run (reviewer contract: no edits, no execution)"
+    ]
+  }
+}

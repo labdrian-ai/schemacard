@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "db197dee34076a76321103cd01f90862a8f63363",
+    "head": "69fb281aa6f1e4ea0f40c2b22f116100e340b81a",
+    "diff_sha256": "231f29970ee1bc0a0fc482e719006ba83b6ebee143b686858fa5ac17f3d51f23",
+    "paths": [
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli.rs",
+      "src/mcp.rs",
+      "src/repos/files.rs",
+      "src/repos/mod.rs",
+      "tests/mcp.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "db197dee34076a76321103cd01f90862a8f63363",
+      "head": "69fb281aa6f1e4ea0f40c2b22f116100e340b81a",
+      "diff_sha256": "231f29970ee1bc0a0fc482e719006ba83b6ebee143b686858fa5ac17f3d51f23"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli.rs",
+        "src/mcp.rs",
+        "src/repos/files.rs",
+        "src/repos/mod.rs",
+        "tests/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/mcp.rs:209-223",
+        "severity": "WARNING",
+        "claim": "The new clone_repo MCP tool sends the full anyhow chain of Repos::clone_repo to the agent through respond(), which formats errors as {e:#}. Several reachable error paths in that chain contain absolute server paths. crypto::create_private_dir produces 'creating <clones_dir>/<id>'. Git::empty_config produces 'creating <repos_dir>/.git-config/empty-gitconfig'. Git::command produces 'the repos folder <path> must be an absolute path'. git's own stderr is passed through redact(), which removes only tokens and control characters, so a message such as \"fatal: could not create work tree dir '<dest>'\" also gets through. Any of these is triggered by a repos folder that is read-only, full or misconfigured. Each one breaks the acceptance rule 'No tool returns a token or a server disk path'. The CLI path existed before this change; this change exposes it to MCP agents, and no test covers it (tests/mcp.rs checks only that a successful clone_repo reply has no 'path' key).",
+        "evidence_class": "deterministic",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/mcp.rs:495-505 respond() returns format!(\"{e:#}\") as tool error text",
+          "src/repos/service.rs:191 create_private_dir(&parent)? inside clone_repo",
+          "src/crypto.rs:126 .with_context(|| format!(\"creating {}\", dir.display()))",
+          "src/repos/git.rs:102 and 127-131 errors embedding config/repos folder paths",
+          "src/repos/git.rs:343-345 git stderr returned after redact()",
+          "src/repos/git.rs:491-513 redact() strips tokens/controls only, not paths",
+          "tests/mcp.rs:913-916 only the success path is checked for a server path"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli.rs:763-766",
+        "severity": "WARNING",
+        "claim": "This change wraps stdio serving in until_interrupted. Before it, SIGINT/SIGTERM/SIGHUP ended the process through the default handler. Now tokio catches the signal, the future is dropped, run() returns Err(\"interrupted\") and main() drops the Runtime. rmcp's stdio transport reads stdin through tokio::io::stdin, which runs blocking reads on the blocking pool. Dropping the runtime waits without a timeout for that read to finish. So on Ctrl-C in a terminal, or a SIGTERM from a client that keeps stdin open, the process can stay alive after printing 'error: interrupted' until stdin gives a line or EOF. A second Ctrl-C does nothing because tokio's handler stays installed. The async tasks, and with them the kill_on_drop git children, appear to be dropped before that wait, so the clone itself is probably still stopped. There is no test of the stdio interruption path. I did not verify the tokio and rmcp internals in this session.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/cli.rs:765 return until_interrupted(mcp::serve_stdio(server)).await",
+          "src/cli.rs:277-307 until_interrupted registers SIGINT/SIGTERM/SIGHUP handlers and drops the work",
+          "src/cli.rs:250-266 Runtime::new + block_on, runtime dropped at end of main with no shutdown_timeout/shutdown_background",
+          "src/mcp.rs:509-513 serve_stdio uses rmcp::transport::stdio()",
+          "base src/mcp.rs serve_stdio was not wrapped in until_interrupted (diff hunk at src/cli.rs:738-766)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/files.rs:551-618",
+        "severity": "WARNING",
+        "claim": "search() ignores every filesystem error during the walk and the read (each one is a `let Ok(..) else { continue }`). read_clone resolves the clone path once, in current_clone, and does not hold the per-repository operation lock. So when a clone_repo refresh swaps in a new clone and remove_folder deletes the old one while a search runs, the search returns partial or empty results. Those results still carry the old commit and show files_capped=false and matches_capped=false, so an agent cannot tell an incomplete search from a complete one. list_folder and read_file fail with an error in the same race, so only search hides it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/files.rs:552-562 and 585-599 errors skipped silently",
+          "src/mcp.rs:175-191 read_clone takes the path from current_clone without the op lock",
+          "src/repos/service.rs:227-229 old clone folder removed right after a refresh records the new one"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/files.rs:532-539",
+        "severity": "SUGGESTION",
+        "claim": "search() trims the query before matching and echoes back the trimmed form. A 'literal' search for text with leading or trailing spaces (for example ' id ' to find a whole word) is silently changed into a wider search, and the tool contract does not say so.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/files.rs:532 let query = query.trim();",
+          "src/mcp.rs:255-257 tool description says 'literal text'"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/files.rs:375-378",
+        "severity": "SUGGESTION",
+        "claim": "resolve() trims whitespace from the requested path and rejects any backslash. On Unix, repository files whose names start or end with spaces, or contain a backslash, can still appear in list_folder output but cannot be read or used as a search folder. list_folder lists names verbatim, so the agent gets a path it cannot open.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/files.rs:375-377 trim and backslash refusal",
+          "src/repos/files.rs:441-463 list_folder emits names verbatim"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "tests/mcp.rs:862-977",
+        "severity": "SUGGESTION",
+        "claim": "The U4 row asks for 'MCP tests per tool and limit'. The MCP tests cover the happy path, one '..' refusal and one '.git' refusal. No MCP test covers the truncated, files_capped or matches_capped flags, the query length limit, a symlink escape, the refusal of mark_repo_studied on a stale clone, refresh=true, or stopping a clone when the stdio session is interrupted. The limits are tested only at the files.rs unit level, and the stdio interruption not at all.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/mcp.rs:862-977 only two repository MCP tests",
+          "docs/playbook/works/repo-sources/spec.md U4 row: 'MCP tests per tool and limit' marked Done"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/121839557513/scratchpad/u4.diff",
+      "Read the worktree src/repos/service.rs (clone_repo, current_clone, mark_studied, remove_idle, is_clone_folder, CloneInfo)",
+      "Read src/repos/git.rs lines 100-379 (command(), shallow_clone, clone_within, stderr handling) and redact() at lines 491-513",
+      "Read src/store/repos.rs RepoSummary/CloneRecord and record_clone/touch_clone/mark_studied",
+      "Read src/cli.rs main(), until_interrupted(), optional_cipher/repos_with, serve()",
+      "Read src/mcp.rs respond()",
+      "Grep src/crypto.rs create_private_dir (error context includes dir.display())",
+      "Checked resolve(): absolute paths, '..', '.git' by name and after canonicalize, symlink escape through canonicalize+starts_with; no path escape found in read_file, list_folder or search (search does not follow links)",
+      "No commands were run (review-only contract); no build or test results are claimed"
+    ]
+  }
+}

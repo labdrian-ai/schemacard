@@ -1,0 +1,39 @@
+{
+  "verdicts": [
+    {
+      "id": "F1",
+      "result": "reproduced",
+      "command": "Built head and base copies (git archive into the mktemp -d /tmp/claude-1000/s/121839557513/scratchpad/verify.Y3vN, then cargo build) and started a TCP listener that accepts connections and never answers (python3 -I hold.py, port 42219). Script /tmp/claude-1000/s/121839557513/scratchpad/verify.Y3vN/scripts/f1.sh does: set -m; temporary SCHEMACARD_DB, SCHEMACARD_KEY_FILE and SCHEMACARD_REPOS_DIR; `schemacard repo add --url https://127.0.0.1:42219/acme/<name>.git --branch main --username acme --token-file tok <name>`; `schemacard repo test <name> &`; waits until pgrep -f finds a process with the URL; sends SIGINT (mode pid: kill -INT <pid>; mode group: kill -INT -<pgid>, which is what Ctrl-C does to the terminal's foreground group); waits 300 ms; lists processes with the URL; then kills only those pids. Ran it with each binary: `f1.sh target-{head,base}/debug/schemacard <name> {pid,group} 42219`.",
+      "output": "HEAD, group (Ctrl-C model). Before the signal: git ls-remote pid 652796 had pgid 652796, and git remote-https and git-remote-https were in the same group, apart from schemacard's group 652770. After the signal schemacard was gone, and 300 ms later 652796, 652797 and 652798 were still running. git ls-remote now had ppid 1, the token header still in its environment. HEAD, pid only: 3 git processes were left. BASE, group: before the signal all git processes had schemacard's pgid 652931. 300 ms after the signal no git process was left. BASE, pid only: 3 git processes were left. The pid-only signal leaves git running on both commits, so it does not show the regression. The group signal, the real Ctrl-C case, shows git surviving only on head. Every leftover git pid was killed afterwards, and pgrep found no git left.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F2",
+      "result": "reproduced",
+      "command": "In a third scratch copy of head (verify.Y3vN/f2), added a line to Group::drop that, just before killpg, reads the leader's state from /proc/<pid>/stat (None means the leader is already reaped). Also added the test f2_clone_timeout_reaps_leader_first: shallow_clone against a listener that never answers, with CloneLimits{timeout:300ms}. Ran: cargo test --lib -- f2_clone_timeout_reaps_leader_first a_timeout_leaves_no_helper_behind --nocapture --test-threads=1. On base: rg -c 'process_group|killpg|struct Group' base/src/repos/git.rs",
+      "output": "Clone timeout path: 'F2PROBE group drop: leader 659806 state before killpg = None (None = already reaped)' and 'clone result: Err(the clone took longer than 0 s and was stopped)'. The leader is reaped before Group::drop runs killpg, so the SAFETY claim that the leader was 'not yet waited for' is false on this path. Probe timeout path (a_timeout_leaves_no_helper_behind): 'leader 659676 state before killpg = Some('R')', so in this run the leader was not yet reaped there. The reuse of the pid by an unrelated group, which is the harmful outcome, was not shown: only the broken precondition was. Base: rg prints 'none', so base has no Group, killpg or process_group.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F3",
+      "result": "reproduced",
+      "command": "Added a test f3_probe before redaction_removes_terminal_controls in the head and base copies. It calls redact(\"x{c}y\", None) for U+E0041, U+FE0F, U+E0100, U+034F, U+115F, U+1160, U+3164 and U+1D173 and prints whether each character survives. Ran: cargo test --lib -- f3_probe --nocapture (in head and in base)",
+      "output": "Head: kept=true for all 8 (U+E0041, U+FE0F, U+E0100, U+034F, U+115F, U+1160, U+3164, U+1D173). Base: kept=true for all 8 as well. The gap exists on both commits, so it was not introduced by this diff. Head only adds the partial is_invisible_format list.",
+      "base_result": "reproduced"
+    },
+    {
+      "id": "F4",
+      "result": "reproduced",
+      "command": "Added a test f4_probe in the head and base copies. It calls Git::new(tempdir/\"r\\xff\"/.git-config).command(None) with a non-UTF-8 OsStr and prints the result. Ran: cargo test --lib -- f4_probe --nocapture (in head and in base)",
+      "output": "Head: 'F4PROBE command on non-UTF-8 repos folder: Err(the repos folder /tmp/.tmpJeqf5m/r\\ufffd must be an absolute path without ':')'. That is the misleading message for a path with no ':'. Base: 'F4PROBE command on non-UTF-8 repos folder: Ok(())'.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F5",
+      "result": "reproduced",
+      "command": "In the head copy, changed `assert!(ceiling.ends_with(\"relative-repos\"))` to `ends_with(\"forced-failure\")` so the test fails. Checked that relative-repos was absent, ran cargo test --lib -- a_relative_or_colon_repos_folder_cannot_lift_the_ceiling, then ran eza -aT relative-repos in the crate root. Base: rg -c relative-repos base/src",
+      "output": "Before the run: 'absent before'. The test failed ('panicked at src/repos/git.rs:803:9', 'test result: FAILED. 0 passed; 1 failed'). Afterwards the crate root held relative-repos/.git-config/{empty-gitconfig, home}, left behind. Base: rg found no match ('no test named relative-repos'), so the test and its leftover folder do not exist on base.",
+      "base_result": "not-reproduced"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "kind": "sweeper",
+  "base": "4ec8b1287678a561373c1fab4c32942a7386868e",
+  "head": "9ec708130c9f95b68b8e0da71d308a6fda0e7713",
+  "diff_sha256": "793c86d45a53a6ec77d03c9c43e6dfe1a46ba91fc5a6474d9995905fe7fe5f50",
+  "sweep": "9ec708130c9f-1.sweep.json",
+  "commit": null,
+  "candidates": [
+    {
+      "candidate": "T3: ?? src/repos/git.rs",
+      "disposition": "live",
+      "evidence": "src/repos/git.rs is the uncommitted work in progress of unit U2 (the git runner) of docs/playbook/works/repo-sources/spec.md; it is committed with U2, not a leftover of this commit"
+    }
+  ]
+}

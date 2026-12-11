@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1e725844517bd5d9e12bddd532edbd909b50967d",
+    "head": "1e13798773636488df8de49b7b357d00884bf2df",
+    "diff_sha256": "a83b5c0a374ab87798ffff3031699760c7a0b1ab93968ad43e8ec98ddad02ff9",
+    "paths": [
+      "src/cli.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "1e725844517bd5d9e12bddd532edbd909b50967d",
+      "head": "1e13798773636488df8de49b7b357d00884bf2df",
+      "diff_sha256": "a83b5c0a374ab87798ffff3031699760c7a0b1ab93968ad43e8ec98ddad02ff9"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:844-856",
+        "severity": "WARNING",
+        "claim": "`is_format` lists only some of the invisible format (Cf) characters, and `shown` strips only Cc controls besides that list. Other zero-width or invisible format characters still reach `review list` output unchanged. Examples: the Unicode tag block U+E0001 and U+E0020..=U+E007F, which can carry hidden ASCII text in agent-written descriptions or link explanations; U+0600..=U+0605; U+06DD; U+070F; U+110BD; U+1BCA0..=U+1BCA3; U+1D173..=U+1D17A. The line and paragraph separators U+2028 and U+2029 are not Cc, so they also pass. For example, shown(\"a\\u{E0041}b\") returns its input unchanged. This does not fully meet the acceptance line that `review list` prints no zero-width character from agent-supplied text. A complete fix would test the Unicode Cf category, or add these ranges, plus U+2028 and U+2029.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/cli.rs:830-840 shown() maps only c.is_control() (Cc) or is_format(c) to a space",
+          "src/cli.rs:844-856 is_format matches only U+00AD, U+061C, U+180E, U+200B-200F, U+202A-202E, U+2060-206F, U+FEFF and U+FFF9-FFFB; no range covers U+E0000-E007F or the other Cf code points",
+          "src/cli.rs:760-801 every agent-supplied field in review list goes through shown()"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli.rs:762-792",
+        "severity": "SUGGESTION",
+        "claim": "`p.created_at` and `l.updated_at` are TEXT columns read from the database and printed raw, without `shown`. Acceptance says no control character from database-supplied text, so a store edited outside schemacard could put escape sequences in these fields and they would reach the terminal. schemacard writes these values itself, so only a tampered database can trigger this.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/cli.rs:766 p.created_at printed without shown()",
+          "src/cli.rs:792 l.updated_at printed without shown()",
+          "src/store/links.rs:128 updated_at: String",
+          "src/store/links.rs:24 created_at TEXT NOT NULL"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff file /tmp/claude-1000/s/121839557513/scratchpad/harden.diff (named by the prompt).",
+      "src/repos/git.rs:383-523: LiveGroups, kill_running_commands, Group::spawn with the new Counted drop guard. The guard is created after `spawning += 1` with the lock released, so a panic in cmd.spawn() runs Drop and counts down; live_groups() recovers a poisoned lock. On the normal path the code takes the lock, forgets the guard and counts down under the same guard that later checks `stopping` and kills or registers. No double count-down, missed count-down or lock re-entry found. This matches the acceptance line.",
+      "src/repos/service.rs:395-499: claim_clones_dir and has_marker. DirEntry::file_type does not follow symlinks, so a link or file named .git-config now counts as foreign, and a file_type error also counts as foreign (the safe side). The new test only_real_entries_count_as_schemacards was read only; it was not run.",
+      "src/cli.rs:749-870: review list output paths, shown and is_format; every agent-supplied text field now goes through shown.",
+      "src/store/links.rs:95-139: the LinkView and EvidenceView field types.",
+      "No commands were run (cargo fmt, clippy and test: not run)."
+    ]
+  }
+}

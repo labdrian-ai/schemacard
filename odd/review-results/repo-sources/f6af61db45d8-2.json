@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "9ec708130c9f95b68b8e0da71d308a6fda0e7713",
+    "head": "f6af61db45d85a28503b2b7cd95b1336724d34fd",
+    "diff_sha256": "f8b119d866bd5bd9e24a655abebad758191aec9e377d179465fbd3def1d15e29",
+    "paths": [
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli.rs",
+      "src/cli/repo.rs",
+      "src/repos/git.rs",
+      "src/repos/mod.rs",
+      "src/repos/service.rs",
+      "src/store.rs",
+      "src/store/repos.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "9ec708130c9f95b68b8e0da71d308a6fda0e7713",
+      "head": "f6af61db45d85a28503b2b7cd95b1336724d34fd",
+      "diff_sha256": "f8b119d866bd5bd9e24a655abebad758191aec9e377d179465fbd3def1d15e29"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli.rs",
+        "src/cli/repo.rs",
+        "src/repos/git.rs",
+        "src/repos/mod.rs",
+        "src/repos/service.rs",
+        "src/store.rs",
+        "src/store/repos.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:106-150",
+        "severity": "WARNING",
+        "claim": "The isolation does not cover the repository-local config. Git::command never sets current_dir, GIT_DIR or GIT_CEILING_DIRECTORIES, and Git::probe (lines 153-158) runs `git ls-remote` in the process cwd. When schemacard is run (for example from cron or a shell) inside any git work tree, git reads that tree's .git/config, along with its include/includeIf files. Those settings then apply to the probe: url.<base>.insteadOf can rewrite the stored https URL to another https host, which receives the Authorization header built from the sealed token; http.sslVerify=false or http.proxy can expose it; an extra http.extraHeader can be added. GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL only remove the system and global levels. The command-scope credential.helper reset does not undo insteadOf or the proxy/TLS keys. The test the_users_git_config_is_never_read covers only the global file. Concrete failure: a cwd repo with `[url \"https://evil.example/\"] insteadOf = https://github.com/` makes `repo test` send the GitHub token to evil.example.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:133-140 sets only GIT_CONFIG_NOSYSTEM/GIT_CONFIG_GLOBAL",
+          "src/repos/git.rs:155-158 spawns ls-remote with no current_dir",
+          "src/repos/git.rs:490-514 test only writes $HOME/.gitconfig"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/git.rs:159-162",
+        "severity": "WARNING",
+        "claim": "A timeout kills only the direct `git` child (kill_on_drop). For https, git runs `git remote-https` as a grandchild, and that process is not in the kill. It is left orphaned while still blocked in curl reading from a server that is silent. No http.lowSpeedLimit/lowSpeedTime or other curl read limit is configured, so the orphan can keep running indefinitely. Its environment still holds GIT_CONFIG_VALUE_n with the Basic token. Concrete failure: a daily `repo check` cron against a host that accepts connections and never answers leaves one more stuck process each day, each holding the token in its environ. The a_silent_server_times_out test asserts only Probe::Timeout and does not check for leftover processes.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:145-148 kill_on_drop only on the direct child",
+          "src/repos/git.rs:115-144 no http.lowSpeedLimit/lowSpeedTime in the config list",
+          "src/repos/git.rs:469-487 timeout test without process cleanup assertion"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/git.rs:133-140",
+        "severity": "WARNING",
+        "claim": "HOME is inherited, and git's libcurl transport reads ~/.netrc (CURL_NETRC_OPTIONAL). For a repository stored without a token, credentials stored for that host in the user's ~/.netrc are sent anyway. This contradicts the stated invariant 'no stored credential is ever used' (line 116) and the 'clean slate' module doc. `repo test`/`repo check` can then report connected for a repository that only works because of the operator's netrc, so a later run under another account or in a container fails. No test covers netrc.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:3-7 and :116 claim no stored credential",
+          "src/repos/git.rs:133-140 does not override HOME or disable netrc"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/git.rs:115-132",
+        "severity": "SUGGESTION",
+        "claim": "http.followRedirects is left at git's default ('initial'), so the first request may follow a redirect to another https host while the token travels as a custom http.extraHeader. Stripping that header on a cross-host redirect depends on the libcurl version (custom Authorization headers are dropped on host change only in newer curl). Setting http.followRedirects=false for probes would make the token-scope boundary independent of the curl version. No test covers redirects.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:115-132 config list has no http.followRedirects"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/git.rs:217-240",
+        "severity": "SUGGESTION",
+        "claim": "redact() removes the token and lines that mention 'authorization', but it does not remove control or escape characters from git or server stderr. src/cli/repo.rs:99-103 then prints that detail directly to the terminal in `repo test`. A hostile or broken remote whose text reaches stderr can inject terminal escape sequences into the operator's terminal or cron mail. The cause is untrusted input printed without sanitizing.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:179 detail from stderr",
+          "src/cli/repo.rs:99-103 prints detail verbatim"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read in full: src/repos/git.rs, src/repos/service.rs, src/repos/mod.rs, src/store/repos.rs, src/cli/repo.rs, tests/repos.rs",
+      "Grepped src/cli.rs for Paths::repos, repos_dir, optional_cipher and key handling",
+      "Grepped src/store.rs for the re-export of needs_study",
+      "Grepped docs/playbook/works/repo-sources spec.md and decisions.md for U2 and decisions repo-sources-4/6/9",
+      "Checked against acceptance: token only in GIT_CONFIG_* env (not argv), redaction of raw and base64 token, five outcomes, 30 s timeout, test result and time stored, check keeps the previous head on failure, needs_study rule, https only outside tests (allow_local_transports used only in test helpers)",
+      "Did not read the diff file /tmp/claude-1000/s/121839557513/scratchpad/u2.diff because it is outside the worktree; changed paths were inspected at head in the worktree instead",
+      "No commands were run (cargo fmt/clippy/test not run)"
+    ]
+  }
+}

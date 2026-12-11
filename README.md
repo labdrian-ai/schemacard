@@ -290,6 +290,8 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - `review approve L<id>` confirms the text the link holds at that moment; an agent writing between `review list` and `approve` changes an inferred link's text.
 - A confirmed link can be replaced by a proposal, but not deleted, except by removing its repository. `review reject L<id>` on a confirmed link drops only its waiting proposal, though it prints "discarded".
 - On a confirmed link, only the last rejected proposal's text is remembered: an older rejected text can be proposed again with its old evidence, and evidence of any rejected proposal counts as already cited. Rejected evidence is kept, once per rejection.
+- `review list` shows control, format and other invisible characters as spaces from a fixed list; a few rare invisible or blank-looking characters (such as U+034F and U+2800) are not on it.
+- The image smoke test checks that git and its HTTPS helper are present, not that an HTTPS clone works.
 - Tool calls that read clones or check evidence do file work on the server's threads; very many at once slow the server.
 
 ## Security model

@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "db197dee34076a76321103cd01f90862a8f63363",
+    "head": "69fb281aa6f1e4ea0f40c2b22f116100e340b81a",
+    "diff_sha256": "231f29970ee1bc0a0fc482e719006ba83b6ebee143b686858fa5ac17f3d51f23",
+    "paths": [
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli.rs",
+      "src/mcp.rs",
+      "src/repos/files.rs",
+      "src/repos/mod.rs",
+      "tests/mcp.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "db197dee34076a76321103cd01f90862a8f63363",
+      "head": "69fb281aa6f1e4ea0f40c2b22f116100e340b81a",
+      "diff_sha256": "231f29970ee1bc0a0fc482e719006ba83b6ebee143b686858fa5ac17f3d51f23"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli.rs",
+        "src/mcp.rs",
+        "src/repos/files.rs",
+        "src/repos/mod.rs",
+        "tests/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/mcp.rs:253-267",
+        "severity": "WARNING",
+        "claim": "The new clone_repo tool can send a server disk path to the MCP client, which breaks the acceptance rule that no tool returns a server disk path. Its error goes through respond(), which formats the full anyhow chain with format!(\"{e:#}\") (src/mcp.rs:502-504). Repos::clone_repo puts paths in that chain. crate::crypto::create_private_dir adds the context \"creating <clones_dir>/<id>\" (src/crypto.rs:126). Git::command adds \"creating <config_dir>/empty-gitconfig\" (src/repos/git.rs:102) and \"the repos folder <path> must be an absolute path\" (src/repos/git.rs:127-131). A failed git clone returns git's stderr, which is not path-redacted (src/repos/git.rs:344-345). That stderr can include the full dest path, for example \"could not create work tree dir '<dest>'\". Concrete failure: when the repos folder cannot be written (a read-only volume, or wrong ownership in a container), clone_repo answers with something like \"cloning repository X: creating /data/.../repos/1: Permission denied\". Before this change these errors reached only the local CLI. No test checks the text of a clone_repo error for paths.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/mcp.rs:253-267 (new clone_repo tool calls repos.clone_repo and passes the error to respond)",
+          "src/mcp.rs:502-504 (respond formats the error chain with {e:#})",
+          "src/repos/service.rs:189-212 (create_private_dir, then shallow_clone with the error chain passed through)",
+          "src/crypto.rs:126 (with_context creating {dir.display()})",
+          "src/repos/git.rs:102",
+          "src/repos/git.rs:127-131",
+          "src/repos/git.rs:344-345 (stderr redacted only for auth, not for paths)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/files.rs:243-252",
+        "severity": "WARNING",
+        "claim": "search() quietly skips any file it cannot stat or read (let Ok(..) else continue). It still reports the result as complete, with files_capped and matches_capped false, and stamped with the clone's commit. read_clone gets the clone path first and reads afterwards (src/mcp.rs:225-227). A concurrent clone_repo with refresh=true removes the old folder after recording the new clone (src/repos/service.rs:227-229), and nothing coordinates this with readers. Concrete failure: over HTTP, two agents use the same repo. One refreshes while the other's search_repo_code walks the old folder. The search returns partial matches labelled with the old commit and no flag. list_folder can likewise return a partial listing. An agent that relies on 'no match' then draws a wrong conclusion.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/files.rs:243-252 (metadata and read errors skipped with continue)",
+          "src/mcp.rs:219-235 (path taken by current_clone, then read later in spawn_blocking)",
+          "src/repos/service.rs:227-229 (refresh removes the previous clone folder)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "tests/mcp.rs:149-246",
+        "severity": "WARNING",
+        "claim": "The acceptance asks for 'MCP tests per tool and limit' and says a clone in progress stops when the stdio session is interrupted. The MCP test covers only the happy path plus one path escape and one .git case. Not tested through MCP: refresh=true, mark_repo_studied refusals, truncated, files_capped, matches_capped, the query length limit, oversized and non-UTF-8 files, symlink escapes, and the absence of disk paths in error texts (see F1). The limits do have unit tests in files.rs. No test at all wraps the new until_interrupted(mcp::serve_stdio(server)) wiring (src/cli.rs:765). Dropping the session ends only rmcp's own future. A tool call that rmcp spawned as a task (assumed: rmcp source was not read) keeps running until the runtime shuts down. So the 'Ctrl-C drops the session, which stops the git commands' guarantee rests on process exit and is not tested.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/mcp.rs:149-246 (the only repository MCP test, plus the no-repos test)",
+          "src/cli.rs:765 (until_interrupted around serve_stdio, untested)",
+          "docs/playbook/works/repo-sources/spec.md (U4 row: 'MCP tests per tool and limit', marked Done)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/files.rs:222-240",
+        "severity": "SUGGESTION",
+        "claim": "Directory children are put in reverse order so the pending stack pops in name order, but files are also added to `files` in that reverse order. When MAX_SEARCH_FILES is reached inside a folder, the search keeps that folder's alphabetically last files and drops the first ones. In the crate's own test with 5003 files, files 00000-00002 are the ones not searched. This contradicts the comment 'popping walks in name order', and which files a capped search covers is surprising.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/files.rs:221-240 (children sorted, iterated with .rev(), files.push(child) before the cap check breaks)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/files.rs:44-68",
+        "severity": "SUGGESTION",
+        "claim": "Both .git checks in resolve() compare names case-sensitively (part == \".git\", and the component compared with \".git\"). list_folder (files.rs:104) and the search walk (files.rs:225) do the same. On a case-insensitive filesystem (default macOS APFS, Windows), a path like \".GIT/config\" or \".Git\" reaches the .git folder. This holds unless canonicalize returns the on-disk case, which was not verified. That breaks the 'never .git' rule.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/repos/files.rs:44-46",
+          "src/repos/files.rs:62-68",
+          "src/repos/files.rs:104"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/repos/files.rs:34-38",
+        "severity": "SUGGESTION",
+        "claim": "resolve() trims the requested path and refuses any backslash, but list_folder returns entry names unchanged (files.rs:101-121). A real file such as 'notes ' (trailing space) or 'a\\b' in a repository is listed, yet read_repo_file and search_repo_code with path either refuse it or resolve to a different file. The listing and the read tools then disagree.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/files.rs:34-38 (trim and backslash rejection)",
+          "src/repos/files.rs:101-121 (listing keeps the raw names)"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/mcp.rs:219-235",
+        "severity": "SUGGESTION",
+        "claim": "Nothing limits how many reads of a clone run at once. Each search_repo_code call runs on a blocking thread and may read up to 5000 files of 256 KiB each (about 1.25 GiB), lowercasing every line. Many calls at once over HTTP tie up the blocking pool, disk and memory. Tokio's runtime shutdown also waits for blocking tasks to finish, so a Ctrl-C during long searches delays exit. list_folder also reads a whole folder before truncating it to 1000 entries (files.rs:100-126).",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:219-235 (spawn_blocking per call, no semaphore)",
+          "src/repos/files.rs:13-15 (MAX_FILE_BYTES, MAX_SEARCH_FILES)",
+          "src/repos/files.rs:100-126"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full candidate diff at /tmp/claude-1000/s/121839557513/scratchpad/u4.diff (the path named in the prompt)",
+      "Read the worktree src/repos/service.rs lines 1-400: current_clone, usable_clone, clone_repo, mark_studied, remove_idle, is_clone_folder, CloneInfo, StudyMark",
+      "Read the worktree src/repos/git.rs lines 90-389: the command environment, shallow_clone error formatting, stderr redaction",
+      "Read the worktree src/repos/mod.rs: https-only URL rules, so list_repos 'url' does not expose local paths",
+      "Read the worktree src/cli.rs: until_interrupted (lines 277-309), optional_cipher, repos_with",
+      "Grep of src/crypto.rs create_private_dir (error context includes the path) and of src/mcp.rs respond (formats with {e:#})",
+      "Grep of src/store/repos.rs RepoSummary (no token or clone_path field exposed)",
+      "Grep for mark_studied tests in src/repos/service.rs (the refusals are covered at service level)",
+      "Nothing was compiled or run: cargo fmt, cargo clippy and cargo test were not run"
+    ]
+  }
+}

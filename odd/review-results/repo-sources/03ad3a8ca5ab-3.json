@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "c3c1d8de8ce11dda1caad5a2293b2f372368f01c",
+    "head": "03ad3a8ca5ab272aac8f7c8aa0294bbc29c3a632",
+    "diff_sha256": "64db9f0e8ee68308a29701c21e90d4ba88b914941546a8ab8c9ccc02a5a58824",
+    "paths": [
+      "src/mcp.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "c3c1d8de8ce11dda1caad5a2293b2f372368f01c",
+      "head": "03ad3a8ca5ab272aac8f7c8aa0294bbc29c3a632",
+      "diff_sha256": "64db9f0e8ee68308a29701c21e90d4ba88b914941546a8ab8c9ccc02a5a58824"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/mcp.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/git.rs:426-431",
+        "severity": "WARNING",
+        "claim": "kill_running_commands gives up waiting for in-flight spawns after 2 s. If another thread's cmd.spawn() takes longer than that (for example on a heavily loaded host, or with a slow fork/exec), stop_after_signal calls std::process::exit while spawning > 0. A git that execs after that point is never registered or killed, so it keeps running with the repository token in its environment. The acceptance criterion's in-flight spawn case is therefore covered only on a best-effort basis, and no message or exit code says that the wait timed out.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:428-431 (while spawning > 0 && elapsed < 2s, then return)",
+          "src/cli.rs:350-356 (exit(128+n) right after kill_running_commands)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/git.rs:459-470",
+        "severity": "SUGGESTION",
+        "claim": "The spawning counter is not panic-safe. It is incremented before cmd.spawn() and decremented only on the normal return path, with no drop guard. If cmd.spawn() unwinds (for example, a tokio process-driver panic when called outside a runtime context), spawning stays above 0 for good. Every later signal stop then waits the full 2 s before exiting.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:465 (live.spawning += 1)",
+          "src/repos/git.rs:467-469 (spawn, then decrement with no guard)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/git.rs:644-651",
+        "severity": "SUGGESTION",
+        "claim": "In run_in the child is moved into the wait_with_output() future. When the request is cancelled, that future, which owns the child and has kill_on_drop set, is dropped before the `group` local. The leader is therefore killed and can be reaped by tokio's orphan reaper on another thread before Group::drop calls killpg(pid). This breaks the invariant that Drop for Group documents (src/repos/git.rs:505-507: the group is dropped before the child, so killpg runs while the leader is unreaped). With an empty, reaped group, killpg could reach a reused process group id. The risk is very narrow.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:648-650 (child moved into wait_with_output; group declared alongside)",
+          "src/repos/git.rs:504-510 (Drop doc relies on group dropping before child)",
+          "src/repos/git.rs:185 (kill_on_drop(true))"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "tests/repos.rs:513-548",
+        "severity": "WARNING",
+        "claim": "No test exercises the new in-flight spawn handling, that is, a git spawn running on another thread while kill_running_commands sets stopping and waits on spawning. No test exercises the newly registered run_in path being killed on a signal exit either. If either fix regressed, no test would fail, even though the acceptance criterion names the in-flight spawn case explicitly. The new HTTP test only checks exit codes, with no git running.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/repos.rs:513-548 (new test only checks exit codes 130/143 for an idle HTTP server)",
+          "src/repos/git.rs:1040 (git.rs tests: no test references stopping/spawning or kill_running_commands)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "tests/repos.rs:519",
+        "severity": "SUGGESTION",
+        "claim": "The new HTTP signal test covers only SIGINT and SIGTERM. The acceptance criterion also requires `serve --http` to exit with 128 + n on SIGHUP (129) and SIGQUIT (131), and nothing tests those two for HTTP.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/repos.rs:519 (for (signal, code) in [(\"-INT\", 130), (\"-TERM\", 143)])"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/repos/service.rs:860-874",
+        "severity": "SUGGESTION",
+        "claim": "The new marker test covers only a dangling symlink. Three cases have no test: a symlink pointing at an existing regular file (the old is_file() check would have accepted it as the marker, and the new symlink_metadata check is what rejects it), a directory with the marker's name, and the write-through race on the create_new path (link created after the foreign check). A regression back to is_file() for the existing-target case would not be caught.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:866-869 (target 'elsewhere' never created, so link is dangling)",
+          "src/repos/service.rs:452-457 (has_marker uses symlink_metadata)"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/repos/service.rs:424",
+        "severity": "SUGGESTION",
+        "claim": "The foreign check exempts any entry named GIT_SETTINGS_DIR (.git-config), whatever its file type. A symlink or regular file with that name in a user-provided --repos-dir does not count as foreign, so the folder is claimed. The git settings path (src/cli.rs:431) then points at that entry. The marker now gets type checking, but this sibling does not. This exemption existed before the change.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/service.rs:424 (.any(|e| e.file_name() != GIT_SETTINGS_DIR))",
+          "src/cli.rs:431 (Git::new(&dir.join(GIT_SETTINGS_DIR)))"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff file /tmp/claude-1000/s/121839557513/scratchpad/fix8.diff",
+      "Read src/repos/git.rs:180-669 (probe, clone_within, output_of, Group, LiveGroups, kill_running_commands, killpg, run_in)",
+      "Read src/cli.rs:290-370 (until_interrupted, stop_after_signal, inherited_as_ignored) and 880-910 (serve_http call site)",
+      "Grep src/mcp.rs for the CancellationToken use (http_router_for passes it to with_cancellation_token, line 720)",
+      "Grep src/ for every process spawn: outside tests, all git runs go through Group::spawn",
+      "Read src/repos/service.rs:400-499 (claim_clones_dir, has_marker, remove_folder, OWNER_MARKER, GIT_SETTINGS_DIR)",
+      "Checked that the linked-marker test is differential: with the base code, a dangling link is not is_file and OWNER_MARKER was excluded from the foreign check, so fs::write would have followed the link",
+      "Checked that create_new (O_CREAT|O_EXCL) fails on an existing path, including a dangling symlink, so the marker write is never followed through a link",
+      "Not run: cargo fmt, cargo clippy, cargo test (the reviewer contract forbids running anything)"
+    ]
+  }
+}

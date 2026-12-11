@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1e725844517bd5d9e12bddd532edbd909b50967d",
+    "head": "1e13798773636488df8de49b7b357d00884bf2df",
+    "diff_sha256": "a83b5c0a374ab87798ffff3031699760c7a0b1ab93968ad43e8ec98ddad02ff9",
+    "paths": [
+      "src/cli.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "1e725844517bd5d9e12bddd532edbd909b50967d",
+      "head": "1e13798773636488df8de49b7b357d00884bf2df",
+      "diff_sha256": "a83b5c0a374ab87798ffff3031699760c7a0b1ab93968ad43e8ec98ddad02ff9"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:844-856",
+        "severity": "WARNING",
+        "claim": "is_format leaves out several invisible format characters, so `review list` can still print agent- or database-supplied text with hidden content. The acceptance criterion says no zero-width character is printed, but these still get through: the Unicode tag characters U+E0001 and U+E0020-U+E007F (invisible, and used for 'ASCII smuggling' of hidden instructions), other Cf characters (U+0600-U+0605, U+06DD, U+070F, U+08E2, U+110BD, U+110CD, U+13430-U+1343F, U+1BCA0-U+1BCA3, U+1D173-U+1D17A), the line and paragraph separators U+2028/U+2029 (Zl/Zp, which char::is_control does not match), and blank-looking fillers such as U+115F, U+1160, U+3164 and U+FFA0. Failure mode: an agent writes a description with tag characters carrying hidden text, and a reviewer approves it without seeing that text. A check on the general category (Cf, Zl, Zp) would cover these where the hand-written list does not.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/cli.rs:844-856 is_format matches only U+00AD, U+061C, U+180E, U+200B-U+200F, U+202A-U+202E, U+2060-U+206F, U+FEFF and U+FFF9-U+FFFB",
+          "src/cli.rs:833 shown() replaces only c.is_control() (Cc) or is_format(c)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli.rs:762-767",
+        "severity": "WARNING",
+        "claim": "`review list` still prints p.created_at (line 766) and l.updated_at (line 792) without shown(). Both are TEXT columns read from the database (src/store/links.rs:24-25, 128, 568). The acceptance criterion covers database-supplied text, so a tampered or imported store could put escape sequences or bidi controls into these fields and they would reach the terminal. The diff wrapped every other text field in shown() and left these two out. The lines are unchanged, so this is a gap the change left in place, not a regression it introduced.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/cli.rs:766 p.created_at printed raw",
+          "src/cli.rs:792 l.updated_at printed raw",
+          "src/store/links.rs:128 pub updated_at: String",
+          "src/store/links.rs:24-25 created_at/updated_at TEXT NOT NULL"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/git.rs:467-481",
+        "severity": "WARNING",
+        "claim": "No test covers the new Counted drop guard or the lock ordering. Nothing checks that `spawning` returns to zero when cmd.spawn() panics (for example, tokio Command::spawn called outside a runtime), or that a stop seeing zero has also seen the kill or registration. Read by itself the code looks right: Counted::drop takes the lock only during unwinding, when the lock is not held, and std::mem::forget runs after the lock is taken and before the decrement. But a regression, such as moving forget before live_groups() or dropping the guard after the lock is taken (which would deadlock on the non-reentrant mutex), would make kill_running_commands wait out its full 2-second timeout on every signal stop or hang the process, and no test would catch it. The fix also depends on unwinding: under panic=abort the guard never runs.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:469-481 guard added with no accompanying test in the diff",
+          "src/repos/git.rs:429 stop loop waits while spawning > 0 for up to 2s",
+          "src/repos/git.rs:409-412 live_groups() locks a non-reentrant std Mutex"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/service.rs:877-898",
+        "severity": "SUGGESTION",
+        "claim": "only_real_entries_count_as_schemacards tests a regular file named GIT_SETTINGS_DIR but not a symlink with that name that points to a real directory. That is the case the new `!e.file_type().is_ok_and(|t| t.is_dir())` check is there to refuse, and it depends on DirEntry::file_type not following links. Adding that case, plus an assertion that a real .git-config folder alone is still accepted, would pin both sides of the rule at service.rs:426.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:426 new condition",
+          "src/repos/service.rs:877-898 test writes only a regular file at GIT_SETTINGS_DIR (std::fs::write(&settings, ...))"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff file /tmp/claude-1000/s/121839557513/scratchpad/harden.diff (all three hunks)",
+      "Read src/cli.rs:740-857 (review list output, shown, is_format)",
+      "Read src/repos/git.rs:390-520 (LiveGroups, live_groups, kill_running_commands, Group::spawn)",
+      "Read src/repos/service.rs:370-480 (is_clone_folder, claim_clones_dir, has_marker)",
+      "Grep src/store for created_at/updated_at field types and sources",
+      "Checked that the service.rs test is differential: under the base, a file named GIT_SETTINGS_DIR was not counted as foreign",
+      "No commands, builds or tests were run (reviewer contract: never run)"
+    ]
+  }
+}

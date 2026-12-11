@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "4ec8b1287678a561373c1fab4c32942a7386868e",
+    "head": "9ec708130c9f95b68b8e0da71d308a6fda0e7713",
+    "diff_sha256": "793c86d45a53a6ec77d03c9c43e6dfe1a46ba91fc5a6474d9995905fe7fe5f50",
+    "paths": [
+      "CHANGELOG.md",
+      "docs/playbook/works/repo-sources/spec.md",
+      "src/cli.rs",
+      "src/cli/repo.rs",
+      "src/repos/mod.rs",
+      "src/store.rs",
+      "src/store/repos.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "4ec8b1287678a561373c1fab4c32942a7386868e",
+      "head": "9ec708130c9f95b68b8e0da71d308a6fda0e7713",
+      "diff_sha256": "793c86d45a53a6ec77d03c9c43e6dfe1a46ba91fc5a6474d9995905fe7fe5f50"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "docs/playbook/works/repo-sources/spec.md",
+        "src/cli.rs",
+        "src/cli/repo.rs",
+        "src/repos/mod.rs",
+        "src/store.rs",
+        "src/store/repos.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/mod.rs:104-115",
+        "severity": "SUGGESTION",
+        "claim": "remote_key compares the raw authority, so one GitHub or Bitbucket remote can still get two keys. The duplicate rule then misses it. For example, `--url https://github.com:443/Acme/Shop` and `--github acme/shop` on the same branch give the hosts 'github.com:443' and 'github.com'. Because the host is not exactly github.com, the path keeps its case. The same applies to `www.github.com`. Both registrations are accepted, so the 'one repository per remote however spelled' rule does not hold for these spellings.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/mod.rs:106-111 (the host is compared verbatim, including any port; path case is folded only when host == \"github.com\" || host == \"bitbucket.org\")",
+          "src/repos/mod.rs:167-173 (check_https_url accepts an authority with a port)",
+          "src/store/repos.rs:146-157 (same_remote matches only on an equal remote_key)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/mod.rs:108-109",
+        "severity": "SUGGESTION",
+        "claim": "For any generic host, remote_key strips a trailing '.git'. So `https://h/a` and `https://h/a.git` count as the same remote. A server that serves them as two different repositories (path-based hosting with no .git convention) now has its second legitimate registration refused with 'already follows'. Earlier only the UNIQUE (url, branch) rule applied, which compares the exact text.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/mod.rs:109 (path.strip_suffix(\".git\") is applied whatever the host)",
+          "src/repos/mod.rs:179-182 (the unit test asserts that https://git.example.com/a.git and https://GIT.example.com/a/ are equal)",
+          "src/cli/repo.rs:113-118 (add refuses when repo_following finds a match)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/store.rs:1266-1286",
+        "severity": "SUGGESTION",
+        "claim": "migrate reads user_version again under BEGIN IMMEDIATE, but only checks whether it is lower. A newer schemacard can upgrade the store past SCHEMA_VERSION between the unlocked check at src/store.rs:339-342 and the lock. In that case migrate applies nothing, commits, and init returns a Store for a schema this binary refuses on every other path. The window is narrow. The same race existed before this change, when there was a single unlocked read.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/store.rs:339-345 (the newer-version refusal runs before the lock only)",
+          "src/store.rs:1269-1275 (under the lock, the re-read only gates version < target and never compares against SCHEMA_VERSION)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full candidate diff at /tmp/claude-1000/s/121839557513/scratchpad/u1fix.diff",
+      "src/store.rs:305-347 (open/init: busy_timeout of 5 s and WAL are set before migrate; the version checks) and the migrate function at 1266",
+      "src/store/repos.rs:1-240 (MIGRATION_2 with UNIQUE (url, branch); same_remote; repo_following; add_repo in a deferred transaction. In WAL mode a stale read snapshot cannot upgrade to a write, so two processes adding concurrently cannot both insert the same remote under different spellings)",
+      "src/cli/repo.rs:60-170 (add: the name and remote duplicate checks run before key_of_sealed_secrets and read_token; read_token's error now shows only io::ErrorKind)",
+      "src/repos/mod.rs:40-175 (Location::github/bitbucket/generic, remote_key, check_https_url: the scheme prefix is verified, so the url slicing in generic is safe)",
+      "src/crypto.rs:149-164 (warn_if_readable_by_others prints the path only when the file exists)",
+      "src/cli.rs:643-649 (serve --token-file still shows the path in its read error. That code is unchanged and outside this diff)",
+      "Searched the worktree for the replaced messages ('source names use', 'run: schemacard repo test', 'check and study'). No test or doc still depends on them",
+      "Not run: cargo fmt, clippy, test (reviewer contract: never run)"
+    ]
+  }
+}

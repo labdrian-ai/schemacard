@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "4a10ea1b9c7242c540acba2a7374ac66d6673917",
+    "head": "f11c36637f545d6da4855dbce1bc1c2fe1a1db84",
+    "diff_sha256": "2884c36e6593debdb1ccc07ba1dd10089807b0542880cae21f46b6fa363821e2",
+    "paths": [
+      "src/cli.rs",
+      "src/cli/repo.rs",
+      "src/repos/git.rs",
+      "src/repos/service.rs",
+      "src/store/repos.rs",
+      "tests/repos.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "4a10ea1b9c7242c540acba2a7374ac66d6673917",
+      "head": "f11c36637f545d6da4855dbce1bc1c2fe1a1db84",
+      "diff_sha256": "2884c36e6593debdb1ccc07ba1dd10089807b0542880cae21f46b6fa363821e2"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/cli/repo.rs",
+        "src/repos/git.rs",
+        "src/repos/service.rs",
+        "src/store/repos.rs",
+        "tests/repos.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:277-297",
+        "severity": "WARNING",
+        "claim": "until_interrupted now installs tokio handlers for SIGINT, SIGTERM and SIGHUP on every `repo` subcommand, and those handlers replace a disposition the process inherited as SIG_IGN. Before this change, `nohup schemacard repo clone ...` ignored SIGHUP, and a background job (`schemacard repo check &` in a non-interactive script, where the shell ignores SIGINT) ignored SIGINT. Now the signal resolves the select branch, the work is dropped and the command fails with 'hung up' or 'interrupted'. A nohup'd or backgrounded clone or check therefore dies when its terminal closes or when Ctrl-C reaches the foreground job.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/cli.rs:277-297 (signal(SignalKind::terminate()/hangup()) registered unconditionally, ctrl_c() in select!)",
+          "src/cli.rs:440 (Command::Repo wrapped in until_interrupted, which base did not do)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli.rs:277-297",
+        "severity": "WARNING",
+        "claim": "`repo add --token-file -` reads the token with a blocking stdin read (read_token -> read_secret_line inside the synchronous add()), and it runs inside the future that until_interrupted selects on. The SIGTERM handler is registered before select!, so a SIGTERM sent while the prompt waits is caught but never acted on. The process keeps waiting, then finishes and stores the repository. select! starts at a random branch, so when it polls the ctrl_c branch before the work branch (start index 1 of 4), Ctrl-C at the prompt is swallowed in the same way, and the repository is added once the user presses Enter. In base, Ctrl-C and SIGTERM ended the process at the prompt.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/cli.rs:277-297",
+          "src/cli/repo.rs:73 (Add calls synchronous add())",
+          "src/cli/repo.rs:241-247 (read_secret_line(&mut stdin.lock()) blocks the runtime thread)",
+          "src/cli.rs:440"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/service.rs:164-168",
+        "severity": "WARNING",
+        "claim": "A recorded failure is returned to every request that waited, and this check runs before usable_clone and the max_age freshness check. Suppose one request forces a refresh (max_age None) that fails, while another waits with Some(max_age) and a fresh, usable clone is already on disk. The waiting request now gets the other request's error. In base it reused the existing clone, which 'A failed clone leaves the previous one as it was' promises. Today only tests pass Some(max_age); the CLI passes None. The planned MCP clone tool is where this would become reachable.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:164-168 (bail on cached error before usable_clone)",
+          "src/repos/service.rs:169-181 (fresh/shared reuse path now skipped)",
+          "src/repos/service.rs:151-155 (doc: failed clone leaves the previous one)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/service.rs:724-746",
+        "severity": "SUGGESTION",
+        "claim": "waiting_requests_share_a_failure cannot tell one clone attempt from four. On failure, shallow_clone deletes dest (src/repos/git.rs:266-269), so `clones/1` is empty either way, and every error contains 'cloning repository shop' with or without sharing. If the failure-sharing block were removed, the test would still pass, so the U3 acceptance criterion that failures are shared is untested.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:742-745 (asserts only the error prefix and an empty folder)",
+          "src/repos/git.rs:266-269 (dest removed on any clone error)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/git.rs:406-420",
+        "severity": "SUGGESTION",
+        "claim": "The new SAFETY argument says every caller of kill_now runs before the leader is reaped. That is not always so. In probe, output_of try_joins child.wait() with the pipe reads, so the leader can already be reaped while a helper still holds stderr open, and then the timeout branch calls kill_now. Also, if `output?` fails after wait completed, Group is dropped after the reap. killpg then targets a pgid whose leader is reaped. While helpers remain in the group the id is still reserved, so the practical risk is low, but the invariant the unsafe block relies on is stated incorrectly.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/git.rs:203-212 (timeout around output_of; kill_now in Err branch)",
+          "src/repos/git.rs:377 (try_join! of reads and child.wait())",
+          "src/repos/git.rs:411-413 (SAFETY comment)"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/repos/service.rs:428-457",
+        "severity": "WARNING",
+        "claim": "The rule for 'made by schemacard' is a name pattern only: a digits folder holding `<digits>-<digits>` subfolders. With --repos-dir pointed at an existing user folder, `repo check` (remove_orphans, by name age, since '2024-01' parses as a 1970 timestamp) and `repo remove` (for the repo's id folder) delete user folders such as `<dir>/12/2024-01`. That conflicts with the acceptance rule that nothing schemacard did not create is ever deleted. Base deleted even more (every child of a digits folder, or the whole `<id>` folder), so this change narrows the problem but does not close it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/service.rs:432-436 (is_clone_name)",
+          "src/repos/service.rs:315-330 (remove_orphans deletes by name and age)",
+          "src/repos/service.rs:346-350 (remove deletes every matching child)"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/repos/service.rs:459-470",
+        "severity": "SUGGESTION",
+        "claim": "Orphan age comes from the wall-clock millis in the folder name. If the clock steps forward (an NTP correction or a manual change) by more than the 15-minute margin while another process is cloning, a `repo check` running at the same time sees the in-progress, unrecorded folder as older than timeout+ORPHAN_MARGIN and deletes it, which is the cross-process case the acceptance criteria protect.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:459-470 (folder_age from now_millis vs name)",
+          "src/repos/service.rs:316-318 (age gate is the only cross-process guard for unrecorded folders)"
+        ]
+      }
+    ],
+    "evidence": [
+      "/tmp/claude-1000/s/121839557513/scratchpad/fix3.diff (full diff)",
+      "src/cli.rs until_interrupted and Command::Repo dispatch (lines 277-297, 440)",
+      "src/cli/repo.rs whole file (add/read_token blocking stdin, Remove, Check, Clone)",
+      "src/repos/git.rs lines 90-430 (command env/ceiling, probe, clone_within, output_of, Group)",
+      "src/repos/service.rs lines 1-480 (clone_repo failure sharing, usable_clone, mark_studied, remove_idle, remove_orphans, remove, is_clone_folder, helpers) and the new tests near 690-770",
+      "src/store/repos.rs lines 295-365 (record_clone, clear_clone_if_idle vs idle_clones timestamp format)",
+      "tests/repos.rs new interrupted-command test (from diff)",
+      "grep for clone_repo/mark_studied/remove_idle callers: only CLI passes max_age None; Some(max_age) only in tests",
+      "Nothing was run (no build, no tests)"
+    ]
+  }
+}
