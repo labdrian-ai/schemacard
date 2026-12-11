@@ -7,7 +7,7 @@ Owner: Adrian Labrador.
 
 ## Open work
 
-- [postgres-tls](works/postgres-tls/spec.md): TLS for PostgreSQL connections. Next: U1, the project CLAUDE.md line.
+- [postgres-tls](works/postgres-tls/spec.md): TLS for PostgreSQL connections. All units built; next: push, CI, then close.
 
 [schemacard-v0-1](works/schemacard-v0-1/spec.md), the first release, is closed (2026-12-11).
 

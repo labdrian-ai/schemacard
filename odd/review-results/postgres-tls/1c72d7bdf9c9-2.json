@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "3853ccf8c1067ebd52d1946c91b62a1fd761bbf0",
+    "head": "1c72d7bdf9c9ad9e89005c39eda3a9a0b8db75cb",
+    "diff_sha256": "05ae84913eb023fed43ed2828c9177277cf00330f6ff1e5205c9f07c8a4823fc",
+    "paths": [
+      "docs/playbook/works/postgres-tls/decisions.md",
+      "odd/review-results/postgres-tls/3853ccf8c106-1.sweep.json",
+      "odd/review-results/postgres-tls/3853ccf8c106-2.json",
+      "src/drivers/postgres.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "3853ccf8c1067ebd52d1946c91b62a1fd761bbf0",
+      "head": "1c72d7bdf9c9ad9e89005c39eda3a9a0b8db75cb",
+      "diff_sha256": "05ae84913eb023fed43ed2828c9177277cf00330f6ff1e5205c9f07c8a4823fc"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/postgres-tls/decisions.md",
+        "odd/review-results/postgres-tls/3853ccf8c106-1.sweep.json",
+        "odd/review-results/postgres-tls/3853ccf8c106-2.json",
+        "src/drivers/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:88-93",
+        "severity": "SUGGESTION",
+        "claim": "A strict-mode string with no host and no hostaddr is now refused with a misleading message. Examples are 'dbname=d sslmode=require' and 'postgres:///shop?sslmode=require'. hosts and hostaddrs are both empty, so has_tls_target returns false (any() over an empty list), and the error says to 'name the server in host ... or set sslmode=disable'. Setting sslmode=disable does not help: tokio-postgres refuses that string at every connect with 'both host and hostaddr are missing' (connect.rs:23-25), whatever the sslmode. At base, the all-targets check let an empty list pass, so this message is new. Refusing the string is correct. Only the remedy the message offers is wrong.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:104-108",
+          "tokio-postgres-0.7.19/src/connect.rs:23-25"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:471-475",
+        "severity": "SUGGESTION",
+        "claim": "The fake-server helper decides whether to drop its default 'host=127.0.0.1' with options.contains(\"host\"), a substring test. 'hostaddr=...' alone still works, because hostaddr gives a TCP target. An option such as 'load_balance_hosts=random' also contains 'host', though, so the default host is dropped and the connect fails with a config error ('both host and hostaddr are missing') before any TLS exchange. A later test that passes such an option and asserts a negative, for example !contains(\"sslmode=disable\"), would pass without testing anything. None of the current callers pass such an option, so this is a latent trap in the test helper only.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:471-476",
+          "tokio-postgres-0.7.19/src/connect.rs:23-25"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:105-108",
+        "severity": "SUGGESTION",
+        "claim": "When the host and hostaddr counts differ, the any-index check can accept a string that fails at every sync. Example: 'host=db hostaddr=10.0.0.5,10.0.0.6 sslmode=require'. Index 0 is valid, so the string is accepted, but tokio-postgres refuses every connect with 'number of hosts (1) is different from number of hostaddrs (2)'. Under the base all-index check this string was refused (with the TLS message). Accepting 'host=db,db2 hostaddr=10.0.0.5' is pre-existing. The failure is not about TLS names and it is the previous F3, which the author has deliberately left to tokio-postgres. Reported for completeness.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "tokio-postgres-0.7.19/src/connect.rs:27-37"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read decisions.md (postgres-tls-14 rewording: one usable target is enough; socket directory has no name; prefer unchanged) and spec.md (sslmode scope, checks at source add).",
+      "Read src/drivers/postgres.rs parse(), has_tls_target, connect(), is_tls_error, is_handshake_failure and the tests at lines 407-552.",
+      "Rule matches tokio-postgres 0.7.19: connect.rs:54-84 tries each index and keeps going after an error. hostname is host[i] only when it is Tcp, and None for Unix or a missing host. connect_tls.rs:50-52 fails with 'no hostname' after an SSLRequest. tokio-postgres-rustls 0.14 lib.rs:70-77 makes the same ServerName::try_from call and maps a failure to InvalidInput. So the check refuses only strings where every target would fail on the TLS name, and it accepts any string with at least one target whose name rustls accepts. No input is refused that could connect under a strict mode. A socket directory under require cannot connect through tokio-postgres: it sends an SSLRequest and gets no hostname. libpq would connect without TLS there, and decision 14 records that difference.",
+      "The new test (host='' hostaddr=127.0.0.1 under prefer) runs Host::Tcp(\"\") with hostname Some(\"\"), which gives InvalidInput, so is_handshake_failure is false and no hint is added. The result is deterministic: one fake connection on 127.0.0.1:0.",
+      "Fake helper: the current options ('', 'sslmode=prefer', 'sslmode=require', \"host='' hostaddr=127.0.0.1\") all reach the fake server, and no existing case is weakened.",
+      "Secrets: the new error text is fixed and quotes no part of the DSN. Read-only and per-transaction code is unchanged. The TLS stack is still rustls only.",
+      "odd/review-results/postgres-tls/3853ccf8c106-1.sweep.json and 3853ccf8c106-2.json are well-formed JSON, checked by reading. The sweep is clean and binds 5946b4a..3853ccf. The review holds F1-F4. Answered: F1 (now an any-target check), F2 (the new negative-hint assertion), and F4 (a socket directory under require is now refused, pinned at test line 530). F3 is left (see F3 here).",
+      "Hunt lens: an empty host is refused under strict modes. An empty host list is refused (F1 covers the message). Unknown sslmode values are handled earlier by postgres_tls::split. The changed functions swallow no error and compute or write no file paths.",
+      "Not run: cargo fmt, clippy, tests, git diff. The diff text was not in the prompt, so I inferred base behavior from the previous review record."
+    ]
+  }
+}

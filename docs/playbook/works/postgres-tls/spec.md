@@ -47,8 +47,8 @@ None new: the work uses the skills listed in [skills.md](../../skills.md).
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | The project `CLAUDE.md` line on multi-line replacements | Reading it; exempt from review | none | Pending |
+| U1 | The project `CLAUDE.md` line on multi-line replacements | Reading it; exempt from review | none | Done |
 | U2 | TLS options: take `sslmode`, `sslrootcert`, `sslcert`, `sslkey` out of key=value and URL connection strings; defaults, refusals, errors that never quote the input | Unit tests, including invalid values, percent-encoded parameters and quoting | 2 | Done |
 | U3 | rustls connector: verifiers for each mode, roots and client certificate, used by `connect` and checked at `source add` | Unit tests of the configuration built for each mode and of certificate loading errors; the existing live tests | 2 | Done |
-| U4 | Live TLS tests and the CI TLS job, with a script that makes the CA and certificates and starts PostgreSQL with `ssl=on` | require, verify-full, verify-full on a wrong host name, verify-ca and verify-full with an untrusted CA, client certificate; green in CI | 2,5 | Pending |
-| U5 | README and wiki: TLS configuration, the default, no "no TLS" gap | Reading against the code; exempt from review | none | Pending |
+| U4 | Live TLS tests and the CI TLS job, with a script that makes the CA and certificates and starts PostgreSQL with `ssl=on` | require, verify-full, verify-full on a wrong host name, verify-ca and verify-full with an untrusted CA, client certificate; green in CI | 2,5 | Done |
+| U5 | README and wiki: TLS configuration, the default, no "no TLS" gap | Reading against the code; exempt from review | none | Done |

@@ -27,7 +27,7 @@ Proposed by Claude, within the brief, not decided by the owner: `source add --ds
 ## Out of scope
 
 - Other drivers (MySQL, BigQuery, ...), and any tool that runs SQL on a source.
-- TLS for Postgres connections. Open: v0.1 connects without TLS, so it fits a local or private-network database only.
+- TLS for Postgres connections: out of v0.1, built since in [postgres-tls](../postgres-tls/spec.md).
 - Tagging a release ([schemacard-v0-1-12](decisions.md)).
 
 ## Check that says it is done

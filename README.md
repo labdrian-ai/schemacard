@@ -36,7 +36,54 @@ Defaults: the store is in the platform data directory (`~/.local/share/schemacar
 ### Sources
 
 - **SQLite**: a file path, or a `file:` URI naming an absolute path (`file:/data/shop.db?immutable=1`). The file must already be a database; in-memory databases, a `vfs` parameter, `%`-escapes in parameters and `#` fragments are refused.
-- **PostgreSQL** 12 or later: a key-value (`host=… user=… dbname=…`) or URL connection string. Connections are not encrypted in v0.1, so keep them on a trusted network.
+- **PostgreSQL** 12 or later: a key-value (`host=… user=… dbname=…`) or URL connection string, with TLS set as below.
+
+### PostgreSQL TLS
+
+TLS is set in the connection string with libpq's options: `sslmode`, `sslrootcert`, and `sslcert` with `sslkey` for a client certificate. They work in both forms (`sslmode=verify-full` or `?sslmode=verify-full`; percent-encode URL values). TLS is pure Rust (rustls); certificate files are read at `source add`, so a mistake shows then, and errors never print a path or what a file holds.
+
+| `sslmode` | Encrypted | Server verified | Use it for |
+|-----------|-----------|-----------------|------------|
+| `disable` | no | no | a database on the same host or a trusted network only |
+| `prefer` | when the server offers TLS (a failed handshake is an error); plaintext when the server has no TLS | no | compatibility only: anyone on the path can downgrade it to plaintext or impersonate the server |
+| `require` | always | no, unless `sslrootcert` is given (then as `verify-ca`) | stopping passive eavesdropping only: an active attacker can impersonate the server |
+| `verify-ca` | always | the certificate chains to `sslrootcert`; the host name is not checked | a private CA that issues certificates only to your database servers |
+| `verify-full` | always | the chain and the host name | everything else: **recommended** |
+
+**Default:** with no `sslmode`, the mode is `verify-full` when `sslrootcert` is given and `prefer` otherwise. `prefer` keeps connection strings that name no TLS option working as before, now encrypted when the server offers TLS, but it verifies nothing and uses plaintext with a server that has no TLS. Set `sslmode=verify-full` with `sslrootcert` for any database you reach over a network you do not control.
+
+```sh
+# Recommended: verify the server against your CA (sslmode defaults to verify-full).
+echo 'host=db.internal user=catalog_ro password=… dbname=shop sslrootcert=/etc/schemacard/ca.crt' \
+  | schemacard source add shop --driver postgres --dsn -
+
+# A server with a certificate from a public CA: the operating system's trusted roots.
+echo 'postgresql://catalog_ro:…@db.example.com/shop?sslmode=verify-full&sslrootcert=system' \
+  | schemacard source add shop --driver postgres --dsn -
+
+# A private CA whose certificates do not name the host you connect to.
+echo 'host=10.0.0.5 user=catalog_ro password=… dbname=shop sslmode=verify-ca sslrootcert=/etc/schemacard/ca.crt' \
+  | schemacard source add shop --driver postgres --dsn -
+
+# Encrypted but unverified, or plaintext on a trusted network.
+echo 'host=db.internal user=catalog_ro password=… dbname=shop sslmode=require' | …
+echo 'host=localhost user=catalog_ro password=… dbname=shop sslmode=disable' | …
+
+# A client certificate (PEM files; the key must be readable only by you).
+echo 'host=db.internal user=catalog_ro dbname=shop sslrootcert=/etc/schemacard/ca.crt sslcert=/etc/schemacard/client.crt sslkey=/etc/schemacard/client.key' \
+  | schemacard source add shop --driver postgres --dsn -
+```
+
+What differs from libpq, on purpose:
+
+- No implicit files: there is no default `~/.postgresql/root.crt` or client certificate, so `verify-ca` and `verify-full` need `sslrootcert`, and `sslcert`/`sslkey` come together. Paths must be absolute, so `sync` reads the same file from any directory.
+- `sslrootcert=system` (the operating system's roots) allows only `verify-full`, as in libpq 16; `sslrootcert` with `disable` or `prefer` is an error.
+- `prefer` connects in plaintext only when the server answers that it has no TLS. Unlike libpq, a TLS handshake that fails (a server whose TLS rustls cannot speak, such as TLS 1.0 or an RSA key under 2048 bits) is an error, not a plaintext retry. To connect such a server without TLS, set `sslmode=disable` on purpose.
+- With `require`, `verify-ca` or `verify-full`, TLS needs the server's name: a `hostaddr` needs a host name at the same position in `host`, and a socket directory alone is refused (libpq would connect to it without TLS). `sslnegotiation=direct` is refused with `prefer`.
+- `verify-full` checks the host name against the certificate's subject alternative names only; a name only in the Common Name is not accepted.
+- `PGSSLMODE` and the other libpq environment variables are not read, and `sslpassword`, `sslcrl`, `sslcrldir`, `sslsni`, `sslcertmode`, `ssl_min_protocol_version`, `ssl_max_protocol_version`, `sslcompression` and `requiressl` are refused.
+- A client key must be a regular file that other users cannot read, as in libpq (`0600`, or `0640` owned by root).
+- A failed connection names the mode and, for a TLS handshake failure, the reason (such as an unknown issuer or the names the certificate is valid for); it never prints the password, a certificate path or a key.
 
 ## Connect an agent
 
@@ -105,7 +152,8 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
   ```
 
 - **Credentials encrypted at rest.** Connection strings are sealed with AES-256-GCM before they reach the store, under a random 96-bit nonce, bound to the source name as associated data. The 256-bit key is a separate file (created `0600` in a `0700` directory on first use), so a copy of the store alone reveals no secret. Back the key up: without it, stored connection strings cannot be read and sources must be added again. `sync` never creates a key, and `source add` refuses a key that does not open the sources already stored.
-- **Secrets stay out of output.** `source list` and the MCP tools never return a DSN, and driver errors do not echo it. `--dsn -` reads it from stdin so it stays out of shell history and the process list.
+- **Secrets stay out of output.** `source list` and the MCP tools never return a DSN, and driver errors do not echo it, nor a certificate path or key. `--dsn -` reads it from stdin so it stays out of shell history and the process list.
+- **Encrypted connections.** PostgreSQL connections use TLS as `sslmode` says ([PostgreSQL TLS](#postgresql-tls)); TLS changes nothing about the read-only transaction or the session.
 - **HTTP.** Loopback by default, Host header allow-list, bearer token required off loopback. There is no TLS in the server itself.
 - **Store file.** Created `0600`. It holds structure and documentation, not data rows.
 
@@ -115,8 +163,9 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 
 ## Roadmap
 
-- v0.1 (this): PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
-- Next: TLS for PostgreSQL connections, more drivers behind the `Driver` trait (MySQL, BigQuery), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
+- v0.1: PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
+- Since v0.1: TLS for PostgreSQL connections.
+- Next: more drivers behind the `Driver` trait (MySQL, BigQuery), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
 
 ## Development
 
