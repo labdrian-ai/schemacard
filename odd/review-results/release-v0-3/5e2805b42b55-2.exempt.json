@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "903926ee5933d356f3930410284d0e523bed84dc",
+    "head": "5e2805b42b55e14131fe8d7a7f85338e1f78adbd",
+    "diff_sha256": "c0990d21f0c92dcdc04dae339c4a62c08a5c6d453ff2aaa77251b81dc9ee73ce",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/release-v0-3/decisions.md",
+      "docs/playbook/works/release-v0-3/spec.md",
+      "odd/review-results/s3-source/903926ee5933-1.sweep.json",
+      "odd/review-results/s3-source/903926ee5933-2.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 903926e 5e2805b",
+        "result": "pass",
+        "output": "docs/playbook/README.md, docs/playbook/works/release-v0-3/decisions.md, docs/playbook/works/release-v0-3/spec.md, odd/review-results/s3-source/903926ee5933-1.sweep.json, odd/review-results/s3-source/903926ee5933-2.exempt.json: every path is under docs/ or odd/review-results/"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 5e2805b --format=%B -s",
+        "result": "pass",
+        "output": "Subject 'docs: define the release-v0-3 work', a body paragraph, and the trailer line 'Risk: none'. No Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "cd /tmp/tmp.0gsmO2onJW && for f in odd/review-results/s3-source/903926ee5933-1.sweep.json odd/review-results/s3-source/903926ee5933-2.exempt.json; do git -C /home/labdrian/schemacard show 5e2805b:$f | python3 -I -m json.tool > /dev/null; echo \"$f rc=$?\"; done",
+        "result": "pass",
+        "output": "903926ee5933-1.sweep.json rc=0; 903926ee5933-2.exempt.json rc=0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 5e2805b:docs/playbook/works/release-v0-3/spec.md | rg -n 'Delivery:|Check that says it is done|Units|^\\|'",
+        "result": "pass",
+        "output": "7:Delivery: commit directly to main, one commit per unit. 30:## Check that says it is done 37:## Units 39:| Unit | What | Check | Risk | Status | 41:| U1 | Version 0.3.0 and the CHANGELOG section 0.3.0 | ... | 3,5 | Pending | 42:| U2 | Dispatch run, tag v0.3.0, the release and the image; the tap formula | ... | 5 | Pending |"
+      }
+    ]
+  }
+}

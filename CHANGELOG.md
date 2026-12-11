@@ -4,6 +4,8 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
 ### Added
 
 - Code repositories: `schemacard repo add|list|test|check|clone|remove` for GitHub, Bitbucket Cloud and any Git server over HTTPS. Tokens are sealed with the existing key and never printed. `repo test` and `repo check` read the branch head without cloning; `repo check` is meant for cron and marks repositories whose branch moved as needing study. Clones are shallow, made on demand, limited to about 5 minutes and 1 GiB, swapped in only on success, and removed after 24 hours idle. Requires `git`.
@@ -16,7 +18,7 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 
 ### Changed
 
-- The store's schema moves to a new version the first time this version opens it; earlier versions then refuse the store. Back up the store file before upgrading if you may go back.
+- **Back up the store before upgrading.** The first time 0.3.0 opens a store, it moves the store's schema to version 5 (repositories and links, dbt relations, object properties); 0.2.0 and older versions then refuse that store. Copy the store file (and keep the key file) first if you may go back.
 
 ### Fixed
 
@@ -52,6 +54,7 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 - Connection strings encrypted at rest with AES-256-GCM, with the key kept outside the store.
 - MCP tools over stdio and streamable HTTP: `list_databases`, `search_catalog`, `describe_table`, `find_join_path`, `glossary_lookup`, `propose_description`, `record_note`, `add_sample_query`.
 
-[Unreleased]: https://github.com/labdrian-ai/schemacard/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/labdrian-ai/schemacard/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/labdrian-ai/schemacard/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/labdrian-ai/schemacard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/labdrian-ai/schemacard/releases/tag/v0.1.0
