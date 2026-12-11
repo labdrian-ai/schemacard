@@ -277,14 +277,33 @@ fn is_broken_pipe(e: &anyhow::Error) -> bool {
 async fn until_interrupted<T>(work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate())?;
-        let mut hangup = signal(SignalKind::hangup())?;
+        use tokio::signal::unix::{Signal, SignalKind, signal};
+        // Registered before the work starts, and only for signals not
+        // inherited as ignored (nohup, a background job), so those keep
+        // being ignored.
+        let listen = |kind: SignalKind, number: libc::c_int| -> Result<Option<Signal>> {
+            if inherited_as_ignored(number) {
+                Ok(None)
+            } else {
+                Ok(Some(signal(kind)?))
+            }
+        };
+        async fn received(signal: &mut Option<Signal>) {
+            match signal {
+                Some(signal) => {
+                    signal.recv().await;
+                }
+                None => std::future::pending().await,
+            }
+        }
+        let mut interrupt = listen(SignalKind::interrupt(), libc::SIGINT)?;
+        let mut term = listen(SignalKind::terminate(), libc::SIGTERM)?;
+        let mut hangup = listen(SignalKind::hangup(), libc::SIGHUP)?;
         tokio::select! {
             result = work => result,
-            _ = tokio::signal::ctrl_c() => bail!("interrupted"),
-            _ = term.recv() => bail!("terminated"),
-            _ = hangup.recv() => bail!("hung up"),
+            _ = received(&mut interrupt) => bail!("interrupted"),
+            _ = received(&mut term) => bail!("terminated"),
+            _ = received(&mut hangup) => bail!("hung up"),
         }
     }
     #[cfg(not(unix))]
@@ -293,6 +312,19 @@ async fn until_interrupted<T>(work: impl std::future::Future<Output = Result<T>>
             result = work => result,
             _ = tokio::signal::ctrl_c() => bail!("interrupted"),
         }
+    }
+}
+
+/// True when the process started with `number` ignored, as `nohup` does
+/// for SIGHUP and a shell does for SIGINT in a background job.
+#[cfg(unix)]
+fn inherited_as_ignored(number: libc::c_int) -> bool {
+    // SAFETY: sigaction with a null new action only reads the current one
+    // into `old`, a zeroed plain C struct owned here.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(number, std::ptr::null(), &mut old) == 0
+            && old.sa_sigaction == libc::SIG_IGN
     }
 }
 
@@ -437,7 +469,10 @@ async fn run(cli: Cli) -> Result<()> {
             );
         }
         Command::Source(cmd) => source(&paths, cmd)?,
-        Command::Repo(cmd) => until_interrupted(repo::run(&paths, cmd)).await?,
+        // Only the commands that run git: `repo add` may wait at a token
+        // prompt, where a signal must keep its default effect.
+        Command::Repo(cmd) if cmd.runs_git() => until_interrupted(repo::run(&paths, cmd)).await?,
+        Command::Repo(cmd) => repo::run(&paths, cmd).await?,
         Command::Sync { name } => sync(&paths, name).await?,
         Command::Search {
             query,

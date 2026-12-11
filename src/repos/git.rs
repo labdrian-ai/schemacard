@@ -322,7 +322,7 @@ impl Git {
         let status = loop {
             tokio::select! {
                 status = child.wait() => break status?,
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {
                     if started.elapsed() > limits.timeout {
                         group.kill_now();
                         let _ = child.kill().await;
@@ -408,9 +408,14 @@ impl Group {
         if let Some(pid) = self.pid.and_then(|p| i32::try_from(p).ok())
             && pid > 0
         {
-            // SAFETY: killpg only sends a signal. The group was made by
-            // process_group(0) for this command, and every caller runs this
-            // before the leader is reaped (see above), so the id is ours.
+            // SAFETY: killpg only sends a signal; it touches no memory. The
+            // group was made by process_group(0) for this command, and its
+            // id stays reserved while the leader is unreaped or any member
+            // lives. The limit paths call this before killing the leader;
+            // on a probe timeout the leader may already be reaped while a
+            // helper holds the pipes, which keeps the id reserved. Only an
+            // empty, reaped group could have its id reused, which would
+            // take a full wrap of process ids within this call.
             unsafe {
                 libc::killpg(pid, libc::SIGKILL);
             }

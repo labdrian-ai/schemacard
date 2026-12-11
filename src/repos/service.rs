@@ -26,6 +26,8 @@ pub struct Repos {
     limits: CloneLimits,
     /// One lock per repository; it holds when its last clone finished.
     ops: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<Option<LastClone>>>>>,
+    /// Clone attempts started, for tests.
+    attempts: std::sync::atomic::AtomicUsize,
 }
 
 /// What `repo check` found for one repository.
@@ -56,6 +58,7 @@ impl Repos {
             clones_dir,
             limits: CloneLimits::default(),
             ops: Mutex::new(HashMap::new()),
+            attempts: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -159,13 +162,6 @@ impl Repos {
         let op = self.op_lock(id)?;
         let mut last_done = op.lock().await;
         let repo = self.record(name)?;
-        // A clone that ended while this request waited answers it too,
-        // failure included, so N requests make one attempt, not N.
-        if let Some(last) = last_done.as_ref().filter(|l| l.at >= asked)
-            && let Some(error) = &last.error
-        {
-            bail!("cloning repository {name}: {error}");
-        }
         if let Some(clone) = self.usable_clone(&repo)? {
             let shared = last_done.as_ref().is_some_and(|l| l.at >= asked);
             let fresh = match max_age {
@@ -180,9 +176,27 @@ impl Repos {
             }
         }
 
+        // A clone that ended while this request waited answers it too,
+        // failure included, so N requests make one attempt, not N. Checked
+        // after reuse, so a usable clone still serves a request that
+        // accepts it.
+        if let Some(last) = last_done.as_ref().filter(|l| l.at >= asked)
+            && let Some(error) = &last.error
+        {
+            bail!("cloning repository {name}: {error}");
+        }
+
         let auth = self.auth(&repo)?;
         let parent = self.clones_dir.join(repo.id.to_string());
         crate::crypto::create_private_dir(&parent)?;
+        // Marks the folder as schemacard's: nothing is ever removed from a
+        // clones directory without it.
+        let marker = self.clones_dir.join(OWNER_MARKER);
+        if !marker.exists() {
+            std::fs::write(&marker, b"clones made by schemacard; removed when idle\n")?;
+        }
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dest = parent.join(format!("{}-{}", now_millis(), rand::random::<u32>()));
         let cloned = self
             .git
@@ -388,6 +402,13 @@ impl Repos {
 
     /// Deletes a clone folder, but only one that `is_clone_folder`.
     fn remove_folder(&self, path: &str) -> bool {
+        if !self.clones_dir.join(OWNER_MARKER).is_file() {
+            tracing::warn!(
+                "not removing {path}: {} has no {OWNER_MARKER} file, so it is not schemacard's",
+                self.clones_dir.display()
+            );
+            return false;
+        }
         if !self.is_clone_folder(path) {
             tracing::warn!(
                 "not removing {path}: it is not a clone folder of {}",
@@ -408,6 +429,11 @@ impl Repos {
 /// A clone folder older than the clone time limit plus this, and recorded
 /// by no repository, is left from a crash and removed.
 const ORPHAN_MARGIN: Duration = Duration::from_secs(10 * 60);
+
+/// The file that marks a clones directory as schemacard's. Without it no
+/// folder there is removed, so a --repos-dir pointed at a folder of the
+/// user's own never loses anything.
+const OWNER_MARKER: &str = ".schemacard-clones";
 
 /// How the last clone of a repository ended, for requests that waited.
 #[derive(Debug)]
@@ -740,9 +766,46 @@ mod tests {
             errors.push(format!("{:#}", task.await.unwrap()));
         }
         assert!(errors.iter().all(|e| e.contains("cloning repository shop")));
-        // One attempt: nothing else was left in the repository's folder.
-        let dir = repos.clones_dir().join("1");
-        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+        // The first attempt answered the requests that waited on it; only
+        // a request that arrived after it ended tries again.
+        let attempts = repos.attempts.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(attempts < 4, "{attempts} attempts for 4 requests at once");
+    }
+
+    /// A failure does not hide a usable clone from a request that accepts
+    /// the current clone.
+    #[tokio::test]
+    async fn a_failed_refresh_leaves_the_clone_for_others() {
+        let repo = fixture(&[("README.md", "acme\n")]);
+        let repos = Arc::new(repos_for(&repo.url, repo.dir.path()));
+        repos.clone_repo("shop", None).await.unwrap();
+        std::fs::rename(
+            repo.dir.path().join("shop.git"),
+            repo.dir.path().join("gone.git"),
+        )
+        .unwrap();
+        let refresh = {
+            let repos = repos.clone();
+            tokio::spawn(async move { repos.clone_repo("shop", None).await })
+        };
+        let reuse = {
+            let repos = repos.clone();
+            tokio::spawn(async move { repos.clone_repo("shop", Some(Duration::MAX)).await })
+        };
+        assert!(refresh.await.unwrap().is_err());
+        assert!(!reuse.await.unwrap().unwrap().fresh);
+    }
+
+    /// A clones directory without schemacard's marker (one the user owns)
+    /// loses nothing, even folders named as clones are named.
+    #[tokio::test]
+    async fn a_folder_without_the_marker_is_never_cleaned() {
+        let repo = fixture(&[("README.md", "acme\n")]);
+        let repos = repos_for(&repo.url, repo.dir.path());
+        let theirs = repos.clones_dir().join("12").join("20240101-1");
+        std::fs::create_dir_all(&theirs).unwrap();
+        assert_eq!(repos.remove_idle(Duration::ZERO).await.unwrap(), 0);
+        assert!(theirs.exists());
     }
 
     #[tokio::test]

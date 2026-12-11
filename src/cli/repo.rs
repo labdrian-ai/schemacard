@@ -48,6 +48,17 @@ pub(super) enum RepoCommand {
     Remove { name: String },
 }
 
+impl RepoCommand {
+    /// True for the commands that run git (and may leave it running if
+    /// stopped without cleanup).
+    pub(super) fn runs_git(&self) -> bool {
+        matches!(
+            self,
+            Self::Test { .. } | Self::Check { .. } | Self::Clone { .. } | Self::Remove { .. }
+        )
+    }
+}
+
 #[derive(Args)]
 #[group(required = true, multiple = false)]
 pub(super) struct Host {
