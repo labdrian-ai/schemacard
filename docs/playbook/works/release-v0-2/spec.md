@@ -2,7 +2,7 @@
 
 Type: Feature on the project's technology (Define); it adds release tooling, not a technology the program uses.
 
-Status: accepted ([release-v0-2-9](decisions.md)).
+Status: accepted ([release-v0-2-9](decisions.md)); closed 2026-12-11, v0.2.0 released.
 
 Delivery: commit directly to main, one commit per unit.
 
@@ -47,7 +47,7 @@ None new: the work uses the skills listed in [skills.md](../../skills.md) and `p
 |------|------|-------|------|--------|
 | U1 | Crate metadata, `include`, `rust-version`, version 0.2.0; `CHANGELOG.md`; an `msrv` CI job | `cargo package --list`, `cargo publish --dry-run`, `cargo +1.89 check`, the checks | 3,5 | Done |
 | U2 | `examples/acme.sql` and `examples/acme.db`; README quickstart in 2 minutes with Claude Code, Cursor and HTTP | The quickstart run by hand on `examples/acme.db` | none | Done |
-| U3 | `.github/workflows/release.yml`: build matrix, archives, `SHA256SUMS`, a draft release from the CHANGELOG made public last, only on a tag push | A `workflow_dispatch` run that builds all five archives and publishes nothing | 2,5 | Built; dispatch run pending |
-| U4 | `Dockerfile`, `.dockerignore`, `scripts/image-smoke.sh`, and the multi-arch image jobs in `release.yml` (the smoke-tested image is the one pushed) | A local build and `scripts/image-smoke.sh`; the `workflow_dispatch` run builds and smoke-tests both architectures | 2,5 | Built; dispatch run pending |
+| U3 | `.github/workflows/release.yml`: build matrix, archives, `SHA256SUMS`, a draft release from the CHANGELOG made public last, only on a tag push | A `workflow_dispatch` run that builds all five archives and publishes nothing | 2,5 | Done (dispatch run 48844858922; tag run 48845985571) |
+| U4 | `Dockerfile`, `.dockerignore`, `scripts/image-smoke.sh`, and the multi-arch image jobs in `release.yml` (the smoke-tested image is the one pushed) | A local build and `scripts/image-smoke.sh`; the `workflow_dispatch` run builds and smoke-tests both architectures | 2,5 | Done (both architectures smoke-tested in CI; `0.2.0` and `latest` on ghcr, public) |
 | U5 | README install section and badges; the quickstart recording (`docs/quickstart.cast`, `docs/quickstart.gif`) | Reading against the release workflow and the files | none | Done |
-| U6 | Tag `v0.2.0`, watch the release, verify assets, the image and the quickstart; create the tap and its formula from the real `SHA256SUMS` | The checks above, against the published release | 5 | Pending |
+| U6 | Tag `v0.2.0`, watch the release, verify assets, the image and the quickstart; create the tap and its formula from the real `SHA256SUMS` | The checks above, against the published release | 5 | Done (the tag run's macOS jobs waited for runners twice and passed on attempt 3; nothing was published before) |

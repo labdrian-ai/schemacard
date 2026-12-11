@@ -7,9 +7,9 @@ Owner: Adrian Labrador.
 
 ## Open work
 
-[release-v0-2](works/release-v0-2/spec.md): release v0.2.0 with prebuilt binaries, an image, a Homebrew tap and a demo. Next: U1.
+None.
 
-Closed: [schemacard-v0-1](works/schemacard-v0-1/spec.md), the first release (2026-12-11); [postgres-tls](works/postgres-tls/spec.md), TLS for PostgreSQL connections (2026-12-11).
+Closed: [schemacard-v0-1](works/schemacard-v0-1/spec.md), the first release (2026-12-11); [postgres-tls](works/postgres-tls/spec.md), TLS for PostgreSQL connections (2026-12-11); [release-v0-2](works/release-v0-2/spec.md), v0.2.0 with prebuilt binaries, an image, a Homebrew tap and a demo (2026-12-11).
 
 ## Pages
 
