@@ -7,8 +7,10 @@
 //! ```
 //!
 //! Values are percent-decoded; `+` stays `+`, so a secret key with `+` or
-//! `/` needs no escaping beyond `%2B` being accepted too. Errors never
-//! repeat the URL or a value of it, since it holds the secret.
+//! `/` needs no escaping beyond `%2B` being accepted too. A value holding
+//! `&`, `=`, `#` or `%` must escape them (`%26`, `%3D`, `%23`, `%25`): the
+//! query is split before it is decoded, so a raw `&` ends the value there.
+//! Errors never repeat the URL or a value of it, since it holds the secret.
 
 use anyhow::{Result, anyhow, bail};
 use reqwest::Url;
@@ -138,10 +140,9 @@ impl S3Config {
             None => Addressing::Virtual,
             Some(_) => bail!("addressing must be path or virtual"),
         };
-        if addressing == Addressing::Virtual && bucket.contains('.') && endpoint.scheme() == "https"
-        {
+        if addressing == Addressing::Virtual && bucket.contains('.') && !custom {
             bail!(
-                "a bucket name with '.' cannot be reached virtual-hosted over https (the endpoint's certificate does not cover it); use addressing=path"
+                "a bucket name with '.' cannot be reached virtual-hosted on the AWS endpoint (its wildcard certificate does not cover the host); use addressing=path"
             );
         }
         if addressing == Addressing::Virtual && endpoint.host_str().is_some_and(is_ip) {
@@ -346,6 +347,12 @@ mod tests {
             c.bucket_url().as_str(),
             "https://s3.us-east-1.amazonaws.com/acme.lake"
         );
+        // A custom endpoint may serve its own certificate for the host.
+        let c = S3Config::parse(
+            "s3://acme.lake?anonymous=true&endpoint=https://store.example&addressing=virtual",
+        )
+        .unwrap();
+        assert_eq!(c.bucket_url().as_str(), "https://acme.lake.store.example/");
     }
 
     #[test]
@@ -386,6 +393,10 @@ mod tests {
             ),
             (
                 "s3://my.lake?anonymous=true&addressing=virtual",
+                "addressing=path",
+            ),
+            (
+                "s3://my.lake?anonymous=true&addressing=virtual&region=eu-west-1",
                 "addressing=path",
             ),
             ("s3://lake?anonymous=true&addressing=dns", "path or virtual"),

@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "b6a020c43b9b276cbb48193c84dd7f48f9fb6823",
+    "head": "a224aebb101cd875006685054631e0db7bec9fa1",
+    "diff_sha256": "42feb992c84117f303fdb5376ea5c82b19d0af364396215a7d04a74112a87ef5",
+    "paths": [
+      "odd/review-results/s3-source/b6a020c43b9b-1.sweep.json",
+      "odd/review-results/s3-source/b6a020c43b9b-2.json",
+      "src/s3/client.rs",
+      "src/s3/config.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "b6a020c43b9b276cbb48193c84dd7f48f9fb6823",
+      "head": "a224aebb101cd875006685054631e0db7bec9fa1",
+      "diff_sha256": "42feb992c84117f303fdb5376ea5c82b19d0af364396215a7d04a74112a87ef5"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "odd/review-results/s3-source/b6a020c43b9b-1.sweep.json",
+        "odd/review-results/s3-source/b6a020c43b9b-2.json",
+        "src/s3/client.rs",
+        "src/s3/config.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/s3/config.rs:132-146",
+        "severity": "WARNING",
+        "claim": "The commit changes the s3:// URL contract, but the recorded decision still describes the old behavior. Decision s3-source-3 (docs/playbook/works/s3-source/decisions.md:9) says the default endpoint uses virtual-hosted addressing and a custom endpoint uses path style. The code now uses path style on the default AWS endpoint whenever the bucket name contains '.'. It also refuses an explicit addressing=virtual for a dotted bucket over any https endpoint. decisions.md is not in the diff, and no other .md in the worktree describes addressing, so the documented URL format no longer matches the code.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/s3/config.rs @@ -131,10 +132,18 @@: `None if custom || bucket.contains('.') => Addressing::Path` and new bail for `Addressing::Virtual && bucket.contains('.') && endpoint.scheme() == \"https\"`",
+          "docs/playbook/works/s3-source/decisions.md:9 s3-source-3: 'virtual-hosted addressing on that default endpoint, path-style on a custom one'",
+          "changed paths list: decisions.md not changed"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/s3/config.rs:141-146",
+        "severity": "SUGGESTION",
+        "claim": "The new refusal applies to every https endpoint, not only the AWS default. A custom endpoint that accepts only virtual-hosted requests, with a certificate that names the exact host <bucket.with.dots>.<endpoint>, can no longer be reached with a dotted bucket name, and no override exists. The comment justifies the refusal with the AWS wildcard certificate only. This is inferred: no in-repo provider is shown to need it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/s3/config.rs:141 condition checks only scheme == https, not whether the endpoint is the default AWS one (`custom` is available)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/s3/config.rs:87-101",
+        "severity": "SUGGESTION",
+        "claim": "The fix stops the unknown-parameter error from echoing a name. But the query is still split on a raw '&' before decoding. A secret whose tail after a raw '&' starts with a known name, such as `abc&region=TAIL` or `abc&endpoint=https://TAIL`, is silently cut, and the tail becomes that parameter's value. The tail can then show up in later messages: status_error prints cfg.region ('not {region}'), and network_error prints the endpoint. This needs a secret that contains a literal '&<known name>='. The base had the same split, so this is not introduced. The new comment and the error hint ('write & as %26') address only the unknown-name case.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/s3/config.rs:87-88 split('&') then split_once('=') before decode",
+          "src/s3/client.rs:310-312 message interpolates self.cfg.region",
+          "src/s3/client.rs:262-265 network_error prints cfg.endpoint"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/963805169271/scratchpad/u1fix.diff, including the stored prior review odd/review-results/s3-source/b6a020c43b9b-2.json (findings F1-F5)",
+      "Read /home/labdrian/schemacard-worktrees/review-a224aebb101c/src/s3/config.rs in full and src/s3/client.rs lines 100-339",
+      "Prior F1 (unknown parameter echo): the fix holds. truncate() is removed, and the message lists only the constant PARAMS. The 'twice' error prints only k after k is checked against PARAMS. A new test asserts that the secret tail does not appear in the error.",
+      "Prior F2 (dotted bucket): the default is now path style when the bucket contains '.', and explicit virtual over https is refused. The test checks https://s3.us-east-1.amazonaws.com/acme.lake. The contract documentation drift is reported as F1.",
+      "Prior F3 (RequestTimeTooSkewed): the new arm comes before the (403, _) access-denied arm and after the credential-code arm, so it is reachable. The test case 'skew' expects 'clock'.",
+      "Prior F4 (206 Content-Range): the start of 'bytes S-E/T' is compared as a string with the asked start, and a missing header is refused. The single-range request makes a multipart answer without Content-Range unlikely, and refusing one is safe. The test uses raw/shifted.csv.",
+      "Prior F5 (range end overflow): checked_add with len>0 guarded above it. u64::MAX with len 1 still gives a valid end. The test uses u64::MAX with len 2.",
+      "Grep for addressing/virtual in the worktree's *.md: only docs/playbook/works/s3-source/spec.md and decisions.md mention it",
+      "Read docs/playbook/works/s3-source/decisions.md",
+      "Not run: cargo build, cargo test, cargo clippy (the reviewer contract forbids running anything)"
+    ]
+  }
+}
