@@ -11,6 +11,7 @@ use anyhow::Result;
 
 use crate::model::Snapshot;
 
+pub mod postgres;
 pub mod sqlite;
 
 /// A boxed future, so drivers stay object safe.
@@ -32,11 +33,12 @@ pub trait Driver: Send + Sync {
 }
 
 /// Names of the drivers this build supports.
-pub const NAMES: &[&str] = &["sqlite"];
+pub const NAMES: &[&str] = &["postgres", "sqlite"];
 
 /// Looks up a driver by name.
 pub fn by_name(name: &str) -> Option<Box<dyn Driver>> {
     match name {
+        "postgres" | "postgresql" => Some(Box::new(postgres::PostgresDriver)),
         "sqlite" => Some(Box::new(sqlite::SqliteDriver)),
         _ => None,
     }
