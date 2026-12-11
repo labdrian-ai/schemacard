@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "5946b4a0220e11b86c3073b6677c4d107fb259c6",
+    "head": "3853ccf8c1067ebd52d1946c91b62a1fd761bbf0",
+    "diff_sha256": "e7449202a1259652e03319c6529b77a87cb16b8ba8656b28dcb49bc739898448",
+    "paths": [
+      "docs/playbook/works/postgres-tls/decisions.md",
+      "odd/review-results/postgres-tls/5946b4a0220e-1.sweep.json",
+      "odd/review-results/postgres-tls/5946b4a0220e-2.json",
+      "src/drivers/postgres.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "5946b4a0220e11b86c3073b6677c4d107fb259c6",
+      "head": "3853ccf8c1067ebd52d1946c91b62a1fd761bbf0",
+      "diff_sha256": "e7449202a1259652e03319c6529b77a87cb16b8ba8656b28dcb49bc739898448"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/postgres-tls/decisions.md",
+        "odd/review-results/postgres-tls/5946b4a0220e-1.sweep.json",
+        "odd/review-results/postgres-tls/5946b4a0220e-2.json",
+        "src/drivers/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:97-110",
+        "severity": "WARNING",
+        "claim": "When no hostaddr is given, the check refuses the whole source if any one Host::Tcp name fails rustls ServerName::try_from. Example: 'host=db,10.0.0 sslmode=require'. '10.0.0' is neither a DnsName (its last label is all numeric) nor an IpAddr. tokio-postgres tries each host in turn and keeps going after an error (connect.rs:54-84). On base, a require source whose first or another entry is good still connected through that entry. At head, parse() refuses the source at source add, and also at every sync, because connect() calls parse(). That breaks such a source if it is already stored. This goes beyond decision postgres-tls-14, which says it refuses what 'would fail at every sync'. Its parenthetical names only hostaddr cases (missing, empty or socket-directory host), not invalid host names in host-only lists. I could not show that such lists occur in real input.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:87-92 (refusal under Use::Always, also reached from connect at 114)",
+          "src/drivers/postgres.rs:104-107 (all() over every Host::Tcp)",
+          "tokio-postgres-0.7.19/src/connect.rs:54-86 (per-host loop continues after an error)",
+          "rustls-pki-types-1.16.0/src/server_name.rs:119-125,425 (DnsName then IpAddr; an all-numeric final label is refused)",
+          "docs/playbook/works/postgres-tls/decisions.md:19"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:174-181",
+        "severity": "SUGGESTION",
+        "claim": "No test covers the new InvalidInput exclusion in is_handshake_failure. Nothing asserts that prefer, with a host rustls cannot use as a server name (for example host='' hostaddr=10.0.0.5 against the fake TLS server), gives the TLS error without the 'set sslmode=disable' hint. If the exclusion were removed or the io kind changed, the suite would still pass. The existing broken-handshake test only pins the positive case, an InvalidData handshake failure that does get the hint. By source reading the exclusion is sound: tokio-rustls 0.26.6 and rustls 0.23.48 report handshake failures as InvalidData, UnexpectedEof or Other, never InvalidInput.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:477-491 (only the Broken-handshake hint assertions)",
+          "tokio-postgres-rustls-0.14.0/src/lib.rs:69-78",
+          "tokio-rustls-0.26.6/src/common/mod.rs:115"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:108",
+        "severity": "SUGGESTION",
+        "claim": "With hostaddrs, the check reads only indices 0..hostaddrs.len(). If there are more hosts than hostaddrs ('host=db,db2 hostaddr=10.0.0.5 sslmode=require'), the check passes and source add accepts the source. tokio-postgres then refuses at every connect with 'number of hosts (2) is different from number of hostaddrs (1)'. If there are fewer hosts than hostaddrs ('host=db hostaddr=10.0.0.5,10.0.0.6'), the user gets the TLS server-name message rather than the count mismatch. Accepting a mismatched count was already the behavior on base. Only the wording of the second case comes from this change.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "tokio-postgres-0.7.19/src/connect.rs:27-37",
+          "tokio-postgres-0.7.19/src/config.rs:606-617 (parse does not check the counts)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres.rs:532",
+        "severity": "SUGGESTION",
+        "claim": "The test now pins 'host=/var/run/postgresql sslmode=require' as accepted. This skips socket directories in tls_names_are_valid. tokio-postgres still sends SSLRequest over a Unix socket, and the PostgreSQL server answers 'N' there, so under require that source fails at every sync with 'server does not support TLS'. libpq instead connects over the socket without TLS. This is a libpq difference that fails at every sync, the class decision postgres-tls-14 refuses at source add, but it is neither refused nor recorded. The behavior predates this change. Only the test that pins it is new.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "tokio-postgres-0.7.19/src/connect_tls.rs:33-47",
+          "tokio-postgres-0.7.19/src/connect.rs:137-140"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/drivers/postgres.rs lines 1-200 and tests 480-539 at head: parse() refusals (direct only with IfOffered; tls_names_are_valid only with Always), tls_names_are_valid, connect(), is_tls_error, and is_handshake_failure with the new InvalidInput exclusion.",
+      "Pairing check: tokio-postgres 0.7.19 connect.rs:54-80 uses hostname = host[i] if Tcp, else None, and addr = hostaddr[i] or host[i]. The head check requires valid(hosts.get(i)) for each hostaddr index, which matches. connect.rs:27-37 rejects unequal non-empty counts itself (see F3).",
+      "Valid strings: pki-types 1.16.0 ServerName::try_from tries DnsName, then IpAddr. It accepts IPv6 literals, a single trailing dot (stripped, line 177) and underscores (line 381). tokio-postgres URL parsing strips brackets from '[::1]' (config.rs:1064-1080). The check calls the same conversion that tokio-postgres-rustls makes at connect (lib.rs:70), so any name the check refuses would also fail its own TLS handshake.",
+      "InvalidInput: tokio-postgres-rustls 0.14 returns InvalidInput only for a ServerName failure. tokio-rustls 0.26.6 maps rustls errors to InvalidData (common/mod.rs:115) and connector errors to Other (client.rs:89). rustls 0.23.48 conn.rs uses InvalidData, UnexpectedEof and Other. A real server-side handshake failure therefore never hides the hint.",
+      "Secrets: the new error strings are fixed text that quotes no part of the DSN. Read-only and per-transaction code is unchanged. The TLS stack is still rustls only.",
+      "Previous review 5946b4a0220e-2.json, F1-F4: F1 (whole-list check) is answered by the per-index check. F2 (empty host) is answered: Host::Tcp(\"\") fails ServerName and is refused under Always, and InvalidInput no longer gets the hint under prefer. F3 (v0.1 prefer break) is answered: prefer is no longer refused. F4 (test coverage) is mostly answered: unix+hostaddr, mixed list, empty host and URL forms are covered, and disable+direct is now accepted rather than refused. The is_handshake_failure negative cases are still untested (F2 here).",
+      "decisions.md: the postgres-tls-14 row is rewritten, is well-formed with five columns, and matches the code except for the host-only invalid-name refusal (F1). postgres-tls-13 (no plaintext fallback) is respected: connect has no retry.",
+      "odd/review-results/postgres-tls/5946b4a0220e-1.sweep.json and 5946b4a0220e-2.json are well-formed JSON, checked by reading. The sweep outcome is clean and binds 5946b4a.",
+      "Hunt lens: an empty host is refused under Always. Unknown sslmode values are handled before this code by postgres_tls::split. No error is swallowed in the changed functions. The change computes, writes and deletes no file paths.",
+      "Not run: cargo fmt, clippy, tests and git diff. The diff text was not in the prompt, so I inferred base behavior from the previous review record and the dependency sources."
+    ]
+  }
+}

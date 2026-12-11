@@ -80,32 +80,31 @@ fn parse(dsn: &str) -> Result<(Config, Tls)> {
     if config.get_ssl_negotiation() == SslNegotiation::Direct && tls.use_tls == Use::IfOffered {
         bail!("sslnegotiation=direct needs sslmode=require, verify-ca or verify-full");
     }
-    // A mode that always uses TLS needs a valid server name for each TCP
-    // target: tokio-postgres pairs host[i] with hostaddr[i] and has no name
-    // for a hostaddr whose host is a socket directory, where libpq would
-    // connect without one.
-    if tls.use_tls == Use::Always && !tls_names_are_valid(&config) {
+    // A mode that always uses TLS can connect only to a target with a
+    // server name rustls accepts: tokio-postgres pairs host[i] with
+    // hostaddr[i], has no name for a socket directory (where libpq would
+    // connect without TLS), and moves on to the next target after a failure.
+    // A string with no such target would fail at every sync.
+    if tls.use_tls == Use::Always && !has_tls_target(&config) {
         bail!(
-            "TLS needs a valid server name for each host: give hostaddr a host name \
-             at the same position, or set sslmode=disable"
+            "TLS needs a host with a valid server name: name the server in host \
+             (at the same position as its hostaddr), or set sslmode=disable"
         );
     }
     Ok((config, tls))
 }
 
-/// Whether every TCP target has a host name rustls accepts as a server name.
-fn tls_names_are_valid(config: &Config) -> bool {
+/// Whether at least one target has a host name rustls accepts as a server
+/// name, so a TLS connection to it can be tried.
+fn has_tls_target(config: &Config) -> bool {
     let valid = |host: Option<&Host>| match host {
         Some(Host::Tcp(name)) => rustls::pki_types::ServerName::try_from(name.as_str()).is_ok(),
         _ => false,
     };
     let hosts = config.get_hosts();
     match config.get_hostaddrs().len() {
-        0 => hosts
-            .iter()
-            .filter(|host| matches!(host, Host::Tcp(_)))
-            .all(|host| valid(Some(host))),
-        n => (0..n).all(|i| valid(hosts.get(i))),
+        0 => hosts.iter().any(|host| valid(Some(host))),
+        n => (0..n).any(|i| valid(hosts.get(i))),
     }
 }
 
@@ -469,7 +468,12 @@ mod tests {
             }
             seen
         });
-        let dsn = format!("host=127.0.0.1 port={port} user=u password=pw dbname=d {options}");
+        let host = if options.contains("host") {
+            ""
+        } else {
+            "host=127.0.0.1"
+        };
+        let dsn = format!("{host} port={port} user=u password=pw dbname=d {options}");
         let message = format!("{:#}", connect(&dsn).await.err().unwrap());
         stop.send(()).unwrap();
         (message, server.await.unwrap())
@@ -488,6 +492,12 @@ mod tests {
             let hint = message.contains("set sslmode=disable");
             assert_eq!(hint, options != "sslmode=require", "{options}: {message}");
         }
+        // A host rustls cannot use as a server name is a client mistake: the
+        // TLS error stands, without the hint about the server's TLS.
+        let (message, seen) = connect_to_fake(FakeTls::Broken, "host='' hostaddr=127.0.0.1").await;
+        assert_eq!(seen.connections, 1, "{message}");
+        assert!(message.contains("TLS handshake"), "{message}");
+        assert!(!message.contains("sslmode=disable"), "{message}");
     }
 
     #[tokio::test]
@@ -516,8 +526,9 @@ mod tests {
         for dsn in [
             "hostaddr=10.0.0.5 sslmode=require",
             "host=/var/run/postgresql hostaddr=10.0.0.5 sslmode=require",
-            "host=db,/var/run/postgresql hostaddr=10.0.0.5,10.0.0.6 sslmode=require",
             "host='' hostaddr=10.0.0.5 sslmode=require",
+            "host=/var/run/postgresql sslmode=require",
+            "host=10.0.0 sslmode=require",
             "postgres://u@/shop?hostaddr=10.0.0.5&sslmode=require",
             "postgres:///shop?host=&hostaddr=10.0.0.5&sslmode=require",
         ] {
@@ -529,7 +540,9 @@ mod tests {
             "host=db.internal hostaddr=10.0.0.5 sslmode=require",
             "host=db,db2 hostaddr=10.0.0.5,10.0.0.6 sslmode=require",
             "host=10.0.0.5 sslmode=require",
-            "host=/var/run/postgresql sslmode=require",
+            // One usable target is enough: tokio-postgres moves on to it.
+            "host=db,10.0.0 sslmode=require",
+            "host=db,/var/run/postgresql hostaddr=10.0.0.5,10.0.0.6 sslmode=require",
             // prefer keeps working with a server without TLS, as in v0.1.
             "hostaddr=10.0.0.5",
             "hostaddr=10.0.0.5 sslmode=disable",
