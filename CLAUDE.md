@@ -7,7 +7,7 @@ Start with the playbook wiki: [docs/playbook/README.md](docs/playbook/README.md)
 - Do not ask about anything BRIEF.local.md already decides. It is the owner's written brief, git-excluded, and never committed.
 - Clean room: write everything from the brief and the wiki alone. Never read, copy or mention other projects, employers, companies, hosts, emails or their data in code, comments, commits, docs or fixtures. Sample data is a fictional "acme shop" (customers, orders, products).
 - Every commit carries a `Risk:` trailer (`Risk: none`, or the high-risk item numbers such as `Risk: 2,3`) and a trysm review stored under `odd/review-results/<work>/` (`trysm review sweep`, `bind`, the `trysm:reviewer` agent, `record`; docs-only `Risk: none` commits use `review exempt`); run `trysm review check --feature <work>` before pushing.
-- Use the Edit tool for multi-line replacements; never multi-line sd.
+- Use the Edit tool for multi-line replacements; never multi-line sd. A PreToolUse hook (`.claude/hooks/no-multiline-sd.py`, tested by `python3 .claude/hooks/test_no_multiline_sd.py`) refuses the common forms (a line break, `$'…\n…'`, or sd's own `\n` escape without -F, also after `do`, `env`, `xargs`, `find -exec` or in `bash -c`); it fails open on what it cannot parse, so the rule still holds where the hook is silent.
 
 ## Toolchain
 
