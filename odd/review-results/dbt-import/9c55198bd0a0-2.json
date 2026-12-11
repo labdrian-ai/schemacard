@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "84471d47742bccaacde188ed4178de6f0b302e54",
+    "head": "9c55198bd0a05b9c35feeec629a50f8a498337e2",
+    "diff_sha256": "cd802b145e5227e507f3be835beabbb792505b06f0b4a839ac10397e6d0a4493",
+    "paths": [
+      "src/dbt.rs",
+      "src/joinpath.rs",
+      "src/store/relations.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "84471d47742bccaacde188ed4178de6f0b302e54",
+      "head": "9c55198bd0a05b9c35feeec629a50f8a498337e2",
+      "diff_sha256": "cd802b145e5227e507f3be835beabbb792505b06f0b4a839ac10397e6d0a4493"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/dbt.rs",
+        "src/joinpath.rs",
+        "src/store/relations.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store/relations.rs:171-180",
+        "severity": "WARNING",
+        "claim": "join_keys keeps the first relation by id and skips any later one with the same ends or the reversed ends, whatever its status. Example: dbt tests in both directions (for a one-to-one) store R1 (A->B) and R2 (B->A). If a person confirms R2 and leaves R1 inferred, R2 is dropped from the join keys, so the A-B hop still follows R1 and is marked inferred (step.inferred=true and /* inferred (R1) */ in sql), even though a confirmed relation covers the same join. The confirmation has no effect on find_join_path until R1 is also reviewed.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/relations.rs:171-180 (dedupe: `if keys.iter().any(same) { continue; }`, keeps the earlier key's inferred flag)",
+          "src/store/relations.rs:141-146 (relation_keys ORDER BY id, includes both inferred and confirmed)",
+          "src/joinpath.rs:178-186 (mark comes from inferred[edge.fk] of the surviving key)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/store/relations.rs:184-199",
+        "severity": "SUGGESTION",
+        "claim": "A relation that join_keys now drops as a copy of a foreign key or of an earlier relation is still listed by relations_of (describe) and pending_relations (review queue) as inferred. A reviewer is asked to confirm or discard something that cannot change any join path, and nothing tells them it duplicates a declared key.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/relations.rs:172-177 (duplicates skipped only in join_keys)",
+          "src/store/relations.rs:196-199 (pending_relations filters only status and PRESENT)",
+          "src/dbt.rs:1235-1269 (test imports a relation equal to FK orders_customer; it is added (relations_added=1) and left pending)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/store/relations.rs:233-240",
+        "severity": "SUGGESTION",
+        "claim": "review_relation does not apply the new PRESENT filter. A relation whose columns were dropped is now hidden from describe and review, but `review approve/reject R<id>` still changes it by id. Because a review is final, a relation can be finally confirmed or discarded while no listing shows it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/relations.rs:196-199 (pending_relations now requires PRESENT)",
+          "src/store/relations.rs:237-240 (UPDATE matches only id and status='inferred')",
+          "src/cli.rs:929-946 (CLI passes any R<id> to review_relation)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/dbt.rs:1235-1287",
+        "severity": "SUGGESTION",
+        "claim": "No test catches several acceptance behaviours. (a) A confirmed relation is refused when someone later tries to discard it; the base allowed confirmed->discarded, and only the same-status repeat is tested. (b) describe and review leave out relations whose columns were dropped. (c) A reversed-direction relation and a relation that repeats another relation add no duplicate path. Also, the FK-dedupe test passes a literal `&[false]` instead of the inferred vector join_keys returns, so it never checks that keys and inferred stay aligned after a skip.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:1263-1265 (`let (keys, _) = store.join_keys(id)` and `find_paths_marked(&keys, &[false], ...)`)",
+          "src/dbt.rs:1277-1278 (only discard-then-discard refusal tested)",
+          "src/store/relations.rs:174 (reversed() branch has no test)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff /tmp/claude-1000/s/121839557513/scratchpad/du2fix.diff (the file the prompt names)",
+      "Read src/store/relations.rs in full at head: ends/reversed, PRESENT, relation_keys, join_keys, relations_of, pending_relations, relations_where, review_relation",
+      "Read src/joinpath.rs:1-230: find_paths_marked and build_path, the new inline /* inferred (R<id>) */ mark. fk.name of a marked key is always R<integer>, so it cannot end the block comment early",
+      "Read src/dbt.rs:140-169 (ref_name with keyword arguments skipped) and the tests at src/dbt.rs:1170-1300",
+      "Grep callers of join_keys, find_paths_marked and review_relation in src (cli.rs:603-619, cli.rs:920-946, mcp.rs:671-672)",
+      "Checked review_relation is now a single conditional UPDATE (atomic; a confirmed or discarded relation is refused)",
+      "Not run: cargo fmt, clippy and test (reviewer does not run commands)"
+    ]
+  }
+}

@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "e7e4d8173390365e3b3322f57034c35f0a746dbd",
+    "head": "5ebf7c8298a938b61d280f7ddae84afc202a1f65",
+    "diff_sha256": "41d24e24fa4e3b5bafb3190e13df891322cfde8c671f8ec2e173ae036b68eb08",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/dbt-import/spec.md",
+      "src/cli.rs",
+      "src/dbt.rs",
+      "src/lib.rs",
+      "src/store.rs",
+      "src/store/dbt.rs",
+      "src/store/links.rs",
+      "tests/cli.rs",
+      "tests/fixtures/dbt/acme_manifest/target/manifest.json",
+      "tests/fixtures/dbt/acme_shop/dbt_project.yml",
+      "tests/fixtures/dbt/acme_shop/models/schema.yml",
+      "tests/fixtures/dbt/acme_shop/models/staging/again.yaml",
+      "tests/fixtures/dbt/acme_shop/models/staging/broken.yml"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "e7e4d8173390365e3b3322f57034c35f0a746dbd",
+      "head": "5ebf7c8298a938b61d280f7ddae84afc202a1f65",
+      "diff_sha256": "41d24e24fa4e3b5bafb3190e13df891322cfde8c671f8ec2e173ae036b68eb08"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "docs/playbook/README.md",
+        "docs/playbook/technology.md",
+        "docs/playbook/works/dbt-import/spec.md",
+        "src/cli.rs",
+        "src/dbt.rs",
+        "src/lib.rs",
+        "src/store.rs",
+        "src/store/dbt.rs",
+        "src/store/links.rs",
+        "tests/cli.rs",
+        "tests/fixtures/dbt/acme_manifest/target/manifest.json",
+        "tests/fixtures/dbt/acme_shop/dbt_project.yml",
+        "tests/fixtures/dbt/acme_shop/models/schema.yml",
+        "tests/fixtures/dbt/acme_shop/models/staging/again.yaml",
+        "tests/fixtures/dbt/acme_shop/models/staging/broken.yml"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/dbt.rs:93-105",
+        "severity": "WARNING",
+        "claim": "The manifest check does not hold the 'no link followed' rule (dbt-import-4) for the intermediate `target` component. `std::fs::symlink_metadata(root.join(\"target/manifest.json\"))` does an lstat of the last component only, so a project whose `target` is a symlink to a folder outside the project (git can store one) passes `meta.is_file()`, and `std::fs::read` then reads a JSON file outside the project. Any model descriptions in that file are proposed with `target/manifest.json` cited as evidence. The unit test `links_are_never_followed` symlinks only the manifest file itself, not the `target` folder, so it does not catch this. A related gap: the size is checked from metadata, and then `fs::read` reads the whole file without a limit or O_NOFOLLOW, so a file that is swapped or grows after the check is still read in full.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:94 symlink_metadata on root.join(MANIFEST) checks only the final path component",
+          "src/dbt.rs:103 std::fs::read(&manifest) follows every symlink in the path",
+          "src/dbt.rs (diff lines 856-885) test links_are_never_followed symlinks only target/manifest.json, never the target folder"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/dbt.rs:113",
+        "severity": "WARNING",
+        "claim": "Any error from `symlink_metadata` on the manifest falls back to reading YAML, not only NotFound. For example, a manifest that exists under a `target` folder the process cannot read (EACCES) makes the import use the YAML files with no message. This breaks the acceptance rule that target/manifest.json wins when present. The report then says it read the YAML files, and models are matched without the manifest's schema and alias.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:113 `Err(_) => yaml_project(root)` matches every io::Error kind"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/dbt.rs:274-318",
+        "severity": "SUGGESTION",
+        "claim": "In the YAML walk, a folder or file name from the repository can reach stderr without being cleaned. Names from the repository are passed through `shown()` in the report, but `walk` puts the relative folder name into an anyhow context (`cannot list {relative}`), and a read_dir or file_type failure ends the whole import. cli::main prints that error raw with `eprintln!(\"error: {e:#}\")`, so control characters in a folder name of an untrusted project reach the terminal. Also, a single unreadable subfolder stops the whole import, while an unreadable file is only skipped and reported.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:289 .with_context(|| format!(\"cannot list {}\", relative(root, folder)))",
+          "src/cli.rs:307 eprintln!(\"error: {e:#}\") without shown()"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/dbt.rs:179",
+        "severity": "SUGGESTION",
+        "claim": "Each YAML file is checked for type (not a symlink) and size during the walk, but opened later with `read_to_string(&path)`, which follows links and reads with no limit. A path replaced by a symlink, or a file that grows between the walk and the read, gets around both the no-link rule and MAX_YAML_BYTES. This only matters if the project folder can change during the import.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:297-314 file type and size are checked from DirEntry during the walk",
+          "src/dbt.rs:179 std::fs::read_to_string(&path) reopens the path later and follows links"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/dbt.rs:208-211",
+        "severity": "SUGGESTION",
+        "claim": "A YAML `models:` entry with no name (and a manifest model node with an empty name, src/dbt.rs:136-138) is dropped with `continue` and appears in neither unmatched nor skipped_files. The acceptance rule asks for every unmatched node to be listed with its reason.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:209-211 `if name.is_empty() { continue; }` with no report entry"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff file /tmp/claude-1000/s/121839557513/scratchpad/du1.diff (all changed paths except Cargo.lock, which the prompt left out of the diff file and which was not opened separately)",
+      "Read worktree src/dbt.rs lines 90-114 to confirm the line mapping of read_project",
+      "Read worktree src/store.rs 800-910 (set_description, propose_description, review, proposals_where) and current_description at 1496: status values approved, proposed, rejected, superseded",
+      "Read worktree src/store/links.rs 150-469 (normalize, check_text, insert_evidence, propose_description_with_evidence) to compare against import_description",
+      "Read worktree src/mcp.rs 700-725: the MCP propose path has no length cap either, so no length-limit difference is reported",
+      "Grepped src/cli.rs for shown() and the eprintln error paths",
+      "import_description: AlreadyKnown (same text in any status) is checked before ConfirmedKept (any approved row); each write is its own transaction; an early return rolls back; a rerun is idempotent, matching the acceptance rule",
+      "serde-saphyr's default budget (decision dbt-import-7) was not checked: the crate source is outside the worktree",
+      "No commands were run: no build, tests or clippy"
+    ]
+  }
+}

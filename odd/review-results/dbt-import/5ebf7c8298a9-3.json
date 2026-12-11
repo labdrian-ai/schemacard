@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "e7e4d8173390365e3b3322f57034c35f0a746dbd",
+    "head": "5ebf7c8298a938b61d280f7ddae84afc202a1f65",
+    "diff_sha256": "41d24e24fa4e3b5bafb3190e13df891322cfde8c671f8ec2e173ae036b68eb08",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/dbt-import/spec.md",
+      "src/cli.rs",
+      "src/dbt.rs",
+      "src/lib.rs",
+      "src/store.rs",
+      "src/store/dbt.rs",
+      "src/store/links.rs",
+      "tests/cli.rs",
+      "tests/fixtures/dbt/acme_manifest/target/manifest.json",
+      "tests/fixtures/dbt/acme_shop/dbt_project.yml",
+      "tests/fixtures/dbt/acme_shop/models/schema.yml",
+      "tests/fixtures/dbt/acme_shop/models/staging/again.yaml",
+      "tests/fixtures/dbt/acme_shop/models/staging/broken.yml"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "e7e4d8173390365e3b3322f57034c35f0a746dbd",
+      "head": "5ebf7c8298a938b61d280f7ddae84afc202a1f65",
+      "diff_sha256": "41d24e24fa4e3b5bafb3190e13df891322cfde8c671f8ec2e173ae036b68eb08"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "docs/playbook/README.md",
+        "docs/playbook/technology.md",
+        "docs/playbook/works/dbt-import/spec.md",
+        "src/cli.rs",
+        "src/dbt.rs",
+        "src/lib.rs",
+        "src/store.rs",
+        "src/store/dbt.rs",
+        "src/store/links.rs",
+        "tests/cli.rs",
+        "tests/fixtures/dbt/acme_manifest/target/manifest.json",
+        "tests/fixtures/dbt/acme_shop/dbt_project.yml",
+        "tests/fixtures/dbt/acme_shop/models/schema.yml",
+        "tests/fixtures/dbt/acme_shop/models/staging/again.yaml",
+        "tests/fixtures/dbt/acme_shop/models/staging/broken.yml"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/dbt.rs:93-103",
+        "severity": "CRITICAL",
+        "claim": "The manifest path follows a link in an intermediate folder, which breaks the 'no link followed' acceptance (risk 3, path escape). read_project calls std::fs::symlink_metadata(root.join(\"target/manifest.json\")). symlink_metadata leaves only the last path component unresolved, so a project whose `target` entry is a symlink to an outside folder (for example `target -> /home/user/other_project/target`) passes the is_file() check, and std::fs::read then reads the outside manifest.json. Its model descriptions are proposed into the catalog with evidence that cites `target/manifest.json` as a project file. links_are_never_followed covers only a symlink at the manifest itself, never a symlinked `target` folder, so this case is untested. Fix: check symlink_metadata(root.join(\"target\")) is a real directory before the manifest check, or open the file with O_NOFOLLOW relative to a directory handle opened without following links.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff du1.diff lines 249-261 (new src/dbt.rs read_project: root.join(MANIFEST), symlink_metadata on the full path, then std::fs::read)",
+          "src/dbt.rs:93-103 at head",
+          "diff du1.diff lines 857-885 (links_are_never_followed only symlinks target/manifest.json itself, after creating a real target/ folder)",
+          "Rust std::fs::symlink_metadata semantics: only the final component is not followed"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/dbt.rs:113",
+        "severity": "WARNING",
+        "claim": "Any error from symlink_metadata on target/manifest.json makes the import quietly use YAML input: `Err(_) => yaml_project(root)` treats every error like NotFound. A permission error (EACCES), a `target` that is a regular file (ENOTDIR) or a link loop (ELOOP) all switch input. The manifest's schemas and aliases are then lost, so models that should match get matched by name only, or are reported as 'several schemas' or 'no table'. The only sign is the line 'read the project's YAML files'. Only ErrorKind::NotFound should fall back; every other error should be reported.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff du1.diff line 269 (Err(_) => yaml_project(root))",
+          "src/dbt.rs:113 at head"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/dbt.rs:288-297",
+        "severity": "WARNING",
+        "claim": "Graceful degradation is inconsistent: a YAML file that cannot be read is skipped and reported, but one subfolder that cannot be listed (read_dir error such as EACCES), one entry error from the iterator, or one entry.file_type()/metadata() error aborts the whole import through `?`. So one unreadable folder in a repository checkout stops every model from being imported. Such folders should be reported in skipped_files, as unreadable files already are.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff du1.diff lines 444-446 and 453 and 463 (read_dir(...)?, collect::<io::Result<_>>()?, entry.file_type()?, entry.metadata()?)",
+          "diff du1.diff lines 335-343 (unreadable files are skipped and reported instead)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/store/dbt.rs:54-87",
+        "severity": "WARNING",
+        "claim": "Description text imported from an untrusted repository has no length limit. import_description checks only that the text is non-empty. One model or column description can be close to 1 MiB in YAML (MAX_YAML_BYTES) or up to 128 MiB in a manifest, and each is stored as a proposal and printed in full by `review list`. Link explanations and evidence notes are capped at MAX_TEXT_CHARS (4000) in store/links.rs. Descriptions from an untrusted source should get a similar cap, with an over-long text reported as unmatched or skipped.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff du1.diff lines 988-1021 (import_description: non_empty only, then INSERT)",
+          "src/store/links.rs:63 and 182-188 (MAX_TEXT_CHARS applied to explanations and notes, not to descriptions)",
+          "diff du1.diff lines 181-183 (MAX_MANIFEST_BYTES 128 MiB, MAX_YAML_BYTES 1 MiB)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/dbt.rs:179",
+        "severity": "SUGGESTION",
+        "claim": "The link and size checks run when the folder is walked, and the file is opened later by path with calls that follow links (std::fs::read_to_string here, std::fs::read for the manifest at line 103). If a file is replaced by a symlink, or grows, between the check and the read, the import follows the link or reads past the size limit. The trigger needs a concurrent writer in the project folder, so it is unlikely for a clone at rest. Opening with O_NOFOLLOW and reading through a reader capped with take(limit) would close the gap.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff du1.diff lines 459-470 (size checked via entry.metadata during the walk)",
+          "diff du1.diff line 335 (later std::fs::read_to_string(&path) by path)",
+          "diff du1.diff lines 250-259 (manifest: symlink_metadata then std::fs::read)"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/dbt.rs:274-318",
+        "severity": "SUGGESTION",
+        "claim": "The walk's count limit covers only .yml/.yaml files. The number of folders and of non-YAML entries it lists and sorts has no limit (only depth is capped at 32), so a repository with a very large tree makes the import slow and memory-heavy before any limit applies. Going over MAX_YAML_FILES also aborts the whole import instead of reporting the rest as skipped.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff du1.diff lines 430-474 (walk: read_dir and sort every folder, files.len() is the only count check, bail! above 5000)"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/dbt.rs:293-295",
+        "severity": "SUGGESTION",
+        "claim": "Entries whose names are not UTF-8 are dropped silently (`to_str()` returns None, then continue), both YAML files and folders, so a schema file or a whole subtree can disappear with nothing in skipped_files. Every other file left out is reported.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff du1.diff lines 449-451 (let Some(name) = entry.file_name().to_str() ... else { continue; })"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/dbt.rs:497-545",
+        "severity": "SUGGESTION",
+        "claim": "Several of the untrusted-input limits named in the acceptance have no test: MAX_YAML_FILES (more than 5000 files fails the import), MAX_DEPTH (reported skip), MAX_MANIFEST_BYTES (rejection), and a symlinked `target` folder (F1). Only the YAML size limit and links at the final component are tested. Cheap tempdir unit tests next to a_large_yaml_file_is_skipped_and_reported would cover them.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff du1.diff lines 652-901 (tests: yaml fixture, confirmed/rejected, manifest, links_are_never_followed, a_large_yaml_file_is_skipped_and_reported; none for file count, depth, manifest size or a target-folder link)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/121839557513/scratchpad/du1.diff (prompt-named, Cargo.lock left out)",
+      "Read src/dbt.rs:86-115 at head to confirm diff-to-file line mapping (file line = diff line - 156 for src/dbt.rs; - 934 for src/store/dbt.rs)",
+      "Read src/store/links.rs:40-339 and 418-463 (evidence schema already allows kind 'dbt' in base; normalize, insert_evidence, check_text and MAX_TEXT_CHARS; propose_description_with_evidence)",
+      "Read src/store.rs:795-894 (objects_where, set_description supersedes approved, propose_description, review statuses)",
+      "Grepped src/cli.rs for shown() and evidence_line: proposal text and dbt evidence are printed through shown(), which replaces control and format characters",
+      "Read src/mcp.rs:700-725 (MCP propose path has no description length limit either)",
+      "Read docs/playbook/works/dbt-import/decisions.md rows dbt-import-3..7 and spec.md acceptance",
+      "Glob tests/fixtures/dbt/** (5 files, all inspected via the diff)",
+      "Cargo.lock: serde-saphyr 3.0.0 deps (no indexmap); serde_json has no preserve_order, so manifest node order is sorted and deterministic, as the test expects",
+      "No commands run, no tests executed (reviewer is read-only)"
+    ]
+  }
+}

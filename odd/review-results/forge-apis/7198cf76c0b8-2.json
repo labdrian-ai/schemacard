@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1c7d3778d98e10eaab30d233883a3e95b0161eb9",
+    "head": "7198cf76c0b83ea2e20f97ebe6452d26ec68756b",
+    "diff_sha256": "99aa85031e0b55800d7b084f21c6986ff74836ded5f5a93694109c07b756c049",
+    "paths": [
+      "src/mcp.rs",
+      "src/repos/files.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "1c7d3778d98e10eaab30d233883a3e95b0161eb9",
+      "head": "7198cf76c0b83ea2e20f97ebe6452d26ec68756b",
+      "diff_sha256": "99aa85031e0b55800d7b084f21c6986ff74836ded5f5a93694109c07b756c049"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/mcp.rs",
+        "src/repos/files.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/files.rs:150-175",
+        "severity": "WARNING",
+        "claim": "The fix does not stop a listing from coming back short when it races with a refresh. A refresh calls remove_folder, which runs std::fs::remove_dir_all on the old clone straight after the swap (service.rs:282-284 and 577), and that call unlinks entries one at a time. If the open read_dir handle has not yet reached an entry when it is unlinked, readdir simply never returns that entry; it raises no error. Once the folder is empty and removed, the iterator ends normally. Only entries that readdir has already returned and are unlinked before lstat hit the new changed() path. So list_folder can still return Ok with a shorter or empty listing and truncated=false, which contradicts both the acceptance item and the new comment ('fails rather than come back short'). A check after the loop would narrow this window, for example confirming that folder.real or the clone root still exists, or that the clone record has not changed.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/repos/files.rs:150-175",
+          "src/repos/service.rs:282-284",
+          "src/repos/service.rs:577"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/files.rs:153-161",
+        "severity": "WARNING",
+        "claim": "Every I/O error from read_dir, from a directory entry and from symlink_metadata is now turned into 'the clone changed while it was listed; list again', and the original io::Error is thrown away. Two of these error sources are new in this diff: entry errors and lstat errors were skipped before (.flatten() and let-else continue). Errors that have nothing to do with a refresh and would happen again on every retry now make the whole listing fail with an instruction to retry. Examples are ENAMETOOLONG, when entry.path() (the canonical folder path plus the name) goes past PATH_MAX in a deeply nested docs or code folder, and EACCES, EIO and EMFILE. An agent following the message can loop. Before this diff such an entry was skipped and the rest of the listing came back. Two ways to keep the cause: use entry.metadata(), which on Linux does fstatat relative to the directory fd and so avoids the full-path length problem, or attach the io error (or a NotFound check) instead of mapping every error to 'changed'.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/files.rs:153",
+          "src/repos/files.rs:154",
+          "src/repos/files.rs:161"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/files.rs:362-383",
+        "severity": "SUGGESTION",
+        "claim": "The diff adds no test for the new failure path: an entry that vanishes or cannot be lstat'ed must fail the listing with the 'list again' error and not be skipped. The tests in files.rs that touch the changed code cover only listings that succeed and paths that are refused. Reverting files.rs:154/161 to the old skip behaviour would therefore pass every test. The behaviour change in src/mcp.rs annotations is also untested.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/files.rs:362-398"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff /tmp/claude-1000/s/121839557513/scratchpad/fu2fix.diff (files.rs list_folder hunk; mcp.rs list_docs/read_doc annotations and descriptions)",
+      "Read /home/labdrian/schemacard-worktrees/review-7198cf76c0b8/src/repos/files.rs in full (list_folder, search, tests)",
+      "Read src/mcp.rs:341-527 (respond_repo error redaction, read_clone, list_repo_folder/read_repo_file/search_repo_code stay read_only_hint=true and only use current_clone, list_docs/read_doc now read_only_hint=false, destructive_hint=false, open_world_hint=true)",
+      "Read src/repos/service.rs:230-294 and 540-585: clone_repo removes the old clone with remove_dir_all right after record_clone, so a listing can be running while its folder is deleted",
+      "Grep for list_folder callers: mcp.rs:422 (list_repo_folder), mcp.rs:501 (list_docs), service.rs:995 (test)",
+      "Acceptance check by reading only, with nothing run: names that are not UTF-8 are still skipped (files.rs:155-157), .git is still left out (files.rs:158-160), and list_docs and read_doc are no longer marked read-only. No cargo build, test or clippy was run."
+    ]
+  }
+}

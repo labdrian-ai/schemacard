@@ -193,7 +193,7 @@ Agents document a database better when they can read the code that uses it. Regi
 schemacard repo add shop-app --github acme/shop-app --branch main --token-file ~/.config/schemacard/gh-token
 
 # Bitbucket Cloud: a repository access token with read scopes (repository,
-# pull requests, issues, pipelines).
+# pull requests, pipelines; issues where the token offers that scope).
 schemacard repo add shop-etl --bitbucket acme/shop-etl --branch main --token-file - < bb-token
 
 # Any Git server over HTTPS; public repositories need no token.
@@ -215,6 +215,22 @@ Run `schemacard repo check` from cron once a day: it records each branch head wi
 - **Tokens** are sealed with the same key as connection strings and are never printed or returned. There is no flag that takes a token, so it stays out of the shell history and the process list. Use read-only tokens: schemacard only reads.
 - **Clones** are shallow, of one branch, made on demand, limited to about 5 minutes and 1 GiB, and kept in `repos/` beside the store (`--repos-dir`, `SCHEMACARD_REPOS_DIR`). That folder must be empty or made by schemacard: it holds a `.schemacard-clones` marker, and nothing is ever removed from a folder without it. A refresh clones again and swaps the new copy in only on success. Requests for the same repository share one clone.
 - **git** must be installed. It runs with no system, user or repository configuration, no credential helpers, no redirects, and only HTTPS; a stopped command (a limit, Ctrl-C, SIGTERM) kills git and its helpers.
+
+## dbt projects
+
+Teams that use dbt already describe their models there. `schemacard dbt import` brings those descriptions into a source's catalog, and turns `relationships` tests into join hints:
+
+```sh
+schemacard dbt import --source shop --path ~/src/shop-dbt              # a local project
+schemacard dbt import --source shop --repo shop-dbt --folder analytics  # a fresh clone of a registered repository
+schemacard dbt import --source shop --path ~/src/shop-dbt --schema main --json
+```
+
+- **Input.** `target/manifest.json` when the project has one (it names each model's schema and alias); otherwise the `models:` lists of the project's `.yml` and `.yaml` files (not `target/`, `dbt_packages/` or hidden folders), where `--schema` picks the schema of a model found in several.
+- **Matching.** A model maps to a table or view of the source by schema and alias, or by name, ignoring case. The report lists every match, every model, column or test that did not match with the reason, and every file left out.
+- **Descriptions** of models and columns are proposed for review by `dbt`, citing the dbt file and node; a confirmed description is never replaced, and a text the object already had in any state is not proposed again, so importing twice changes nothing.
+- **Relations.** A `relationships` test with a `ref()` target becomes an *inferred* relation between the two columns. `find_join_path` and `schemacard join` follow inferred and confirmed relations besides foreign keys and mark an inferred hop (`inferred: true`, and `/* inferred (R<id>) */` in the JOIN); `describe` shows them; `schemacard review approve R<id>` confirms one and `review reject R<id>` discards it; a review is final. A relation that repeats a foreign key adds no second path.
+- **Untrusted files.** No link is followed (a link at `target/` or the manifest is refused); the manifest is read up to 128 MiB, each YAML file up to 1 MiB, at most 5000 YAML files among 100000 entries, 32 folders deep; descriptions over 4000 characters are left out and reported.
 
 ## Connect an agent
 
@@ -264,7 +280,7 @@ schemacard serve --http :8080 --token-file ~/.config/schemacard/http-token
 | `list_databases` | Registered sources with driver, last sync time and object counts. |
 | `search_catalog` | Ranked full-text search over names, approved descriptions, notes, sample query titles and the glossary. |
 | `describe_table` | Columns (type, nullability, default, primary key, description), foreign keys in and out, notes, sample queries, linked glossary terms, pending proposals. |
-| `find_join_path` | Shortest foreign-key paths between two tables of one source, in either direction, with each join condition and a `FROM … JOIN … ON …` clause. |
+| `find_join_path` | Shortest paths between two tables of one source over foreign keys and inferred or confirmed relations (from dbt tests), in either direction, with each join condition and a `FROM … JOIN … ON …` clause; hops on inferred relations are marked. |
 | `glossary_lookup` | A business term: exact match first, then fuzzy matches, each with its definition and linked objects. |
 | `propose_description` | Proposes a description for a database, table or column. Stored as *proposed* until a person runs `schemacard review approve`. |
 | `record_note` | Attaches a free-form note to a database, table or column. |
@@ -293,7 +309,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - On Windows git's helper processes are not killed with it, and a signal ends the process without that cleanup.
 - A git that is starting while the process stops is waited for at most 2 seconds; one that takes longer to start can outlive the process.
 - Server paths are hidden in tool errors by replacing the repos folder's spellings; a path git prints in another form (quoted non-ASCII bytes) is not recognized.
-- A refresh can remove the old clone while a read of it runs; a search then fails and asks to run again, but a folder listing may come back short.
+- A refresh can remove the old clone while a read of it runs; a search then fails and asks to run again, but a folder listing may still come back short, since entries removed before they are listed leave no error. Any error reading an entry fails the whole listing with a request to list again, even one that would recur (such as a path too long).
 - The one-repository-per-remote rule is checked by schemacard, not by the store, so two `repo add` at the same instant can both succeed.
 - For `--url` repositories a trailing `.git` is ignored when comparing remotes.
 - `review approve L<id>` confirms the text the link holds at that moment; an agent writing between `review list` and `approve` changes an inferred link's text.
@@ -301,9 +317,14 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - On a confirmed link, only the last rejected proposal's text is remembered: an older rejected text can be proposed again with its old evidence, and evidence of any rejected proposal counts as already cited. Rejected evidence is kept, once per rejection.
 - `review list` shows control, format and other invisible characters as spaces from a fixed list; a few rare invisible or blank-looking characters (such as U+034F and U+2800) are not on it.
 - The image smoke test checks that git and its HTTPS helper are present, not that an HTTPS clone works.
-- Forge APIs: github.com and bitbucket.org only (no GitHub Enterprise or Bitbucket Data Center). Bitbucket repository access tokens have no issue scope, so issues are read only where the tracker is public. A Bitbucket list without a next link reports `has_more` from its size and the page length asked for. No proxy is used, from the environment or the system. Run logs, comments and artifacts are not read.
+- Forge APIs: github.com and bitbucket.org only (no GitHub Enterprise or Bitbucket Data Center). A Bitbucket token without an issue read scope reads issues only where the tracker is public; the error says so. The Bitbucket endpoint shapes are tested against mocks, not against bitbucket.org. A Bitbucket list without a next link reports `has_more` from its size and the page length asked for. No proxy is used, from the environment or the system. Run logs, comments and artifacts are not read.
 - Docs and code share one clone per repository. A docs read on a clone older than 5 minutes clones the branch again first, so the code tools then read the new commit, `mark_repo_studied` records it, and a read already under way can fail and ask to be run again. If that clone fails, the docs read fails too; the older clone is not served instead. `set_docs_folder` always clones afresh.
 - Tool calls that read clones or check evidence do file work on the server's threads; very many at once slow the server.
+- dbt import: links are refused as the project is walked and at each file when it is opened, but a folder above a file swapped for a link between the two is followed; this needs something changing the project during the import. One folder is listed whole before the entry limit applies. Jinja is not rendered (`{{ doc() }}` is imported as written); dbt `sources:`, seeds and snapshots are not imported; only `ref()` targets of `relationships` tests are followed. The manifest field names are recalled from dbt's manifest format and tested against a hand-written fixture.
+- Relations stay when a sync drops their columns, but join paths, describe and review leave them out until the columns come back. A re-import adds relations and never retires one whose dbt test was removed: discard it with `review reject R<id>`.
+- `dbt import --repo` clones, then reads the clone without holding it: a refresh by another process at that moment can make the read fail or read a newer commit than the one printed.
+- A `ref('package', 'model')` target is matched by model name; two packages with a model of the same name are not told apart.
+- Of two relations over the same columns (or one repeating a foreign key), join paths follow the foreign key or the older relation, with its review state; the copy still waits in `review list`, where reviewing it changes no path. `review` takes any `R<id>`, also one whose columns were dropped and that no listing shows.
 
 ## Security model
 
@@ -329,7 +350,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 
 - v0.1: PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
 - v0.2: TLS for PostgreSQL connections; prebuilt binaries, a container image and a Homebrew tap; the acme shop demo. See [CHANGELOG.md](CHANGELOG.md).
-- Unreleased: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables, read-only pull requests, issues and CI runs, and docs folders.
+- Unreleased: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables, read-only pull requests, issues and CI runs, docs folders, and dbt import (descriptions and relations).
 - Next: more drivers behind the `Driver` trait (MySQL, BigQuery), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
 
 ## Development

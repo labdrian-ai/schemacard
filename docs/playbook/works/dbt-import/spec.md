@@ -2,7 +2,7 @@
 
 Type: Feature that adds a technology (Define, Technology, Skills): a YAML parser for dbt's `schema.yml` files.
 
-Status: accepted ([dbt-import-1](decisions.md)).
+Status: accepted ([dbt-import-1](decisions.md)); closed 2026-12-11.
 
 Delivery: commit directly to main, one commit per unit.
 
@@ -40,4 +40,4 @@ None new.
 |------|------|-------|------|--------|
 | U1 | Parse manifest and YAML; map nodes; import descriptions with evidence; `dbt import --path` with its report | Fixture tests | 1,3 | Done |
 | U2 | Relations from `relationships` tests (store schema 4), `find_join_path` and `describe_table` show them; `--repo` input | Fixture and join tests | 1,3 | Done |
-| U3 | README and CHANGELOG | Reading | none | Pending |
+| U3 | README and CHANGELOG | Reading | none | Done |

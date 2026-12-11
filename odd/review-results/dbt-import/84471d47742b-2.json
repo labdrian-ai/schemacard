@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "9a534469672896262c2829d438b554763b5c55ef",
+    "head": "84471d47742bccaacde188ed4178de6f0b302e54",
+    "diff_sha256": "0b3bca6bc0cea9a43bc303b7deaeeada6ac3574e0c1b6a233fbff5a37f38e524",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/dbt-import/spec.md",
+      "src/cli.rs",
+      "src/dbt.rs",
+      "src/joinpath.rs",
+      "src/mcp.rs",
+      "src/repos/service.rs",
+      "src/store.rs",
+      "src/store/relations.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "9a534469672896262c2829d438b554763b5c55ef",
+      "head": "84471d47742bccaacde188ed4178de6f0b302e54",
+      "diff_sha256": "0b3bca6bc0cea9a43bc303b7deaeeada6ac3574e0c1b6a233fbff5a37f38e524"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/README.md",
+        "docs/playbook/works/dbt-import/spec.md",
+        "src/cli.rs",
+        "src/dbt.rs",
+        "src/joinpath.rs",
+        "src/mcp.rs",
+        "src/repos/service.rs",
+        "src/store.rs",
+        "src/store/relations.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store/relations.rs:142-150",
+        "severity": "WARNING",
+        "claim": "join_keys adds every inferred or confirmed relation to the declared foreign keys and never removes one that duplicates a declared FK (same columns), or that duplicates another relation written in the opposite direction. find_paths_marked keeps every predecessor edge whose distance ties (joinpath.rs:119-122), so a parallel edge produces a second path over the same tables, differing only in foreign_key (fk name vs R<id>) and the inferred marker. find_join_path is limited to clamp(max_paths,3,10) paths, and the CLI join has its own max_paths limit, so these duplicates can push distinct alternative paths out of the result. dbt projects often declare relationships tests on columns the database already constrains with an FK, so this case is realistic. This changes the existing MCP find_join_path output that agents consume.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/relations.rs:142-150 (join_keys appends relation_keys after foreign_keys with no dedupe)",
+          "src/store/relations.rs:65-104 (add_relation never checks the foreign_keys table; its UNIQUE key is directional)",
+          "src/joinpath.rs:77-98 and 119-122 (one adjacency edge per key; tied predecessors are all kept, so parallel keys give separate paths)",
+          "src/mcp.rs find_join_path now calls s.join_keys(...) where it used to call s.foreign_keys(...)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/joinpath.rs:178-182",
+        "severity": "WARNING",
+        "claim": "An inferred hop now appends a trailing SQL line comment, `  -- inferred (R<id>)`, to the `sql` field, which is documented as a ready-to-adapt FROM/JOIN clause. Before this change the clause never contained a comment. A consumer can append text such as ` WHERE ...` to the same line, or join the lines with spaces (single-line SQL, some agents and drivers do this). The comment then silently swallows everything after it: the WHERE clause, or every JOIN after the first inferred hop. The query still runs, without its filter or joins. This changes the existing MCP find_join_path contract.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/joinpath.rs:178-182 (sql.push_str(\"  -- inferred ({})\") after the JOIN ... ON line)",
+          "src/joinpath.rs:26-27 (sql documented as a ready-to-adapt FROM ... JOIN ... ON ... clause)",
+          "src/dbt.rs test asserts path.sql.ends_with(\"-- inferred (R1)\"), so the SQL can end inside a comment"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/store/relations.rs:153-163",
+        "severity": "SUGGESTION",
+        "claim": "relation_keys excludes relations whose column was dropped (dropped_at IS NULL checks), but relations_of (describe_table) and pending_relations do not. After a column is dropped by a sync, describe_table still lists the relation and review list still offers it, although find_join_path no longer uses it. The two MCP outputs disagree about the same relation.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/relations.rs:109-137 (relation_keys has EXISTS ... o.dropped_at IS NULL on both ends)",
+          "src/store/relations.rs:153-163 (relations_of and pending_relations filter only on status)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/dbt.rs:710-730",
+        "severity": "SUGGESTION",
+        "claim": "A re-import only adds relations; it never retires an inferred relation whose dbt relationships test was removed or retargeted. The stale inferred relation stays active in find_join_path until a person discards it, so joins keep following a hint the dbt project no longer makes. The spec only protects reviewed relations, so this is a gap where the spec says nothing, not a violation.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:710-730 (loop only calls add_relation; no removal pass)",
+          "src/store/relations.rs:65-104 (INSERT OR IGNORE; nothing else ever changes status except review_relation)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/dbt.rs:149-160",
+        "severity": "SUGGESTION",
+        "claim": "ref_name takes the last comma-separated argument of ref(...), so a versioned ref such as ref('customers', v=2) or ref('customers', version=2) yields `v=2`, which is not quoted, and returns None. The test is then reported as `only ref() targets are followed, not ref('customers', v=2)`. That reason is wrong, and the relation is lost.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:149-160 (inner.rsplit(',').next() then requires quote-delimited text)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/121839557513/scratchpad/du2.diff",
+      "Read src/joinpath.rs:1-200 in the worktree (BFS keeps tied predecessors; build_path SQL marker)",
+      "Searched src/store/relations.rs for line anchors of add_relation, join_keys, relations_of, pending_relations",
+      "Searched src/store.rs: migration runner and user_version handling (a newer schema is refused; migration 4 is appended in order; PRAGMA foreign_keys ON, so ON DELETE CASCADE applies)",
+      "Read src/repos/files.rs resolve (canonicalizes and refuses paths outside the clone or into .git) and src/repos/service.rs clone_repo/current_clone",
+      "Read src/dbt.rs walk and SKIPPED_FOLDERS (dot-folders skipped), ref_name, relation_ends and the import loop",
+      "Searched for other review surfaces (pending_links/review_link): only the CLI, no MCP review tool to extend",
+      "Nothing was run (no cargo test, clippy or fmt): reviewer contract forbids running"
+    ]
+  }
+}

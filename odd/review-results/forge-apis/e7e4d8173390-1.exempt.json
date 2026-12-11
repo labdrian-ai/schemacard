@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "7198cf76c0b83ea2e20f97ebe6452d26ec68756b",
+    "head": "e7e4d8173390365e3b3322f57034c35f0a746dbd",
+    "diff_sha256": "897e4965641b6bc92e1213822331bdf63c89645b2a9802d59074ab9ed1ce5fac",
+    "paths": [
+      "CHANGELOG.md",
+      "README.md",
+      "docs/playbook/README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/forge-apis/spec.md",
+      "odd/review-results/forge-apis/1c7d3778d98e-1.sweep.json",
+      "odd/review-results/forge-apis/1c7d3778d98e-2.json",
+      "odd/review-results/forge-apis/1c7d3778d98e-3.json",
+      "odd/review-results/forge-apis/5fa3413fa5e3-1.sweep.json",
+      "odd/review-results/forge-apis/5fa3413fa5e3-2.json",
+      "odd/review-results/forge-apis/5fa3413fa5e3-3.json",
+      "odd/review-results/forge-apis/b3174e9fed2c-1.sweep.json",
+      "odd/review-results/forge-apis/b3174e9fed2c-2.json",
+      "odd/review-results/repo-sources/e5c2b210b721-1.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git diff --name-only 7198cf76c0b83ea2e20f97ebe6452d26ec68756b e7e4d8173390365e3b3322f57034c35f0a746dbd",
+        "result": "pass",
+        "output": "CHANGELOG.md, README.md, docs/playbook/README.md, docs/playbook/product.md, docs/playbook/technology.md, docs/playbook/works/forge-apis/spec.md, odd/review-results/forge-apis/1c7d3778d98e-1.sweep.json, odd/review-results/forge-apis/1c7d3778d98e-2.json, odd/review-results/forge-apis/1c7d3778d98e-3.json, odd/review-results/forge-apis/5fa3413fa5e3-1.sweep.json, odd/review-results/forge-apis/5fa3413fa5e3-2.json, odd/review-results/forge-apis/5fa3413fa5e3-3.json, odd/review-results/forge-apis/b3174e9fed2c-1.sweep.json, odd/review-results/forge-apis/b3174e9fed2c-2.json, odd/review-results/repo-sources/e5c2b210b721-1.exempt.json. Every path is README.md, CHANGELOG.md, under docs/ or under odd/review-results/. No code, scripts, Dockerfile or workflow files."
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 67 decisions (exit code 0)"
+      },
+      {
+        "command": "git log -1 --format=%B e7e4d8173390365e3b3322f57034c35f0a746dbd",
+        "result": "pass",
+        "output": "docs: forge APIs and docs folders in the README, changelog and wiki\n\nThe new tools, the docs folder, the forge limits and the shared-clone\nlimit; forge-apis closed in the wiki; its review records.\n\nRisk: none  (Has the trailer Risk: none. No Co-Authored-By line and no AI attribution.)"
+      }
+    ]
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "5ebf7c8298a938b61d280f7ddae84afc202a1f65",
+    "head": "9a534469672896262c2829d438b554763b5c55ef",
+    "diff_sha256": "140f0035da64f29bd645d0bd6c5e0f62ba93fc72285fda4d8a3ea05cb41b9981",
+    "paths": [
+      "src/dbt.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "5ebf7c8298a938b61d280f7ddae84afc202a1f65",
+      "head": "9a534469672896262c2829d438b554763b5c55ef",
+      "diff_sha256": "140f0035da64f29bd645d0bd6c5e0f62ba93fc72285fda4d8a3ea05cb41b9981"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/dbt.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/dbt.rs:141-152",
+        "severity": "WARNING",
+        "claim": "read_limited applies O_NOFOLLOW only to the last path component, so the doc comment's promise to refuse a link that replaced the file after the listing covers only the file itself. If a parent folder is swapped for a link between the check and the read, the read follows it. That includes target/ after has_manifest (lines 97-100) and any YAML parent folder after walk (lines 232-243). The new test at line 337 asserts exactly this: read_limited succeeds through a linked target folder. Only a process that changes the clone during the import can trigger it, so it is a time-of-check to time-of-use gap, not a static bypass.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:141-152 read_limited opens the full path with only O_NOFOLLOW",
+          "src/dbt.rs:97-100 has_manifest checks each part, then read_limited reopens root.join(MANIFEST) by path",
+          "diff test hunk: assert!(read_limited(&linked.path().join(\"target/manifest.json\"), 1024).is_ok()) with target a symlink"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/dbt.rs:368-380",
+        "severity": "WARNING",
+        "claim": "The new 100000-entry bound is checked only after one folder has been listed completely into a Vec. A single folder with millions of entries is all held in memory before the walk bails, so the bound does not limit the memory or time the listing uses.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:368-369 read_dir(...).collect::<Result<Vec<_>>>() collects every entry",
+          "src/dbt.rs:377-380 walked.entries is compared with MAX_ENTRIES only after the collect"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/dbt.rs:491-509",
+        "severity": "WARNING",
+        "claim": "When a matched model's own description is longer than 4000 characters, the node is pushed to report.matched and also to report.unmatched with column None. The CLI then prints both 'matched X -> t' and 'unmatched X: the description is longer...'. A JSON consumer that counts unmatched models gets a model that was in fact matched. The too-long case should be reported in a way that is not 'unmatched', or the reason should make clear that the table matched.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:491-495 report.matched.push for the model",
+          "src/dbt.rs:504-509 report.unmatched.push with the same node, column None",
+          "src/cli.rs:692-704 print_dbt_report lists both"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/121839557513/scratchpad/du1fix.diff in full",
+      "Read /home/labdrian/schemacard-worktrees/review-9a5344696728/src/dbt.rs lines 1-560 (read_project, has_manifest, read_limited, manifest_models, yaml_project, walk, import)",
+      "Checked Cargo.toml: libc is a cfg(unix) dependency, so the libc::O_NOFOLLOW use compiles on unix",
+      "Checked that the CLI prints errors with {e:#} (src/cli.rs:307), so the causes behind 'cannot read target/manifest.json' are shown",
+      "Checked src/cli.rs:666-716 for how the dbt report is printed",
+      "Checked the acceptance items: a manifest that cannot be read is an error and only a missing one falls back to YAML (has_manifest returns false only on NotFound or a target that is not a folder); a link at target/ or at the manifest is refused; folders that cannot be listed, entries that cannot be read, non-UTF-8 names, unnamed entries and descriptions over 4000 characters are reported; depth, entry and YAML-file bounds are in place",
+      "Not run: cargo build, cargo test or clippy (the reviewer contract forbids running)"
+    ]
+  }
+}

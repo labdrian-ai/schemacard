@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "9a534469672896262c2829d438b554763b5c55ef",
+    "head": "84471d47742bccaacde188ed4178de6f0b302e54",
+    "diff_sha256": "0b3bca6bc0cea9a43bc303b7deaeeada6ac3574e0c1b6a233fbff5a37f38e524",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/dbt-import/spec.md",
+      "src/cli.rs",
+      "src/dbt.rs",
+      "src/joinpath.rs",
+      "src/mcp.rs",
+      "src/repos/service.rs",
+      "src/store.rs",
+      "src/store/relations.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "9a534469672896262c2829d438b554763b5c55ef",
+      "head": "84471d47742bccaacde188ed4178de6f0b302e54",
+      "diff_sha256": "0b3bca6bc0cea9a43bc303b7deaeeada6ac3574e0c1b6a233fbff5a37f38e524"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/README.md",
+        "docs/playbook/works/dbt-import/spec.md",
+        "src/cli.rs",
+        "src/dbt.rs",
+        "src/joinpath.rs",
+        "src/mcp.rs",
+        "src/repos/service.rs",
+        "src/store.rs",
+        "src/store/relations.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store/relations.rs:142-150",
+        "severity": "WARNING",
+        "claim": "join_keys adds every inferred or confirmed relation to the declared foreign keys and never removes duplicates. A dbt relationships test that repeats a declared FK (for example orders.customer_id -> customers.id) therefore puts two parallel edges between the same tables. find_paths_marked keeps every predecessor on a shortest path, so it returns duplicate paths whose SQL differs only in the hop label. Each duplicated hop doubles the path count, so with max_paths (default 3) these copies can push distinct alternative paths out of the find_join_path / `schemacard join` result. No test covers a relation that matches an FK.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/relations.rs:142-150 join_keys concatenates foreign_keys and relation_keys without dedupe",
+          "src/joinpath.rs:78-98 adds one adjacency edge per key",
+          "src/joinpath.rs:119-122 records every equal-distance predecessor",
+          "src/joinpath.rs:134-147 emits one path per predecessor combination up to max_paths"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/joinpath.rs:178-182",
+        "severity": "WARNING",
+        "claim": "An inferred hop now ends its JOIN line in the MCP/CLI `sql` field (documented as 'ready-to-adapt') with a trailing line comment `  -- inferred (R<id>)`. If an agent appends a clause on the same line (e.g. sql + \" WHERE ...\"), the clause is silently commented out, and any extra condition lands inside the comment. Before this change the sql had no comments. This changes the find_join_path output contract that agents consume.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/joinpath.rs:179-182 pushes `  -- inferred ({name})` after the JOIN condition with no newline",
+          "src/dbt.rs test asserts path.sql.ends_with(\"-- inferred (R1)\"), so the comment is the final text of the SQL when the last hop is inferred"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/dbt.rs:115-123",
+        "severity": "WARNING",
+        "claim": "read_repository clones under the repository op lock, then releases it. It then looks up current_clone separately and reads the clone folder in spawn_blocking without holding any lock. A concurrent clone of the same repository (another process, e.g. `serve` handling MCP clone_repo; op_lock is per process) can replace or remove the clone between these steps. The import could then read files from a different commit than the branch/commit it reports, or fail partway with I/O errors.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:115 clone_repo returns CloneInfo after its op lock guard is dropped",
+          "src/dbt.rs:116 current_clone re-reads the record independently",
+          "src/repos/service.rs:215-219 op_lock is an in-process async mutex"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/store/relations.rs:197-217",
+        "severity": "SUGGESTION",
+        "claim": "review_relation refuses only a repeat of the same status, so a confirmed relation can later be discarded and a discarded one confirmed. review_link, which the spec says relations should be reviewed like, treats a reviewed link with nothing waiting as final ('already confirmed/discarded'). The SELECT and UPDATE also run outside a transaction, while review_link uses one.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/relations.rs:197-217 only bails when status == wanted",
+          "src/store/links.rs:480-521 review_link bails on any already-reviewed link with no proposal and uses a transaction"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/store/relations.rs:153-164",
+        "severity": "SUGGESTION",
+        "claim": "relation_keys skips relations whose columns are dropped from the catalog (dropped_at IS NOT NULL), but relations_of (describe_table) and pending_relations (review list) do not. After a resync drops a column, describe_table still lists a relation that joins no longer follow, and review list still asks for a review of it.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/relations.rs relation_keys has EXISTS ... o.dropped_at IS NULL filters",
+          "src/store/relations.rs:153-164 relations_of/pending_relations filter only on status"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/dbt.rs:655-682",
+        "severity": "SUGGESTION",
+        "claim": "A model or column description that is too long used to go into `unmatched`; it now goes into `skipped_files`, with the model file as path. This changes the `dbt import --json` report: skipped_files now names files that were read and whose other contents were imported. The text report also prints them as 'skipped <file>'.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk @@ -502,10 +656,10 @@ replaces report.unmatched.push with report.skipped_files.push for too-long descriptions",
+          "updated test asserts report.skipped_files[0].reason contains 'model.customers: the description is longer than 4000 characters'"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/dbt.rs:149-159",
+        "severity": "SUGGESTION",
+        "claim": "ref_name returns None for valid refs that carry a keyword argument, such as ref('customers', v=2) or ref('customers', version=1), because the last comma-separated part is not quoted. The test is then reported as unmatched with the misleading reason \"only ref() targets are followed, not ref('customers', v=2)\".",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:153 takes inner.rsplit(',').next() as the name and requires surrounding quotes"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/dbt.rs:760-766",
+        "severity": "SUGGESTION",
+        "claim": "The target model of a two-argument ref('package', 'name') is matched by name only, case-insensitively, and the package is ignored. When two packages in a manifest define a model with the same name, the relation can bind to the wrong model's schema and alias.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/dbt.rs:764 .find(|m| m.name.eq_ignore_ascii_case(&to_name)) after ref_name discards the package argument"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff file /tmp/claude-1000/s/121839557513/scratchpad/du2.diff in full",
+      "Read src/joinpath.rs lines 1-200 at head (adjacency, BFS predecessors, build_path)",
+      "Read src/dbt.rs read_project, has_manifest, read_limited, manifest_models, yaml_project at head",
+      "Grep src/repos/files.rs resolve (canonicalize plus starts_with containment and .git refusal) for the --repo/--folder path-escape check",
+      "Grep src/repos/service.rs clone_repo, current_clone, CloneInfo",
+      "Read src/store/links.rs review_link, pending_links, links_where for review semantics parity",
+      "Read src/store.rs init (PRAGMA foreign_keys = ON, so ON DELETE CASCADE applies) and migrate (BEGIN IMMEDIATE, sequential user_version)",
+      "Read src/store/repos.rs migration tests (version-1 store upgraded to latest, concurrent upgrade)",
+      "Docs changes (README Next: U3, spec U2 Done) checked; no defect",
+      "Nothing was run: no cargo build, test or clippy (reviewer contract forbids running)"
+    ]
+  }
+}
