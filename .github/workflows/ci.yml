@@ -75,7 +75,9 @@ jobs:
   # The live S3 tests against MinIO, and the static musl build of the binary
   # with the S3 dependencies (as release.yml builds it). The MinIO image is
   # Chainguard's build, pinned by digest (MinIO RELEASE.2026-12-10): minio/minio
-  # is no longer published on Docker Hub.
+  # is no longer published on Docker Hub. If the digest stops pulling, take
+  # the current one with `docker pull cgr.dev/chainguard/minio:latest` and
+  # `docker inspect --format '{{index .RepoDigests 0}}'`, and update it here.
   # The tests make their own bucket and files.
   s3:
     runs-on: ubuntu-latest

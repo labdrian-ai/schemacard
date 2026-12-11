@@ -1182,6 +1182,8 @@ fn read_secret_line(input: &mut impl BufRead, what: &str) -> Result<String> {
 /// never reach the terminal.
 fn property_text(value: &serde_json::Value) -> String {
     match value {
+        // A tab delimiter would print as a blank: name it.
+        serde_json::Value::String(s) if s == "\t" => "tab".to_string(),
         serde_json::Value::String(s) => shown(s),
         other => shown(&other.to_string()),
     }

@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "03000f3fb3ba94c7ba3441571b11adfc972cf34b",
+    "head": "e39929f553380ffaefce52f5b61684136aaa1f17",
+    "diff_sha256": "904000eb921880b66089439d041a8f4ef352feba570fbc1646ef8046cb136aad",
+    "paths": [
+      "CHANGELOG.md",
+      "README.md",
+      "docs/playbook/README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/s3-source/decisions.md",
+      "docs/playbook/works/s3-source/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 03000f3 e39929f",
+        "result": "pass",
+        "output": "CHANGELOG.md\nREADME.md\ndocs/playbook/README.md\ndocs/playbook/product.md\ndocs/playbook/technology.md\ndocs/playbook/works/s3-source/decisions.md\ndocs/playbook/works/s3-source/spec.md (every path is README.md, CHANGELOG.md or under docs/)"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 79 decisions (exit=0)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show e39929f --format=%B -s",
+        "result": "pass",
+        "output": "Subject 'docs: S3 and compatible storage in the README, CHANGELOG and wiki'; the body ends with the line 'Risk: none'; there is no Co-Authored-By line and no AI attribution."
+      }
+    ]
+  }
+}

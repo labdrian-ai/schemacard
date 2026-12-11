@@ -101,6 +101,13 @@ pub async fn snapshot(client: Arc<S3Client>) -> Result<Snapshot> {
         );
     }
 
+    struct AbortOnDrop(tokio::task::AbortHandle);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
     let permits = Arc::new(Semaphore::new(PARALLEL_READS));
     let mut reads = JoinSet::new();
     for (object, format) in files {
@@ -110,15 +117,18 @@ pub async fn snapshot(client: Arc<S3Client>) -> Result<Snapshot> {
             let _permit = permits.acquire_owned().await;
             // A read of its own, so a panic (in the Parquet decoder, say)
             // marks this file unreadable instead of failing the sync.
+            // The guard aborts it when this task is aborted (a cancelled
+            // sync drops the JoinSet), so no read outlives the sync.
             let one = object.clone();
-            let read =
-                match tokio::spawn(async move { read_file(&client, &one, format).await }).await {
-                    Ok(read) => read,
-                    Err(e) if e.is_panic() => Err(anyhow!(
-                        "the file could not be read: the reader failed on it"
-                    )),
-                    Err(e) => Err(anyhow!("the file could not be read: {e}")),
-                };
+            let inner = tokio::spawn(async move { read_file(&client, &one, format).await });
+            let _abort = AbortOnDrop(inner.abort_handle());
+            let read = match inner.await {
+                Ok(read) => read,
+                Err(e) if e.is_panic() => Err(anyhow!(
+                    "the file could not be read: the reader failed on it"
+                )),
+                Err(e) => Err(anyhow!("the file could not be read: {e}")),
+            };
             (object, format, read)
         });
     }

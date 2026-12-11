@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "06a348f5a60d97f390ad7a347a60846496b02fdd",
+    "head": "03000f3fb3ba94c7ba3441571b11adfc972cf34b",
+    "diff_sha256": "e9969e23f3f5872707dd7d4aab7baef50cb3c041feb56e5763c492df2be99abf",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "docs/playbook/works/s3-source/decisions.md",
+      "odd/review-results/s3-source/06a348f5a60d-1.sweep.json",
+      "odd/review-results/s3-source/06a348f5a60d-2.json",
+      "odd/review-results/s3-source/67cc6ce1f494-2.json",
+      "src/cli.rs",
+      "src/drivers/s3.rs",
+      "src/s3/csv.rs",
+      "src/s3/parquet.rs",
+      "tests/s3_live.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "06a348f5a60d97f390ad7a347a60846496b02fdd",
+      "head": "03000f3fb3ba94c7ba3441571b11adfc972cf34b",
+      "diff_sha256": "e9969e23f3f5872707dd7d4aab7baef50cb3c041feb56e5763c492df2be99abf"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "docs/playbook/works/s3-source/decisions.md",
+        "odd/review-results/s3-source/06a348f5a60d-1.sweep.json",
+        "odd/review-results/s3-source/06a348f5a60d-2.json",
+        "odd/review-results/s3-source/67cc6ce1f494-2.json",
+        "src/cli.rs",
+        "src/drivers/s3.rs",
+        "src/s3/csv.rs",
+        "src/s3/parquet.rs",
+        "tests/s3_live.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/s3/parquet.rs:321-327",
+        "severity": "WARNING",
+        "claim": "min_max now gives text min/max only when both min_is_exact() and max_is_exact() are true. The added comment says files written before the exactness flag read as inexact. If that is true, every Parquet file from a writer that does not set is_min_value_exact/is_max_value_exact loses its text min/max. That covers older parquet-rs, pyarrow and Spark writers, and files that were never truncated. column_stats then drops min/max for the whole column as soon as one row group returns None (ranges_complete=false, parquet.rs:292). This takes away stats that were correct before. Decision s3-source-7 ('min/max ... when every row group has them') was not updated, and no test covers a file without the flag. The new test only covers parquet-rs output with the flag explicitly true or false. The crate's thrift default was not checked, because it lies outside the worktree.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/s3/parquet.rs @@ -318,7 +318,12 @@ adds guard `if s.min_is_exact() && s.max_is_exact()` and comment 'Files older than that flag read as inexact, so they show none'",
+          "src/s3/parquet.rs:285-293 one None from min_max makes ranges_complete false for the column",
+          "docs/playbook/works/s3-source/decisions.md s3-source-7 unchanged; grep for 'exact|truncat' in docs/playbook/works/s3-source and README.md finds nothing about this rule"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/s3.rs:109-123",
+        "severity": "SUGGESTION",
+        "claim": "The nested tokio::spawn takes the actual read out of the JoinSet. If the snapshot/introspect future is dropped (for example a cancelled request), the JoinSet aborts only the outer tasks. Their JoinHandle to the inner task is dropped, which detaches it, so up to PARALLEL_READS (8) inner reads keep making S3 range requests in the background after the sync was cancelled. The semaphore permit is held by the aborted outer task and is released at once, so it no longer accounts for those reads. Before this change, aborting the JoinSet cancelled the reads. The impact is bounded: at most 8 reads, each limited by the 30 s per-request client timeout, and their results are thrown away. An AbortHandle guard that aborts the inner task when the outer one is dropped would keep the old cancellation behaviour.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/drivers/s3.rs @@ -108,7 +108,17 @@ `tokio::spawn(async move { read_file(&client, &one, format).await }).await` inside reads.spawn",
+          "src/drivers/s3.rs:104-110 permit acquired in the outer task only"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/cli.rs:1183-1188",
+        "severity": "SUGGESTION",
+        "claim": "property_text now sends string properties through shown(), which turns control characters into spaces instead of '?'. A TSV table's `delimiter` property is \"\\t\" (drivers/s3.rs:247), so `describe` now prints 'delimiter:  ' (looks empty) where it printed 'delimiter: ?' before. The value was lossy before and is now invisible. Showing a named form ('tab') or an escaped form would keep it readable. No test asserts the CLI text, so nothing catches this.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "worsened",
+        "proof_refs": [
+          "diff hunk src/cli.rs @@ -1178,20 +1178,21 @@ property_text now returns shown(s)",
+          "src/cli.rs:968-978 shown maps is_control() to ' '",
+          "src/drivers/s3.rs:247 `properties.insert(\"delimiter\".into(), json!(file.delimiter.to_string()))`",
+          "tests/s3_live.rs:297 asserts delimiter == \"\\t\" for products.tsv"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/cli.rs:1199-1227",
+        "severity": "SUGGESTION",
+        "claim": "The terminal-escape fix in print_table is incomplete. The table description (desc.text), the column description ({desc}) and the column default tag (`default {default}`) are still printed raw. Descriptions can come from dbt project files and agent-written text, and defaults come from the source database, so escape sequences in them still reach the terminal from `describe`. These paths are not new in this commit, and the S3 driver does not fill them.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/cli.rs:1200 `outln!(\"{}\", desc.text)`",
+          "src/cli.rs:1215 `format!(\"default {default}\")`",
+          "src/cli.rs:1227 `outln!(\"  {:<24} {desc}\", \"\")`"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": ".github/workflows/ci.yml:98",
+        "severity": "SUGGESTION",
+        "claim": "The MinIO image is now pinned to a single Chainguard digest. Chainguard's public tier publishes only floating tags, and this repository cannot confirm that it keeps older digests pullable. If that digest is garbage-collected, the s3 job fails with a pull error and no code change, and the step does not say how to refresh the pin. decisions.md s3-source-12 still names the image as `cgr.dev/chainguard/minio:latest` in the same sentence that says it is pinned by digest, so the record does not name the digest actually used.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk .github/workflows/ci.yml @@ -94,7 +95,7 @@ `cgr.dev/chainguard/minio@sha256:1d62b9f1...`",
+          "diff hunk docs/playbook/works/s3-source/decisions.md s3-source-12 'runs MinIO from `cgr.dev/chainguard/minio:latest` (... pinned by digest ...)'"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/963805169271/scratchpad/fix.diff (the path the prompt names)",
+      "Read the worktree at head: src/drivers/s3.rs:25-169 (snapshot, JoinSet, permits, the `done?` path now reached only by an outer-task panic or cancellation)",
+      "Read src/s3/csv.rs:40-119 (infer). Checked the headerless fix: rows hold at most MAX_ROWS+1 entries; with no header, data.len() > MAX_ROWS now sets more_rows, so whole_file is false; with a header, the behaviour is unchanged. The new test builds 10001 rows and then exactly 10000 rows; the rfind of '10000\\n' matches only the last line",
+      "Read src/s3/csv.rs:318-375. is_date now requires ASCII digits at positions 0-3, 5-6 and 8-9 before parsing, so '+' signs are refused; is_timestamp uses v.get(..10). Once that passes, byte 10 is a char boundary and is checked to be ASCII 'T' or ' ', so &v[11..] is safe. zone[1..3] and zone[4..] are anchored on ASCII bytes 0 and 3, so they are safe. No remaining byte-slice panic found",
+      "Read src/s3/parquet.rs:230-329 (column_stats folding and the min_max guard)",
+      "Read src/cli.rs:966-990 (shown/is_format) and 1183-1237 (print_table). The local `let shown: Vec<String>` binding does not shadow the shown() call inside its own initializer",
+      "Grep of tests/ found no assertion on '?' in CLI output; grep for delimiter found the TSV '\\t' property",
+      "Checked tests/s3_live.rs additions: describe_table JSON skips `dropped` when false (store.rs:275-276), so `kept.get(\"dropped\").is_none_or(...)` holds; Option::is_none_or needs Rust 1.82, and rust-version is 1.89",
+      "Checked the ci.yml static check: it mirrors release.yml's `file` / 'dynamically linked' test, and it runs `--version`",
+      "Cargo.toml has no [profile] panic=abort, so the inner panic becomes a JoinError as the fix intends",
+      "Not run: cargo build, cargo test, cargo clippy, docker, CI (the reviewer contract forbids running anything); the parquet crate's thrift exactness default was not checked, because it is outside the worktree"
+    ]
+  }
+}
