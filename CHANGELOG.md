@@ -12,6 +12,7 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 - Forge APIs, read-only: `list_pull_requests`, `read_pull_request`, `list_issues`, `read_issue`, `list_ci_runs` and `read_ci_run` for GitHub and Bitbucket Cloud repositories, with the stored token, a page of 1-50 at a time, texts cut at 16 KiB, no redirects or proxies.
 - Docs folders: `schemacard repo docs NAME FOLDER` and the `set_docs_folder` tool set a folder checked on the branch; `list_docs` and `read_doc` read inside it only.
 - dbt import: `schemacard dbt import --source NAME (--path DIR | --repo NAME [--folder DIR])` proposes model and column descriptions from `target/manifest.json` or the project's YAML, citing the dbt node, and stores `relationships` tests as inferred relations (store schema 4). `find_join_path` and `join` follow them and mark inferred hops; `review` confirms or discards them by `R<id>`.
+- S3 sources: `schemacard source add NAME --driver s3 --dsn s3://BUCKET/PREFIX?…` catalogs the Parquet and CSV files (`.parquet`, `.csv`, `.csv.gz`, `.tsv`) under a prefix on AWS S3, MinIO, Cloudflare R2 or another S3-compatible endpoint, one table per file. Requests are GET only, signed with SigV4 (or anonymous), over HTTPS unless `allow_http=true`. Parquet schemas, row counts and statistics come from the footer alone; CSV columns, types and statistics from the first MiB, marked as a sample. Object key, format, size, last modified and ETag are stored as properties (store schema 5) that `describe` and `describe_table` show.
 
 ### Changed
 

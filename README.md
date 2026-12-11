@@ -6,7 +6,7 @@
 
 A self-hosted knowledge service for your databases, served to AI agents over [MCP](https://modelcontextprotocol.io).
 
-schemacard connects **read-only** to the databases you register, records their structure (schemas, tables, views, columns, keys, relationships), and keeps what people and agents know about them: descriptions, a business glossary, notes and sample queries. Agents query that catalog through MCP tools, over stdio or streamable HTTP. They never get credentials and never run SQL through schemacard.
+schemacard connects **read-only** to the databases (and Parquet or CSV files in S3-compatible storage) you register, records their structure (schemas, tables, views, columns, keys, relationships), and keeps what people and agents know about them: descriptions, a business glossary, notes and sample queries. Agents query that catalog through MCP tools, over stdio or streamable HTTP. They never get credentials and never run SQL through schemacard.
 
 One binary, one SQLite file of its own, MIT licensed.
 
@@ -135,6 +135,7 @@ Defaults: the store is in the platform data directory (`~/.local/share/schemacar
 
 - **SQLite**: a file path, or a `file:` URI naming an absolute path (`file:/data/shop.db?immutable=1`). The file must already be a database; in-memory databases, a `vfs` parameter, `%`-escapes in parameters and `#` fragments are refused.
 - **PostgreSQL** 12 or later: a key-value (`host=… user=… dbname=…`) or URL connection string, with TLS set as below.
+- **S3** and compatible storage (AWS S3, MinIO, Cloudflare R2): Parquet and CSV files under a bucket and prefix, each file a table ([below](#s3-and-compatible-storage)).
 
 ### PostgreSQL TLS
 
@@ -182,6 +183,68 @@ What differs from libpq, on purpose:
 - `PGSSLMODE` and the other libpq environment variables are not read, and `sslpassword`, `sslcrl`, `sslcrldir`, `sslsni`, `sslcertmode`, `ssl_min_protocol_version`, `ssl_max_protocol_version`, `sslcompression` and `requiressl` are refused.
 - A client key must be a regular file that other users cannot read, as in libpq: no group or other permission bits, except group read when root owns it (`0600`, or `0640` owned by root). The mode is checked on Unix only; on Windows, keep the key in a folder only you can open.
 - A failed connection names the mode and, for a TLS handshake failure, the reason (such as an unknown issuer or the names the certificate is valid for); it never prints the password, a certificate path or a key.
+
+## S3 and compatible storage
+
+Data kept as files in object storage is catalogued like a database: a source with the driver `s3` names a bucket and an optional prefix, and every `.parquet`, `.csv`, `.csv.gz` and `.tsv` file under it becomes a table.
+
+```sh
+# AWS S3: virtual-hosted requests to https://s3.<region>.amazonaws.com.
+echo 's3://acme-lake/raw/shop?region=eu-west-1&access_key_id=AKIA…&secret_access_key=…' \
+  | schemacard source add lake --driver s3 --dsn -
+
+# Temporary credentials add their session token.
+echo 's3://acme-lake/raw/shop?region=eu-west-1&access_key_id=ASIA…&secret_access_key=…&session_token=…' \
+  | schemacard source add lake --driver s3 --dsn -
+
+# Cloudflare R2: the account endpoint and region auto.
+echo 's3://acme-lake/shop?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto&access_key_id=…&secret_access_key=…' \
+  | schemacard source add lake --driver s3 --dsn -
+
+# MinIO on this machine, over plain HTTP (path-style is the default with an endpoint).
+echo 's3://lake/shop?endpoint=http://127.0.0.1:9000&allow_http=true&access_key_id=…&secret_access_key=…' \
+  | schemacard source add lake --driver s3 --dsn -
+
+# A public bucket: unsigned requests.
+echo 's3://open-data/acme?region=us-east-1&anonymous=true' | schemacard source add open --driver s3 --dsn -
+
+schemacard sync lake
+schemacard describe lake:acme-lake.orders/2026-12.parquet
+```
+
+| Parameter | Default | Meaning |
+|-----------|---------|---------|
+| `endpoint` | `https://s3.<region>.amazonaws.com` | Scheme, host and port of the S3 API; no path. |
+| `region` | `us-east-1` | Signing region (`auto` for R2). |
+| `addressing` | `virtual` on the AWS endpoint, `path` with an `endpoint` or a bucket name with `.` | `path` sends `endpoint/bucket/key`, `virtual` sends `bucket.endpoint/key`. |
+| `access_key_id`, `secret_access_key` | — | The key pair; both, or `anonymous=true`. |
+| `session_token` | — | For temporary credentials. |
+| `anonymous` | `false` | Send unsigned requests, for a public bucket. |
+| `allow_http` | `false` | Allow an `http://` endpoint. Requests, their signatures and the data then cross the network in clear: use it for a local MinIO only. |
+
+Values are percent-decoded and `+` stays `+`; write `&`, `=`, `#` and `%` inside a value as `%26`, `%3D`, `%23` and `%25`. The URL is sealed like any connection string and never printed or returned; `--dsn -` keeps it out of the shell history.
+
+**Least privilege.** schemacard only lists and reads (GET requests, with byte ranges); it never writes or deletes. An AWS policy that is enough:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::acme-lake",
+      "Condition": { "StringLike": { "s3:prefix": "raw/shop/*" } } },
+    { "Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::acme-lake/raw/shop/*" }
+  ]
+}
+```
+
+On R2, an API token with *Object Read only* on the bucket; on MinIO, a user with the built-in `readonly` policy or one like the above.
+
+**Tables.** The schema is the bucket name and the table name is the object key relative to the prefix, unchanged: under `s3://acme-lake/raw/shop`, the object `raw/shop/orders/2026-12.parquet` is the table `acme-lake.orders/2026-12.parquet`, referenced as `lake:acme-lake.orders/2026-12.parquet` or simply `orders/2026-12.parquet`. Each file is its own table: a folder of files with the same columns (partitions) is not merged into one. Keys ending in `/` and files of other formats are skipped.
+
+- **Parquet:** only the footer is read, with range requests (up to 16 MiB of footer). Columns are the top-level fields, typed from the Parquet logical types (`bigint`, `text`, `date`, `timestamp(us) with time zone`, `decimal(10,2)`, …); a nested field is one column typed `struct`, `list` or `map`. The row count and row groups come from the footer, and each column gets its null count and min/max when every row group records them (not for decimals, unsigned integers and binary columns, whose order would read wrongly, nor for text bounds the writer truncated).
+- **CSV** (`.csv`, `.csv.gz`, `.tsv`): the first 1 MiB is read (of compressed bytes for `.csv.gz`, at most 1 MiB once inflated) and at most 10 000 rows; a line the range cuts is dropped. The delimiter is `,`, `;`, tab or `|`, whichever splits the first lines evenly (tab for `.tsv`); the first row is a header when it holds distinct texts and the rows below are not all text, or every column is text. Types are inferred conservatively from the sample: `boolean`, `integer`, `float`, `date`, `timestamp`, or `text` when values disagree (numbers with leading zeros stay `text`). Every column is nullable. Null count, distinct count and min/max **come from the sample**, and the table says so (`stats: … the first N rows only, not the whole file`).
+- **Properties.** Each table records the object key, format, size, last modified time and ETag, plus the row count, row groups and writer for Parquet, or the delimiter, header and sample size for CSV. `describe` and `describe_table` show them, with the column stats.
+- **Limits.** A sync lists at most 10 000 objects and catalogues at most 1 000 files of 1 000 columns each; more is an error that asks for a narrower prefix, never a partial catalog. A file that cannot be read (not Parquet, not UTF-8, an encrypted footer, a reader failure) stays a table with no columns and its error as a property, and the sync line counts it.
 
 ## Code repositories
 
@@ -279,7 +342,7 @@ schemacard serve --http :8080 --token-file ~/.config/schemacard/http-token
 |------|--------------|
 | `list_databases` | Registered sources with driver, last sync time and object counts. |
 | `search_catalog` | Ranked full-text search over names, approved descriptions, notes, sample query titles and the glossary. |
-| `describe_table` | Columns (type, nullability, default, primary key, description), foreign keys in and out, notes, sample queries, linked glossary terms, pending proposals. |
+| `describe_table` | Columns (type, nullability, default, primary key, description), foreign keys in and out, notes, sample queries, linked glossary terms, pending proposals; for S3 files, the object's key, format, size and column statistics as `properties`. |
 | `find_join_path` | Shortest paths between two tables of one source over foreign keys and inferred or confirmed relations (from dbt tests), in either direction, with each join condition and a `FROM … JOIN … ON …` clause; hops on inferred relations are marked. |
 | `glossary_lookup` | A business term: exact match first, then fuzzy matches, each with its definition and linked objects. |
 | `propose_description` | Proposes a description for a database, table or column. Stored as *proposed* until a person runs `schemacard review approve`. |
@@ -322,6 +385,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - Tool calls that read clones or check evidence do file work on the server's threads; very many at once slow the server.
 - dbt import: links are refused as the project is walked and at each file when it is opened, but a folder above a file swapped for a link between the two is followed; this needs something changing the project during the import. One folder is listed whole before the entry limit applies. Jinja is not rendered (`{{ doc() }}` is imported as written); dbt `sources:`, seeds and snapshots are not imported; only `ref()` targets of `relationships` tests are followed. The manifest field names are recalled from dbt's manifest format and tested against a hand-written fixture.
 - Relations stay when a sync drops their columns, but join paths, describe and review leave them out until the columns come back. A re-import adds relations and never retires one whose dbt test was removed: discard it with `review reject R<id>`.
+- S3: one table per file, no partitioned datasets; credentials only in the source URL (no AWS profiles, environment variables or instance roles); Parquet nested fields are one column each and Parquet or CSV data beyond the footer or the first MiB is never read. A `&` inside a URL value must be written `%26`, or the value ends there. Naming the AWS endpoint explicitly with a dotted bucket and `addressing=virtual` fails at TLS instead of with a hint. A failed read of one file (including a network error) is recorded on that file and drops its columns until the next sync reads it again. Files of other formats are skipped without a count.
 - `dbt import --repo` clones, then reads the clone without holding it: a refresh by another process at that moment can make the read fail or read a newer commit than the one printed.
 - A `ref('package', 'model')` target is matched by model name; two packages with a model of the same name are not told apart.
 - Of two relations over the same columns (or one repeating a foreign key), join paths follow the foreign key or the older relation, with its review state; the copy still waits in `review list`, where reviewing it changes no path. `review` takes any `R<id>`, also one whose columns were dropped and that no listing shows.
@@ -338,7 +402,8 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 
 - **Credentials encrypted at rest.** Connection strings are sealed with AES-256-GCM before they reach the store, under a random 96-bit nonce, bound to the source name as associated data. The 256-bit key is a separate file (created `0600` in a `0700` directory on first use), so a copy of the store alone reveals no secret. Back the key up: without it, stored connection strings cannot be read and sources must be added again. `sync` never creates a key, and `source add` refuses a key that does not open the sources already stored.
 - **Secrets stay out of output.** `source list` and the MCP tools never return a DSN, and driver errors do not echo it, nor a certificate path or key. `--dsn -` reads it from stdin so it stays out of shell history and the process list.
-- **Encrypted connections.** PostgreSQL connections use TLS as `sslmode` says ([PostgreSQL TLS](#postgresql-tls)); TLS changes nothing about the read-only transaction or the session.
+- **Encrypted connections.** PostgreSQL connections use TLS as `sslmode` says ([PostgreSQL TLS](#postgresql-tls)); TLS changes nothing about the read-only transaction or the session. S3 requests use HTTPS (rustls) unless the source URL says `allow_http=true`.
+- **Read-only storage.** The S3 client has GET requests only (listing and byte ranges), follows no redirect and uses no proxy; grant it `s3:ListBucket` and `s3:GetObject` and nothing else ([S3](#s3-and-compatible-storage)).
 - **HTTP.** Loopback by default, Host header allow-list, bearer token required off loopback. There is no TLS in the server itself.
 - **Store file.** Created `0600`. It holds structure and documentation, not data rows.
 
@@ -350,7 +415,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 
 - v0.1: PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
 - v0.2: TLS for PostgreSQL connections; prebuilt binaries, a container image and a Homebrew tap; the acme shop demo. See [CHANGELOG.md](CHANGELOG.md).
-- Unreleased: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables, read-only pull requests, issues and CI runs, docs folders, and dbt import (descriptions and relations).
+- Unreleased: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables, read-only pull requests, issues and CI runs, docs folders, dbt import (descriptions and relations), and S3-compatible storage (Parquet and CSV files as tables).
 - Next: more drivers behind the `Driver` trait (MySQL, BigQuery), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
 
 ## Development
