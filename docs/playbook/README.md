@@ -7,7 +7,7 @@ Owner: Adrian Labrador.
 
 ## Open work
 
-- [schemacard-v0-1](works/schemacard-v0-1/spec.md): the first release, v0.1. Next: fix the review findings of U1-U5, then U7, docs and CI.
+- [schemacard-v0-1](works/schemacard-v0-1/spec.md): the first release, v0.1. Next: push to origin main, get CI green, then close the work.
 
 ## Pages
 

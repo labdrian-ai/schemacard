@@ -1,0 +1,15 @@
+{
+  "kind": "sweeper",
+  "base": "8379a13e0c81ca4a1b0c5ca35cca7a880a5de687",
+  "head": "8d8a2f8b6b0b14110f849be0468d7b9a759d7594",
+  "diff_sha256": "2a256478b7499ffccc8b6b940eda35987c498308280790fe62d9153590309ae2",
+  "sweep": "8d8a2f8b6b0b-1.sweep.json",
+  "commit": null,
+  "candidates": [
+    {
+      "candidate": "T1 path: tests/postgres.rs",
+      "disposition": "live",
+      "evidence": "The deletion is intended: its live tests moved into src/drivers/postgres.rs. The only remaining mentions at head are inside stored review records under odd/review-results (c8f861de3481-2.json, f9a8c3535c94-1.sweep.json), which are historical evidence and must not be edited; spec.md was updated in the same commit to name the new location."
+    }
+  ]
+}

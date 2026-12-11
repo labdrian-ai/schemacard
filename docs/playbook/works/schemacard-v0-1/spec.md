@@ -22,7 +22,7 @@ v0.1 holds:
 - MCP tools: `list_databases`, `search_catalog`, `describe_table`, `find_join_path`, `glossary_lookup`, `propose_description`, `record_note`, `add_sample_query` ([schemacard-v0-1-4](decisions.md), [schemacard-v0-1-5](decisions.md)).
 - CLI `schemacard`: `init`, `source add|list|remove`, `sync`, `search`, `describe`, `join`, `annotate`, `note`, `glossary add|show`, `review list|approve|reject`, `serve --stdio|--http`.
 
-Proposed by Claude, within the brief, not decided by the owner: `source add --dsn -` reads the DSN from stdin to keep it out of shell history; `serve --http` binds loopback for `:PORT`, keeps rmcp's Host allow-list, and takes an optional bearer token (`SCHEMACARD_HTTP_TOKEN`); a person's `annotate` writes an approved description directly.
+Proposed by Claude, within the brief, not decided by the owner: `source add --dsn -` reads the DSN from stdin to keep it out of shell history; `serve --http` binds loopback for `:PORT`, keeps rmcp's Host allow-list, and takes a bearer token from `--token-file` or `SCHEMACARD_HTTP_TOKEN` (never a flag value), required off loopback unless `--insecure-no-auth`; a person's `annotate` writes an approved description directly; what an agent writes is attributed as `agent:<name>`; the Postgres driver needs PostgreSQL 12+, sets nothing on the session (pooler-safe) and shows partitions as their root table; a reference has at most 8 dot-separated parts.
 
 ## Out of scope
 
@@ -46,4 +46,4 @@ Proposed by Claude, within the brief, not decided by the owner: `source add --ds
 | U4 | Join paths over foreign keys | Unit tests in `joinpath` | Done |
 | U5 | MCP server, stdio and streamable HTTP | `tests/mcp.rs` over an in-process transport; HTTP smoke test | Done |
 | U6 | CLI | Unit tests in `cli`; the end-to-end tests in `tests/cli.rs` | Done |
-| U7 | README, CONTRIBUTING, CI | CI green on main | Pending |
+| U7 | README, CONTRIBUTING, CI | CI green on main | Done |
