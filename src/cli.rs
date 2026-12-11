@@ -17,10 +17,32 @@ use crate::{config, drivers, joinpath, mcp};
 /// Writes one line to stdout and returns its error to the caller, unlike
 /// `println!`, which panics when the reader closed the pipe (`| head`).
 macro_rules! outln {
-    ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        writeln!(std::io::stdout().lock(), $($arg)*)?;
-    }};
+    ($($arg:tt)*) => {
+        write_stdout_line(format_args!($($arg)*))?
+    };
+}
+
+/// The reader of stdout went away, as `| head` does. Only stdout writes
+/// raise it, so a broken pipe anywhere else (such as an MCP transport)
+/// stays an ordinary error.
+#[derive(Debug)]
+struct StdoutClosed;
+
+impl std::fmt::Display for StdoutClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stdout was closed")
+    }
+}
+
+impl std::error::Error for StdoutClosed {}
+
+fn write_stdout_line(line: std::fmt::Arguments<'_>) -> Result<()> {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{line}") {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Err(StdoutClosed.into()),
+        other => Ok(other?),
+    }
 }
 
 #[derive(Parser)]
@@ -237,11 +259,7 @@ pub fn main() -> ExitCode {
 }
 
 fn is_broken_pipe(e: &anyhow::Error) -> bool {
-    e.chain().any(|cause| {
-        cause
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
-    })
+    e.is::<StdoutClosed>()
 }
 
 struct Paths {
@@ -544,16 +562,16 @@ async fn sync(paths: &Paths, name: Option<String>) -> Result<()> {
     let mut failed = 0;
     for name in names {
         match crate::sync::sync_source(&store, &cipher, &name).await {
-            Ok(r) => outln!(
+            // A closed stdout must not stop the other syncs nor hide a
+            // failed one, so it is ignored here and the exit status below
+            // still reports failures.
+            Ok(r) => match write_stdout_line(format_args!(
                 "synced {name}: {} tables, {} views, {} columns, {} foreign keys ({} new, {} restored, {} dropped)",
-                r.tables,
-                r.views,
-                r.columns,
-                r.foreign_keys,
-                r.added,
-                r.restored,
-                r.dropped
-            ),
+                r.tables, r.views, r.columns, r.foreign_keys, r.added, r.restored, r.dropped
+            )) {
+                Err(e) if !e.is::<StdoutClosed>() => return Err(e),
+                _ => {}
+            },
             Err(e) => {
                 failed += 1;
                 eprintln!("error: {e:#}");
@@ -724,7 +742,7 @@ fn print_table(d: &crate::store::TableDescription) -> Result<()> {
     if let Some(desc) = &d.description {
         outln!("{}", desc.text);
     }
-    outln!();
+    outln!("");
     for c in &d.columns {
         let mut tags = Vec::new();
         if c.primary_key {
@@ -888,6 +906,14 @@ mod tests {
         assert_eq!(pick_author(Some("ada".into()), Some("bob".into())), "ada");
         assert_eq!(pick_author(Some(" ".into()), Some("bob".into())), "bob");
         assert_eq!(pick_author(None, Some(String::new())), "human");
+    }
+
+    #[test]
+    fn only_a_closed_stdout_counts_as_a_quiet_exit() {
+        assert!(is_broken_pipe(&StdoutClosed.into()));
+        let transport = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        let wrapped = anyhow::Error::from(transport).context("serving over stdio");
+        assert!(!is_broken_pipe(&wrapped));
     }
 
     #[test]

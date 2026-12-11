@@ -232,3 +232,58 @@ fn a_closed_output_pipe_ends_the_command_quietly() {
         assert!(out.status.success(), "{args:?}: {:?}", out.status);
     }
 }
+
+/// A closed stdout neither stops `sync` nor hides a source that failed.
+#[test]
+fn sync_keeps_going_and_still_fails_when_stdout_is_closed() {
+    let ws = Workspace::new();
+    ws.ok(&["init"], None);
+    let gone = ws.path("gone.db");
+    rusqlite::Connection::open(&gone)
+        .unwrap()
+        .execute_batch("CREATE TABLE t (id INTEGER);")
+        .unwrap();
+    let line = format!("{}\n", gone.display());
+    ws.ok(
+        &[
+            "source", "add", "a-gone", "--driver", "sqlite", "--dsn", "-",
+        ],
+        Some(&line),
+    );
+    std::fs::remove_file(&gone).unwrap();
+    let line = format!("{}\n", ws.shop());
+    ws.ok(
+        &[
+            "source", "add", "b-shop", "--driver", "sqlite", "--dsn", "-",
+        ],
+        Some(&line),
+    );
+    let line = format!("{}\n", ws.shop());
+    ws.ok(
+        &[
+            "source", "add", "c-shop", "--driver", "sqlite", "--dsn", "-",
+        ],
+        Some(&line),
+    );
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_schemacard"))
+        .arg("sync")
+        .env("SCHEMACARD_DB", ws.path("data/schemacard.db"))
+        .env("SCHEMACARD_KEY_FILE", ws.path("cfg/key"))
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("1 source(s) failed"),
+        "{}",
+        stderr(&out)
+    );
+    let list = ws.ok(&["source", "list"], None);
+    let synced = list.lines().filter(|l| l.contains("tables=4")).count();
+    assert_eq!(synced, 2, "{list}");
+}
