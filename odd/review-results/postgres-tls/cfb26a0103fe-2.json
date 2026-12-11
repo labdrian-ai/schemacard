@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "cd9b9a4b9ed731c90ab75305b955a17d0da95c80",
+    "head": "cfb26a0103fe4b833e54e4dcc720c52154fd7d70",
+    "diff_sha256": "f3b83fab69a70f9972ec715575856a1395ccc1d04eafa59a50b0aac2cbdd6daf",
+    "paths": [
+      ".claude/hooks/no-multiline-sd.py",
+      ".claude/hooks/test_no_multiline_sd.py",
+      ".claude/settings.json",
+      "CLAUDE.md"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "cd9b9a4b9ed731c90ab75305b955a17d0da95c80",
+      "head": "cfb26a0103fe4b833e54e4dcc720c52154fd7d70",
+      "diff_sha256": "f3b83fab69a70f9972ec715575856a1395ccc1d04eafa59a50b0aac2cbdd6daf"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".claude/hooks/no-multiline-sd.py",
+        ".claude/hooks/test_no_multiline_sd.py",
+        ".claude/settings.json",
+        "CLAUDE.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".claude/hooks/no-multiline-sd.py:55-58",
+        "severity": "WARNING",
+        "claim": "An unquoted backslash line continuation becomes a lone newline token in posix shlex, which the hook treats as a command break and resets in_sd, while bash continues the same command; so `sd 'foo' \\<newline> 'bar\\nbaz' f.rs` is allowed. No test covers it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:21-31",
+          ".claude/hooks/no-multiline-sd.py:55-58"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".claude/hooks/no-multiline-sd.py:59-62",
+        "severity": "WARNING",
+        "claim": "Heredoc bodies are tokenized as shell words (only the delimiter after << is skipped), and any argument word named sd arms the check, so a non-sd command whose body or arguments mention sd followed by a \\n escape (a git commit -F - heredoc about this hook, `rg -n sd -e 'x\\ny' f`) is denied.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:59-62",
+          ".claude/hooks/no-multiline-sd.py:65-66"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".claude/hooks/no-multiline-sd.py:63-64",
+        "severity": "WARNING",
+        "claim": "The script is checked only after an exact `-c`; combined flags such as `bash -lc \"sd 'a\\nb' c f\"` or `sh -ec` are not checked, while the docstring and CLAUDE.md say a bash -c script is checked.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:63"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": ".claude/hooks/no-multiline-sd.py:71",
+        "severity": "SUGGESTION",
+        "claim": "The $ exception runs on unquoted tokens, so in -F mode `sd -F '$x\\n' '$y\\n' f.rs` is refused, while `sd -F x$'a\\nb' c f` and an unquoted `$(printf 'a\\nb')` are allowed.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:71"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": ".claude/hooks/no-multiline-sd.py:36-39",
+        "severity": "SUGGESTION",
+        "claim": "-F is seen only before the checked token and in any dash cluster with F: `sd 'a\\nb' c f -F` is refused, a positional `-Foo` after -- enables fixed mode, and a regex-mode `\\\\n` is refused.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:36-39",
+          ".claude/hooks/no-multiline-sd.py:68-71"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": ".claude/hooks/test_no_multiline_sd.py:10-43",
+        "severity": "SUGGESTION",
+        "claim": "The 27 cases do not cover line continuation, heredoc bodies or argument words named sd, bash -lc, or literal $ text in -F mode.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/test_no_multiline_sd.py:10-43"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "CLAUDE.md:10",
+        "severity": "SUGGESTION",
+        "claim": "CLAUDE.md attributes the gaps only to unparsable input; the hook is also silent on input it parses wrongly (F1, F3) and can deny non-sd commands that mention sd (F2).",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "CLAUDE.md:10"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the hook, the test script (27 cases), settings.json and CLAUDE.md line 10 in /home/labdrian/schemacard-worktrees/review-cfb26a0103fe",
+      "Traced shlex posix behavior by reading; nothing was run",
+      "Earlier-round fixes (newline and \\n outside -F, $'..', prefixes, empty tokens, non-dict payloads) hold for the tested forms; git commit -m with a multi-line message and rg sd are allowed"
+    ]
+  }
+}

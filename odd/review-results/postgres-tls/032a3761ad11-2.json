@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "cd9b9a4b9ed731c90ab75305b955a17d0da95c80",
+    "head": "032a3761ad1110d815aa03b87831d19eea11f6e6",
+    "diff_sha256": "2ebffa2e95a4c6e42923d81f3b47f0480c6ed5fd41f5c7f1868bffbc08a5a3ad",
+    "paths": [
+      ".claude/hooks/no-multiline-sd.py",
+      ".claude/hooks/test_no_multiline_sd.py",
+      ".claude/settings.json",
+      "CLAUDE.md"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "cd9b9a4b9ed731c90ab75305b955a17d0da95c80",
+      "head": "032a3761ad1110d815aa03b87831d19eea11f6e6",
+      "diff_sha256": "2ebffa2e95a4c6e42923d81f3b47f0480c6ed5fd41f5c7f1868bffbc08a5a3ad"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".claude/hooks/no-multiline-sd.py",
+        ".claude/hooks/test_no_multiline_sd.py",
+        ".claude/settings.json",
+        "CLAUDE.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".claude/hooks/no-multiline-sd.py:38-39",
+        "severity": "WARNING",
+        "claim": "Only a literal newline in an argument is detected; sd expands escape sequences itself, so a single-line `sd 'foo' 'foo\\nbar' f.rs` or `sd 'a\\nb' 'c' f` (no literal newline) is allowed, and ANSI-C quoting `sd $'a\\nb' c f` also passes because shlex keeps backslash-n literal. The rule is broken without the hook firing.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:38 tests only a literal newline in token"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".claude/hooks/no-multiline-sd.py:34-37",
+        "severity": "WARNING",
+        "claim": "Only the first word after a separator is treated as the command, so any prefix hides sd: shell keywords (`for f in *.rs; do sd 'a<newline>b' c \"$f\"; done`, `then sd`, `! sd`, `{ sd ...; }`), wrappers (`env sd`, `command sd`, `sudo sd`, `time sd`, `xargs sd`, `find . -exec sd`, `fd -x sd`), env assignments (`RUST_LOG=x sd ...`), nested shells (`bash -c \"sd ...\"`), and process substitution are allowed. Loops with `do sd` are realistic agent input.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:34-37 sets in_sd only from the first token after a separator",
+          ".claude/hooks/no-multiline-sd.py:16 SEPARATORS has no do/then/{/! handling"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".claude/hooks/no-multiline-sd.py:31",
+        "severity": "WARNING",
+        "claim": "An empty argument counts as a command separator: shlex returns a quoted '' as the token \"\", and set(\"\") <= set(...) is True, so in `sd -F '' 'a<newline>b' f` in_sd is reset and the later multi-line argument is allowed.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:31 subset test is vacuously true for an empty token"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": ".claude/hooks/no-multiline-sd.py:24-27",
+        "severity": "SUGGESTION",
+        "claim": "One unbalanced quote anywhere (an apostrophe in an unquoted heredoc body or a comment) makes shlex raise ValueError and the whole command is allowed, including a detectable multi-line sd elsewhere in it. Fail-open is declared on purpose.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:26-27"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": ".claude/hooks/no-multiline-sd.py:48",
+        "severity": "SUGGESTION",
+        "claim": "main crashes with AttributeError when the payload is valid JSON but not an object, or tool_input is null or not an object; exit code 1 is a non-blocking hook error so the call runs. Matches fail-open, but through a crash. Unlikely with real Claude Code input.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:44-48 only ValueError is caught"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": ".claude/hooks/no-multiline-sd.py:30-39",
+        "severity": "SUGGESTION",
+        "claim": "Possible false positives: a here-string `sd 'a' 'b' <<< \"x<newline>y\"` is denied because <<< is not a separator; heredoc body lines are tokenized as commands; after a backslash-newline continuation (token \"\\n\") a word sd on the next line counts as command position. All rare.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:16,31"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": ".claude/hooks/test_no_multiline_sd.py:10-21",
+        "severity": "SUGGESTION",
+        "claim": "The 10 cases cover none of the bypasses in F1-F3 (escaped \\n, $'...', do sd, env/xargs sd, bash -c, an empty argument before the multi-line one) nor non-object JSON (F5).",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/test_no_multiline_sd.py:10-21"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "CLAUDE.md:10",
+        "severity": "SUGGESTION",
+        "claim": "CLAUDE.md says the hook 'refuses such a call' without qualification, while it only refuses a literal newline in a quoted argument of an sd first at command position; readers may rely on it for cases it misses. settings.json matches the PreToolUse schema.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "CLAUDE.md:10",
+          ".claude/settings.json:1-16"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read .claude/hooks/no-multiline-sd.py (67 lines), .claude/hooks/test_no_multiline_sd.py (36 lines), .claude/settings.json, CLAUDE.md line 10 in the review worktree",
+      "Not run: the hook and tests were not executed (read-only review); token behaviour from shlex posix semantics",
+      "candidate.base filled by the author from git rev-parse HEAD~1 (the reviewer could not read it)"
+    ]
+  }
+}
