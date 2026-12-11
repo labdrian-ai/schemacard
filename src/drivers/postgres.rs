@@ -73,24 +73,40 @@ fn parse(dsn: &str) -> Result<(Config, Tls)> {
         Use::IfOffered => SslMode::Prefer,
         Use::Always => SslMode::Require,
     });
-    // Two refusals made here, at source add, rather than at the first sync.
-    // Direct TLS negotiation has no plaintext path, so it needs a mode that
-    // always uses TLS (tokio-postgres refuses it with prefer, as libpq does).
-    if config.get_ssl_negotiation() == SslNegotiation::Direct && tls.use_tls != Use::Always {
+    // Refusals made here, at source add, for what would fail at every sync
+    // (postgres-tls-14). prefer is left as it was: it still connects to a
+    // server without TLS, as v0.1 sources did.
+    // tokio-postgres refuses direct TLS negotiation with prefer, as libpq does.
+    if config.get_ssl_negotiation() == SslNegotiation::Direct && tls.use_tls == Use::IfOffered {
         bail!("sslnegotiation=direct needs sslmode=require, verify-ca or verify-full");
     }
-    // TLS needs a host name; tokio-postgres has none when only hostaddr is
-    // given, where libpq would still connect without one (postgres-tls-14).
-    let names_a_host = config
-        .get_hosts()
-        .iter()
-        .any(|host| matches!(host, Host::Tcp(_)));
-    if tls.use_tls != Use::Never && !config.get_hostaddrs().is_empty() && !names_a_host {
+    // A mode that always uses TLS needs a valid server name for each TCP
+    // target: tokio-postgres pairs host[i] with hostaddr[i] and has no name
+    // for a hostaddr whose host is a socket directory, where libpq would
+    // connect without one.
+    if tls.use_tls == Use::Always && !tls_names_are_valid(&config) {
         bail!(
-            "hostaddr needs host with TLS: add the server's name as host, or set sslmode=disable"
+            "TLS needs a valid server name for each host: give hostaddr a host name \
+             at the same position, or set sslmode=disable"
         );
     }
     Ok((config, tls))
+}
+
+/// Whether every TCP target has a host name rustls accepts as a server name.
+fn tls_names_are_valid(config: &Config) -> bool {
+    let valid = |host: Option<&Host>| match host {
+        Some(Host::Tcp(name)) => rustls::pki_types::ServerName::try_from(name.as_str()).is_ok(),
+        _ => false,
+    };
+    let hosts = config.get_hosts();
+    match config.get_hostaddrs().len() {
+        0 => hosts
+            .iter()
+            .filter(|host| matches!(host, Host::Tcp(_)))
+            .all(|host| valid(Some(host))),
+        n => (0..n).all(|i| valid(hosts.get(i))),
+    }
 }
 
 /// Connects without changing any session setting; see the module comment.
@@ -156,9 +172,12 @@ fn is_tls_error(e: &tokio_postgres::Error) -> bool {
 /// rustls connector failed, which it reports as an I/O error. tokio-postgres's
 /// own TLS refusals carry plain text instead.
 fn is_handshake_failure(e: &tokio_postgres::Error) -> bool {
+    // The connector reports a host it cannot use as a TLS name as
+    // InvalidInput: a client-side mistake, not the server's TLS.
     is_tls_error(e)
         && std::error::Error::source(e)
-            .is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some())
+            .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+            .is_some_and(|io| io.kind() != std::io::ErrorKind::InvalidInput)
 }
 
 /// Runs the connection in the background until the client is dropped.
@@ -494,17 +513,26 @@ mod tests {
         ] {
             assert!(refused(dsn).contains("needs sslmode=require"), "{dsn}");
         }
-        assert!(
-            PostgresDriver
-                .normalize_dsn("host=db sslmode=require sslnegotiation=direct")
-                .is_ok()
-        );
-        for dsn in ["hostaddr=10.0.0.5", "hostaddr=10.0.0.5 sslmode=require"] {
-            assert!(refused(dsn).contains("hostaddr needs host"), "{dsn}");
+        for dsn in [
+            "hostaddr=10.0.0.5 sslmode=require",
+            "host=/var/run/postgresql hostaddr=10.0.0.5 sslmode=require",
+            "host=db,/var/run/postgresql hostaddr=10.0.0.5,10.0.0.6 sslmode=require",
+            "host='' hostaddr=10.0.0.5 sslmode=require",
+            "postgres://u@/shop?hostaddr=10.0.0.5&sslmode=require",
+            "postgres:///shop?host=&hostaddr=10.0.0.5&sslmode=require",
+        ] {
+            assert!(refused(dsn).contains("valid server name"), "{dsn}");
         }
         for dsn in [
+            "host=db sslmode=require sslnegotiation=direct",
+            "host=db sslmode=disable sslnegotiation=direct",
+            "host=db.internal hostaddr=10.0.0.5 sslmode=require",
+            "host=db,db2 hostaddr=10.0.0.5,10.0.0.6 sslmode=require",
+            "host=10.0.0.5 sslmode=require",
+            "host=/var/run/postgresql sslmode=require",
+            // prefer keeps working with a server without TLS, as in v0.1.
+            "hostaddr=10.0.0.5",
             "hostaddr=10.0.0.5 sslmode=disable",
-            "host=db.internal hostaddr=10.0.0.5",
         ] {
             assert!(PostgresDriver.normalize_dsn(dsn).is_ok(), "{dsn}");
         }
