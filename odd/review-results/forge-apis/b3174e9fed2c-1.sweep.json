@@ -1,0 +1,23 @@
+{
+  "kind": "sweep",
+  "base": "5fa3413fa5e322e803f0bc7754115d4ed76120b0",
+  "head": "b3174e9fed2c5196b3a466333629e34470aaccca",
+  "diff_sha256": "7b4d0716a29d2678c6d99f88f5e5e203f83cbf5619e68c1fc9b2cb18e537636d",
+  "outcome": "fired",
+  "t1": {
+    "deleted_or_renamed": [],
+    "removed_names": []
+  },
+  "t2": [],
+  "t3": [
+    " M src/cli/repo.rs",
+    " M src/mcp.rs",
+    " M src/repos/files.rs",
+    " M src/repos/service.rs",
+    " M src/store/repos.rs"
+  ],
+  "t4": {
+    "leftovers": [],
+    "orphaned_fixtures": []
+  }
+}

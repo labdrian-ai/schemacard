@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "5fa3413fa5e322e803f0bc7754115d4ed76120b0",
+    "head": "b3174e9fed2c5196b3a466333629e34470aaccca",
+    "diff_sha256": "7b4d0716a29d2678c6d99f88f5e5e203f83cbf5619e68c1fc9b2cb18e537636d",
+    "paths": [
+      "Cargo.toml",
+      "src/repos/forge.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "5fa3413fa5e322e803f0bc7754115d4ed76120b0",
+      "head": "b3174e9fed2c5196b3a466333629e34470aaccca",
+      "diff_sha256": "7b4d0716a29d2678c6d99f88f5e5e203f83cbf5619e68c1fc9b2cb18e537636d"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.toml",
+        "src/repos/forge.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/forge.rs:217-219",
+        "severity": "SUGGESTION",
+        "claim": "The new .no_proxy() call is the only thing that keeps the stored bearer token away from an HTTP(S)_PROXY in the environment (the Risk 2/3 property in spec U1 and forge-apis-3). No test checks it: no test sets a proxy environment variable and asserts that the request still reaches the mock directly, or that a proxy listener gets nothing. Deleting the line would leave every test passing.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk @@ -214,6 +214,9 @@ adds .no_proxy() in Forge::build",
+          "grep 'no_proxy' over the worktree src/ finds only forge.rs:219, with no test reference"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/forge.rs:410-419",
+        "severity": "SUGGESTION",
+        "claim": "Two acceptance points in this change have no regression test: a Bitbucket 401 gets no issue-scope hint, and read_issue on a missing number (404) gets no hint. The only hint test (forge.rs:1059-1065) covers a list_issues 404 that does get the hint. Bringing back HTTP 401 in bitbucket_issues_hint, or calling bitbucket_issues_hint unconditionally in read_issue, would not be caught.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunks @@ -399,7 +410,13 @@ and @@ -499,13 +516,12 @@",
+          "grep 'cannot read issues' in forge.rs finds one assertion only, at line 1065, on list_issues"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/forge.rs:560-567",
+        "severity": "SUGGESTION",
+        "claim": "When there is no next link, has_next works out has_more from the requested page.per_page instead of the pagelen field in the response. If the forge applies a smaller page length than requested, page*per_page can reach size while items remain, so has_more is a false negative and the caller stops early. With MAX_PER_PAGE = 50 this is unlikely against Bitbucket's usual caps, and no input is shown that triggers it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "diff hunk @@ -539,8 +555,15 @@ new has_next(json, page) uses page.per_page",
+          "forge.rs:17 MAX_PER_PAGE: u32 = 50",
+          "test mock bitbucket_pipelines returns pagelen 20 matching the request, so it does not exercise a mismatch"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff file /tmp/claude-1000/s/121839557513/scratchpad/fu1fix.diff (Cargo.toml and src/repos/forge.rs hunks)",
+      "Read src/repos/forge.rs lines 195-569 in the worktree: Forge::build with https_only, redirect none and no_proxy; get(), where rate_limited is set from x-ratelimit-remaining == 0 or the presence of retry-after; status_message (403|429 with rate_limited reports a rate limit, a plain 403 reports a missing read permission); the Bitbucket closed-issue BBQL query, which uses != and AND and no NOT; read_issue, which gives the hint on 403 only; bitbucket_issues_hint, which now matches 403 and 404 only; has_next with the size fallback",
+      "Read the forge.rs test mock and routes (lines 900-933) and the existing error test (lines 1050-1073); the added tests cover the forbidden, primary, secondary and 429 cases, the closed filter, pipeline page sizes and the HTTPS-only refusal",
+      "Checked MAX_PER_PAGE = 50 and MAX_PAGE = 1000, so the u64 multiplication in has_next cannot overflow",
+      "No commands were run (cargo fmt, clippy and test: not run)"
+    ]
+  }
+}

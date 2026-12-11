@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "e5c2b210b7214e7734b5d6012fa1836bbe26d35d",
+    "head": "5fa3413fa5e322e803f0bc7754115d4ed76120b0",
+    "diff_sha256": "a470c204332d809a87849f8a087837046f9d3c23b6893bc92d7874e8029c0c22",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/forge-apis/spec.md",
+      "src/mcp.rs",
+      "src/repos/forge.rs",
+      "src/repos/mod.rs",
+      "src/repos/service.rs",
+      "tests/mcp.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "e5c2b210b7214e7734b5d6012fa1836bbe26d35d",
+      "head": "5fa3413fa5e322e803f0bc7754115d4ed76120b0",
+      "diff_sha256": "a470c204332d809a87849f8a087837046f9d3c23b6893bc92d7874e8029c0c22"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "docs/playbook/README.md",
+        "docs/playbook/works/forge-apis/spec.md",
+        "src/mcp.rs",
+        "src/repos/forge.rs",
+        "src/repos/mod.rs",
+        "src/repos/service.rs",
+        "tests/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/forge.rs:487-500",
+        "severity": "WARNING",
+        "claim": "GitHub secondary rate limits come back as HTTP 403 with a retry-after header, and x-ratelimit-remaining is not 0. status_message only reports a rate limit for 429, or for 403 when x-ratelimit-remaining is exactly 0. A secondary-limit 403 is therefore reported as 'the token lacks a read permission this needs'. That tells the agent or user to change a token that is fine, when the right move is to wait. The acceptance asks for rate-limit errors to be explained.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/forge.rs:254-261 (rate_limited computed only from x-ratelimit-remaining == \"0\")",
+          "src/repos/forge.rs:490-493 (403 without rate_limited maps to the permission message)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/forge.rs:968-1012",
+        "severity": "WARNING",
+        "claim": "The acceptance requires 401/403/404/rate-limit errors to be explained, but the tests only check 401, 404, a redirect, the Bitbucket issues hint and the Git refusal. Nothing calls the client against a 403 (permission) answer, a 403 with x-ratelimit-remaining: 0, or a 429. A regression in the 403/429 branches of status_message, such as reordering the match arms, would pass CI.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/forge.rs:968-1012 (refusals_say_why_and_never_show_the_token covers 401, 404, 301, Bitbucket 404, Git only)",
+          "src/repos/forge.rs:851-867 (mock routes: no handler returns 403 or 429)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/forge.rs:437-441",
+        "severity": "WARNING",
+        "claim": "Bitbucket has_more for pipelines comes from has_next, which only looks for a 'next' string in the answer. The Bitbucket Pipelines list endpoint is believed to return page/pagelen/size/values with no 'next' link. If so, list_ci_runs on Bitbucket always reports has_more=false, and the agent never asks for older runs. Neither the 'next' field nor 'size' is checked against a pipelines-shaped mock answer.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/forge.rs:542-544 (has_next reads only json.next)",
+          "src/repos/forge.rs:851-867 (no mock route for /bb/repositories/acme/shop/pipelines list)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/forge.rs:368-374",
+        "severity": "WARNING",
+        "claim": "The Bitbucket closed-issues filter sends q=NOT (state=\"new\" OR state=\"open\" OR state=\"on hold\"). Bitbucket's query language is documented with AND/OR and comparison operators such as !=, and whether it accepts a NOT prefix is unverified. If it does not, list_issues with state=closed fails on Bitbucket with an unexplained 'the forge answered HTTP 400'. The only Bitbucket issues mock always returns 404 and never looks at q, so this path has no test. Writing the filter with != and AND avoids the doubt.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/forge.rs:372 (query.push((\"q\", format!(\"NOT ({open})\"))))",
+          "src/repos/forge.rs:838-840 (bitbucket_issues mock returns NOT_FOUND unconditionally)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/repos/forge.rs:210-224",
+        "severity": "SUGGESTION",
+        "claim": "The Cargo.toml comment says 'no system proxy discovery, so the token goes only to the forge'. The client builder never calls .no_proxy(), and reqwest normally honours the HTTP_PROXY/HTTPS_PROXY/ALL_PROXY environment variables even without system-proxy features. Over HTTPS the bearer token stays inside the CONNECT tunnel, unless a TLS-intercepting proxy's CA is in the platform trust store that rustls-platform-verifier uses; in that case the proxy reads the token. With the plain-HTTP test bases, an HTTP_PROXY set in the environment would receive the token as plain text. Either call .no_proxy() or correct the comment.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/forge.rs:210-218 (builder: https_only, redirect none, timeouts, user_agent; no no_proxy)",
+          "Cargo.toml:22-24 (comment claims the token goes only to the forge)"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/repos/forge.rs:206-208",
+        "severity": "SUGGESTION",
+        "claim": "The 'HTTPS only outside tests' guarantee rests on Forge::new passing https_only=true. No test asserts that the production client refuses an http:// URL, and with_bases (plain HTTP allowed) and Repos::with_forge are public, non-cfg(test) APIs. A future caller or refactor could ship an HTTP-capable client that sends the stored token in plain text without any test failing.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/forge.rs:200-208 (new -> build(..., true); with_bases -> build(..., false), both pub)",
+          "src/repos/service.rs:70 (pub fn with_forge)"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/repos/forge.rs:503-515",
+        "severity": "SUGGESTION",
+        "claim": "bitbucket_issues_hint adds 'Bitbucket repository access tokens cannot read issues...' to every 401, 403 and 404 from the issues endpoints. That includes a 401 for an expired or revoked token and a 404 for a read_issue number that does not exist. Both get pointed at issue-tracker scope when the real cause is the token or the number.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/forge.rs:505-508 (matches HTTP 401, 403 and 404 alike)",
+          "src/repos/forge.rs:399-402 (read_issue applies the same hint)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/121839557513/scratchpad/fu1.diff (Cargo.toml, Cargo.lock, docs, src/mcp.rs, src/repos/forge.rs, src/repos/mod.rs, src/repos/service.rs, tests/mcp.rs)",
+      "Read /home/labdrian/schemacard-worktrees/review-5fa3413fa5e3/src/repos/mod.rs (forge_path, owner_and_repo validation, check_branch)",
+      "Read /home/labdrian/schemacard-worktrees/review-5fa3413fa5e3/src/repos/service.rs:100-169 (record, auth token unsealing)",
+      "Grep of src/mcp.rs respond_repo/repos (errors rendered with {e:#}, repos folder masked)",
+      "Grep of the worktree for with_bases/with_forge/no_proxy (with_bases used only in tests; no no_proxy call)",
+      "Grep of docs/playbook/works/forge-apis decisions forge-apis-2/3/5/6 and spec",
+      "Verified: only GET requests; redirect Policy::none; https_only in Forge::new; reqwest errors stripped with without_url; Target has no Debug; owner/repo come from validated stored URLs; GitHub run id digit-checked and Bitbucket uuid hex-checked before going into the path; branch passed through check_branch and as an encoded query; body cut on a char boundary at 16 KiB; per_page 1-50, default 20; Git provider refused in both forge_target and Forge::root",
+      "Not run: cargo build, cargo test, clippy (reviewer does not execute)"
+    ]
+  }
+}

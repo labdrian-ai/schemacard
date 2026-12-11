@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "e5c2b210b7214e7734b5d6012fa1836bbe26d35d",
+    "head": "5fa3413fa5e322e803f0bc7754115d4ed76120b0",
+    "diff_sha256": "a470c204332d809a87849f8a087837046f9d3c23b6893bc92d7874e8029c0c22",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/forge-apis/spec.md",
+      "src/mcp.rs",
+      "src/repos/forge.rs",
+      "src/repos/mod.rs",
+      "src/repos/service.rs",
+      "tests/mcp.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "e5c2b210b7214e7734b5d6012fa1836bbe26d35d",
+      "head": "5fa3413fa5e322e803f0bc7754115d4ed76120b0",
+      "diff_sha256": "a470c204332d809a87849f8a087837046f9d3c23b6893bc92d7874e8029c0c22"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "docs/playbook/README.md",
+        "docs/playbook/works/forge-apis/spec.md",
+        "src/mcp.rs",
+        "src/repos/forge.rs",
+        "src/repos/mod.rs",
+        "src/repos/service.rs",
+        "tests/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/forge.rs:487-500",
+        "severity": "WARNING",
+        "claim": "A 403 counts as a rate limit only when x-ratelimit-remaining is exactly 0. GitHub's secondary (abuse) rate limits return 403 with retry-after and a non-zero remaining count. Those replies fall through to the 403 arm and tell the agent that 'the token lacks a read permission this needs'. The acceptance asks for rate-limit errors to be explained, so this case is explained wrongly and the agent is sent to change a token that is fine. The retry-after header is never read.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/forge.rs:487-500 (the arm '403 | 429 if rate_limited || status == 429' and then the '403 =>' arm at line 493)",
+          "diff hunk src/repos/forge.rs get(): rate_limited is set only from x-ratelimit-remaining == b\"0\" (diff lines 1438-1442)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/forge.rs:503-515",
+        "severity": "SUGGESTION",
+        "claim": "bitbucket_issues_hint adds 'Bitbucket repository access tokens cannot read issues' to every Bitbucket issues 401, 403 or 404. That includes a revoked or expired token (401), a read_issue number that does not exist (404) and a repository that has been removed. The reply then names the wrong cause.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/forge.rs:503-515 (matches 'HTTP 401', 'HTTP 403' and 'HTTP 404' with no other condition)",
+          "diff hunk read_issue: the Bitbucket branch maps every get() error through bitbucket_issues_hint (diff lines 1581-1584)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "Cargo.toml:22-24",
+        "severity": "SUGGESTION",
+        "claim": "The comment says that dropping default features means 'no system proxy discovery, so the token goes only to the forge'. Forge::build never calls ClientBuilder::no_proxy(). As far as I recall reqwest's behaviour (not checked against the docs), it still reads the HTTP_PROXY, HTTPS_PROXY and ALL_PROXY environment variables when default features are off. Over HTTPS the token stays inside a CONNECT tunnel, so the proxy cannot read it. Over the plain-HTTP test bases, a proxy set in the environment would see the Authorization header, and tests against 127.0.0.1 could fail in a proxied CI. The guarantee the comment states is not enforced in code.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Cargo.toml:22-24 (comment and reqwest features)",
+          "diff hunk src/repos/forge.rs build() (diff lines 1392-1400): the builder sets https_only, redirect none, timeouts and user_agent, and makes no no_proxy() call"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the whole diff in /tmp/claude-1000/s/121839557513/scratchpad/fu1.diff (2424 lines), including the new src/repos/forge.rs, the mcp.rs tools, service.rs forge_target, the Cargo changes and the tests",
+      "Read the worktree's src/repos/mod.rs: forge_path and owner_and_repo limit owner and repo to [A-Za-z0-9._-], no leading '.'. The API hosts are fixed to api.github.com and api.bitbucket.org, and Provider::Git is refused, so no path injection or other-host token path was found",
+      "Checked service.rs auth(): the token comes from the sealed store. Bitbucket repositories always use x-token-auth, so a Bearer header fits the token type",
+      "Checked mcp.rs respond_repo: errors are shown as {e:#}. Forge errors are built with anyhow! from reqwest errors passed through without_url(), and the token is only ever in a sensitive header, so no token appeared on any error path I found",
+      "Checked the worktree Cargo.lock: rustls 0.23.48 depends only on aws-lc-rs and not ring, so there is no CryptoProvider ambiguity",
+      "Checked the worktree Dockerfile: ca-certificates is installed, so the platform verifier has roots in the image",
+      "Read docs/playbook/works/forge-apis/spec.md and decisions.md (forge-apis-2, -3, -5, -6) for the acceptance: GET only, redirects off, https_only on outside with_bases, pages of 1-50 items (default 20) with has_more, bodies cut at 16 KiB on a character boundary, 8 MiB response cap",
+      "No commands were run; no build or tests were executed"
+    ]
+  }
+}

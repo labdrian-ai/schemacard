@@ -206,6 +206,10 @@ schemacard repo clone shop-app    # a fresh shallow clone, swapped in on success
 schemacard repo remove shop-app   # the repository, its clone and its links
 ```
 
+A team's documentation can live in the repository: `schemacard repo docs shop-app docs` (or `.` for the root, `--clear` to forget it) lets agents list and read that folder, and nothing outside it.
+
+For GitHub and Bitbucket repositories, agents also follow development through the forge's REST API with the same token, read-only: pull requests, issues and CI runs. Repositories added with `--url` have no forge API.
+
 Run `schemacard repo check` from cron once a day: it records each branch head without cloning and marks the repositories whose branch moved as needing study; a failed check keeps the previous head and makes the command fail. It also removes clones idle for 24 hours.
 
 - **Tokens** are sealed with the same key as connection strings and are never printed or returned. There is no flag that takes a token, so it stays out of the shell history and the process list. Use read-only tokens: schemacard only reads.
@@ -272,6 +276,11 @@ schemacard serve --http :8080 --token-file ~/.config/schemacard/http-token
 | `search_repo_code` | Literal search, case ignored: at most 5000 files and 200 matches, with flags when cut; binaries, links and files over 256 KiB are skipped. |
 | `mark_repo_studied` | Records the clone's commit as studied; refused without a clone made from the configured URL and branch. |
 | `link_code` | Links a file or folder to a table or column, with evidence (required): a line of the current clone, a catalog table, or a note. |
+| `set_docs_folder` | Sets the repository's docs folder, after checking on a fresh clone that it exists on the branch. |
+| `list_docs`, `read_doc` | List and read the docs folder only: UTF-8 text up to 256 KiB, from a clone at most 5 minutes old. |
+| `list_pull_requests`, `read_pull_request` | GitHub and Bitbucket pull requests: a page of 1-50 (default 20) with `has_more`; one with its description cut at 16 KiB. |
+| `list_issues`, `read_issue` | GitHub and Bitbucket issues, the same way (GitHub's list leaves pull requests out). |
+| `list_ci_runs`, `read_ci_run` | GitHub Actions workflow runs or Bitbucket Pipelines: status, conclusion, branch and commit; no logs. |
 
 Agents write catalog metadata only, and what they write is attributed as `agent:<name>`, so it never reads as a person's words. No tool connects to a source database, runs SQL, or returns a connection string, a token or a server path.
 
@@ -292,6 +301,8 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - On a confirmed link, only the last rejected proposal's text is remembered: an older rejected text can be proposed again with its old evidence, and evidence of any rejected proposal counts as already cited. Rejected evidence is kept, once per rejection.
 - `review list` shows control, format and other invisible characters as spaces from a fixed list; a few rare invisible or blank-looking characters (such as U+034F and U+2800) are not on it.
 - The image smoke test checks that git and its HTTPS helper are present, not that an HTTPS clone works.
+- Forge APIs: github.com and bitbucket.org only (no GitHub Enterprise or Bitbucket Data Center). Bitbucket repository access tokens have no issue scope, so issues are read only where the tracker is public. A Bitbucket list without a next link reports `has_more` from its size and the page length asked for. No proxy is used, from the environment or the system. Run logs, comments and artifacts are not read.
+- Docs and code share one clone per repository. A docs read on a clone older than 5 minutes clones the branch again first, so the code tools then read the new commit, `mark_repo_studied` records it, and a read already under way can fail and ask to be run again. If that clone fails, the docs read fails too; the older clone is not served instead. `set_docs_folder` always clones afresh.
 - Tool calls that read clones or check evidence do file work on the server's threads; very many at once slow the server.
 
 ## Security model
@@ -318,7 +329,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 
 - v0.1: PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
 - v0.2: TLS for PostgreSQL connections; prebuilt binaries, a container image and a Homebrew tap; the acme shop demo. See [CHANGELOG.md](CHANGELOG.md).
-- Unreleased: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables.
+- Unreleased: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables, read-only pull requests, issues and CI runs, and docs folders.
 - Next: more drivers behind the `Driver` trait (MySQL, BigQuery), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
 
 ## Development

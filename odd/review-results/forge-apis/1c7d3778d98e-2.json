@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "b3174e9fed2c5196b3a466333629e34470aaccca",
+    "head": "1c7d3778d98e10eaab30d233883a3e95b0161eb9",
+    "diff_sha256": "a4e7157cf6f1607394288cc68ca30c809b86a4de2afc0de7f0fd8ee860a1e7da",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/forge-apis/spec.md",
+      "src/cli/repo.rs",
+      "src/mcp.rs",
+      "src/repos/files.rs",
+      "src/repos/service.rs",
+      "src/store/repos.rs",
+      "tests/mcp.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "b3174e9fed2c5196b3a466333629e34470aaccca",
+      "head": "1c7d3778d98e10eaab30d233883a3e95b0161eb9",
+      "diff_sha256": "a4e7157cf6f1607394288cc68ca30c809b86a4de2afc0de7f0fd8ee860a1e7da"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/README.md",
+        "docs/playbook/works/forge-apis/spec.md",
+        "src/cli/repo.rs",
+        "src/mcp.rs",
+        "src/repos/files.rs",
+        "src/repos/service.rs",
+        "src/store/repos.rs",
+        "tests/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/service.rs:324-338",
+        "severity": "WARNING",
+        "claim": "Repos::docs refreshes the one shared code-study clone. It calls clone_repo(name, Some(DOCS_MAX_AGE)), so when the clone is older than 5 minutes, list_docs or read_doc makes a fresh clone of the branch head, records it as the repository's clone and deletes the old clone folder (clone_repo lines 277-284). Before this change, clone_repo from MCP reused the clone forever unless refresh was asked (mcp.rs clone_repo uses Duration::MAX). Now an agent that clones, studies the code for more than 5 minutes, calls read_doc and then mark_repo_studied gets studied_commit set to the new head (mark_studied reads the current clone's commit), not the commit it actually read. It also changes what read_repo_file and search_repo_code read in the middle of a study, with no notice.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/repos/service.rs:332 self.clone_repo(name, Some(DOCS_MAX_AGE))",
+          "src/repos/service.rs:277-284 record_clone then remove_folder(old.path)",
+          "src/repos/service.rs:362-383 mark_studied uses usable_clone commit",
+          "src/mcp.rs:396-410 clone_repo tool reuses with Duration::MAX unless refresh"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/mcp.rs:485-520",
+        "severity": "WARNING",
+        "claim": "list_docs and read_doc carry read_only_hint = true, but they can start a network clone, rewrite the repository's clone record in the store and delete the previous clone folder. MCP clients that auto-approve read-only tools will allow these side effects without asking. The existing clone_repo tool, which does the same thing, carries read_only_hint = false.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:487 annotations(read_only_hint = true, open_world_hint = true) on list_docs",
+          "src/mcp.rs:505 same on read_doc",
+          "src/repos/service.rs:332 docs() calls clone_repo which records and removes clones",
+          "src/mcp.rs:390-394 clone_repo annotated read_only_hint = false"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/service.rs:332-337",
+        "severity": "WARNING",
+        "claim": "docs() returns a path inside the current clone after releasing the per-repository op lock, and the read then runs later in spawn_blocking. A concurrent list_docs, read_doc or set_docs_folder can swap in a new clone and delete that folder in between (set_docs always clones fresh; docs re-clones after 5 minutes). The read then fails with 'no such file or folder' or a bare IO error, or reports a commit whose folder is gone. Concurrent MCP calls are enough to trigger this, and no test covers it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:332-337 clone_repo returns and drops op lock before docs_root and the later read",
+          "src/mcp.rs:489-520 read happens in a separate spawn_blocking after docs() returns",
+          "src/repos/service.rs:309 set_docs uses clone_repo(name, None), always a fresh clone that removes the old folder"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/service.rs:318-365",
+        "severity": "SUGGESTION",
+        "claim": "No test exercises the 5-minute rule: that a clone younger than DOCS_MAX_AGE is reused and an older one is cloned again. The test only covers setting, refusing and in-folder reads. A regression in the age check, or in its interaction with the shared clone (F1), would go unnoticed.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:318-365 test the_docs_folder_is_checked_on_the_branch_and_reads_stay_inside has no age assertion",
+          "tests/mcp.rs docs block covers set/list/read/escape only"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff file /tmp/claude-1000/s/121839557513/scratchpad/fu2.diff",
+      "Read src/repos/files.rs (resolve, docs_folder, docs_root, list_folder, read_file) in the worktree: '..', absolute paths, .git (any case) and links leading out of the docs root are refused; reply paths are relative to the docs root",
+      "Read src/repos/service.rs lines 130-610 (clone_repo, set_docs, docs, current_clone, mark_studied, remove_folder)",
+      "Read src/mcp.rs lines 330-470 (respond_repo strips the clones folder from errors; clone_repo tool annotations and its max_age default) and grepped the new tool annotations",
+      "Grepped docs_path in src: the column already existed in the schema (src/store/repos.rs:22), so no migration was needed",
+      "Nothing was run: no build, tests or clippy"
+    ]
+  }
+}

@@ -2,7 +2,7 @@
 
 Type: Feature that adds a technology (Define, Technology, Skills): an HTTP client for the GitHub and Bitbucket Cloud REST APIs.
 
-Status: accepted ([forge-apis-1](decisions.md)).
+Status: accepted ([forge-apis-1](decisions.md)); closed 2026-12-11.
 
 Delivery: commit directly to main, one commit per unit.
 
@@ -42,4 +42,4 @@ None new.
 |------|------|-------|------|--------|
 | U1 | Forge client (GitHub, Bitbucket) and the six MCP tools | Mock-server tests | 2,3 | Done |
 | U2 | Docs folder: `repo docs` and `set_docs_folder`, `list_docs`, `read_doc` | Tests against a bare repository | 1,2,3 | Done |
-| U3 | README (token permissions, tools, limits) and CHANGELOG | Reading | none | Pending |
+| U3 | README (token permissions, tools, limits) and CHANGELOG | Reading | none | Done |

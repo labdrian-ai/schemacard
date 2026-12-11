@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "b3174e9fed2c5196b3a466333629e34470aaccca",
+    "head": "1c7d3778d98e10eaab30d233883a3e95b0161eb9",
+    "diff_sha256": "a4e7157cf6f1607394288cc68ca30c809b86a4de2afc0de7f0fd8ee860a1e7da",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/forge-apis/spec.md",
+      "src/cli/repo.rs",
+      "src/mcp.rs",
+      "src/repos/files.rs",
+      "src/repos/service.rs",
+      "src/store/repos.rs",
+      "tests/mcp.rs"
+    ]
+  },
+  "rows": [
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "b3174e9fed2c5196b3a466333629e34470aaccca",
+      "head": "1c7d3778d98e10eaab30d233883a3e95b0161eb9",
+      "diff_sha256": "a4e7157cf6f1607394288cc68ca30c809b86a4de2afc0de7f0fd8ee860a1e7da"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/README.md",
+        "docs/playbook/works/forge-apis/spec.md",
+        "src/cli/repo.rs",
+        "src/mcp.rs",
+        "src/repos/files.rs",
+        "src/repos/service.rs",
+        "src/store/repos.rs",
+        "tests/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/repos/service.rs:324-338",
+        "severity": "WARNING",
+        "claim": "docs() returns the on-disk path of the current clone after it releases the per-repository op lock, and list_docs/read_doc read that path later in spawn_blocking. Any docs call made after DOCS_MAX_AGE (5 minutes) re-clones automatically, and clone_repo then removes the old folder (service.rs:282-284). So a concurrent list_docs/read_doc that already holds the old path can lose its folder in the middle of the read. Before this change a swap happened only on an explicit clone_repo refresh. Now it happens on ordinary docs reads every 5 minutes. Concrete failure: files::list_folder (files.rs:150-159) skips read_dir and symlink_metadata errors with flatten()/continue. A listing of a folder being deleted can therefore come back partial with truncated=false, reported as complete. search() guards against this exact case, but list_folder does not. A read that starts after the removal gets the misleading error 'the clone is missing; clone the repository again'.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/repos/service.rs:332-337 (clone_repo with Some(DOCS_MAX_AGE), then current_clone, then a path returned with no lock held)",
+          "src/repos/service.rs:282-284 (the old clone folder is removed after a swap)",
+          "src/mcp.rs:150-156 and 168-174 in the diff (list_docs/read_doc read the returned path later)",
+          "src/repos/files.rs:150-159 (list_folder skips entries it cannot read)",
+          "src/repos/files.rs:258-262 (search fails on a changed clone; list_folder does not)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/repos/service.rs:332",
+        "severity": "WARNING",
+        "claim": "Once the clone is older than 5 minutes, every list_docs/read_doc runs a full shallow clone inline (limited to 5 minutes and 1 GiB) before it answers. If the forge is unreachable or the clone fails, the docs read fails completely, even though a usable older clone is still on disk. clone_repo also shares one failed attempt with every request that was waiting on the lock (service.rs:243-247), so one network blip fails all concurrent docs reads. A large repository is re-cloned at most once per 5 minutes per active agent session, so a single small doc read can take minutes. There is no degraded path that serves the stale clone, and the reply does not mark staleness.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:332 (self.clone_repo(name, Some(DOCS_MAX_AGE)).await? propagates every clone error)",
+          "src/repos/service.rs:243-247 (a failed attempt answers the waiting requests)",
+          "src/repos/service.rs:227-231 (reuse only when age < max_age)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/repos/service.rs:308-309",
+        "severity": "SUGGESTION",
+        "claim": "set_docs always calls clone_repo(name, None), so every set_docs_folder MCP call and every `repo docs` CLI call forces a full fresh clone and swaps out the current clone (the old folder is removed), even when a clone made seconds earlier exists. This is open-world and mutating. An agent that retries or loops on set_docs_folder triggers one full clone per call, and each swap interrupts in-flight reads of the old clone (see F1). The spec does ask for a fresh clone, but there is no rate limit or reuse window.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:309 (clone_repo(name, None): max_age None means never reuse unless shared)",
+          "src/repos/service.rs:227-236"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/repos/service.rs:962-1013",
+        "severity": "SUGGESTION",
+        "claim": "Several acceptance points have no externally observable assertion: (a) the 5-minute rule, i.e. a clone younger than DOCS_MAX_AGE is reused and an older one is re-cloned (a time-controlled test with the attempts counter would cover it); (b) the 256 KiB and UTF-8-only limits reached through read_doc or the docs root; (c) MCP error text from list_docs/read_doc/set_docs_folder containing no server path (tests/mcp.rs only checks err==true for '../README.md' and 'handbook', not the message); (d) the `schemacard repo docs` CLI, including --clear and the clap required/conflicts rules. A regression in any of these would pass the current suite.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/repos/service.rs:962-1013 in the diff (the new unit test has no age or size/UTF-8 assertion)",
+          "tests/mcp.rs:423-461 in the diff (error replies checked only for err flag, except the 'set_docs_folder' hint)",
+          "src/cli/repo.rs:49-58 and 208-223 in the diff (no CLI test added)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the candidate diff /tmp/claude-1000/s/121839557513/scratchpad/fu2.diff in full",
+      "Read /home/labdrian/schemacard-worktrees/review-1c7d3778d98e/src/repos/files.rs (resolve, docs_folder, docs_root, list_folder, read_file, search)",
+      "Read /home/labdrian/schemacard-worktrees/review-1c7d3778d98e/src/repos/service.rs:130-389 (clone_repo, set_docs, docs, usable_clone, current_clone)",
+      "Read /home/labdrian/schemacard-worktrees/review-1c7d3778d98e/src/mcp.rs:325-464 (respond_repo path scrubbing, read_clone, existing repo tools)",
+      "Grep for docs_path across src (column pre-exists; set only via the new set_docs_path)",
+      "Grep for docs in src/cli/repo.rs",
+      "Path escape: resolve() is rooted at the canonical docs folder, so '..', absolute paths, links leading out of the docs folder and .git (also via a link) are refused; docs_folder() refuses '..', absolute, .git, NUL, backslash and control characters, and caps the length at 1024 bytes. No escape defect found.",
+      "Server path exposure: docs() returns the PathBuf only internally; replies serialize relative paths, and respond_repo replaces the clones dir (both spellings) in errors. No leak found.",
+      "Nothing was built, run or tested (not run)."
+    ]
+  }
+}
