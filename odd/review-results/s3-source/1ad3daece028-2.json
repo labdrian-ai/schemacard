@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "e39929f553380ffaefce52f5b61684136aaa1f17",
+    "head": "1ad3daece0282f130e13812a10b77c7ee3bcf3e3",
+    "diff_sha256": "898fc0e63117cf818efc261f5e1bbaa16b89ba9f49146190520861d587b0f853",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "docs/playbook/works/s3-source/decisions.md",
+      "odd/review-results/s3-source/03000f3fb3ba-1.sweep.json",
+      "odd/review-results/s3-source/03000f3fb3ba-2.json",
+      "odd/review-results/s3-source/e39929f55338-1.sweep.json",
+      "odd/review-results/s3-source/e39929f55338-2.exempt.json",
+      "src/cli.rs",
+      "src/drivers/s3.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "e39929f553380ffaefce52f5b61684136aaa1f17",
+      "head": "1ad3daece0282f130e13812a10b77c7ee3bcf3e3",
+      "diff_sha256": "898fc0e63117cf818efc261f5e1bbaa16b89ba9f49146190520861d587b0f853"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "docs/playbook/works/s3-source/decisions.md",
+        "odd/review-results/s3-source/03000f3fb3ba-1.sweep.json",
+        "odd/review-results/s3-source/03000f3fb3ba-2.json",
+        "odd/review-results/s3-source/e39929f55338-1.sweep.json",
+        "odd/review-results/s3-source/e39929f55338-2.exempt.json",
+        "src/cli.rs",
+        "src/drivers/s3.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:1186",
+        "severity": "SUGGESTION",
+        "claim": "property_text now prints the word 'tab' for any string property whose value is exactly \"\\t\", not only for the `delimiter` key. The same function also formats column properties (cli.rs:1234), which include Parquet text min/max values read from files. So a text bound that is exactly a tab prints as 'min=tab', and that looks the same as a real value 'tab'. The impact is cosmetic, and the input is unlikely. Matching on the key (delimiter) or printing an escaped form such as '\\t' would avoid the ambiguity.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/cli.rs @@ -1182,6 +1182,8 @@ `serde_json::Value::String(s) if s == \"\\t\" => \"tab\".to_string()`",
+          "src/cli.rs:1234 column properties formatted via property_text"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/s3.rs:104-131",
+        "severity": "SUGGESTION",
+        "claim": "No test covers either behaviour this commit adds. Grep of *.rs for 'abort', 'AbortOnDrop' and '\"tab\"' finds only the implementation lines. A regression would therefore go unnoticed if (a) a cancelled sync stopped aborting the inner read, or (b) the 'tab' rendering broke. On inspection the guard itself is correct. `inner` is consumed by `.await` before `_abort` drops. On the normal path and the panic path the inner task has already finished, so abort() does nothing. When the outer task is aborted at the `inner.await` point, its locals drop and the inner read is aborted. When it is aborted while still waiting for the permit, no inner task exists yet. The `Err(e)` cancellation branch can now be reached only through runtime shutdown.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/s3.rs:123-131 spawn, guard, await order",
+          "Grep 'abort|AbortOnDrop|\"tab\"' over *.rs in the worktree: only src/cli.rs:1186 and src/drivers/s3.rs:104-124"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/963805169271/scratchpad/fix2.diff, which the prompt names as the candidate diff",
+      "Read src/drivers/s3.rs:80-189 at head. Checked the drop order: `_permit` is declared first and drops last, and `_abort` drops after `read` is built. A guard on a finished task is harmless. The `done?` early return drops the JoinSet, which aborts the outer tasks, whose guards then abort the inner reads",
+      "Read src/cli.rs:1178-1239: property_text is used for table properties (1205) and column properties (1234)",
+      "Grep of the worktree *.rs for abort/AbortOnDrop/\"tab\" found no tests",
+      "The ci.yml change is a comment only. The decisions.md s3-source-7 change is text only and agrees with the existing exactness guard described in the earlier review record. The odd/review-results JSON files are review records and contain no code",
+      "Not run: cargo build, cargo test, cargo clippy, CI (the reviewer contract forbids running anything)"
+    ]
+  }
+}
