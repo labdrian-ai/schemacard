@@ -1,0 +1,23 @@
+[package]
+name = "schemacard"
+version = "0.1.0"
+edition = "2024"
+description = "Self-hosted knowledge service for your databases, served to AI agents over MCP"
+license = "MIT"
+repository = "https://github.com/labdrian-ai/schemacard"
+readme = "README.md"
+keywords = ["mcp", "database", "catalog", "documentation", "sqlite"]
+categories = ["command-line-utilities", "database"]
+
+[dependencies]
+aes-gcm = "0.11"
+anyhow = "1"
+dirs = "7"
+rand = "0.9"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,1808 @@
+//! The catalog store: schemacard's own SQLite database.
+//!
+//! It keeps registered sources (with their sealed connection strings), the
+//! structure found by the last sync, and the meaning people and agents add:
+//! descriptions, notes, sample queries and the glossary. A full-text index
+//! (FTS5) covers names, approved descriptions, notes and the glossary.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use anyhow::{Context, Result, anyhow, bail};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::Serialize;
+
+use crate::model::{ForeignKey, Snapshot};
+
+const SCHEMA_VERSION: i64 = 1;
+
+const MIGRATION_1: &str = r#"
+CREATE TABLE sources (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    driver TEXT NOT NULL,
+    dsn_sealed BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    last_synced_at TEXT,
+    sync_generation INTEGER NOT NULL DEFAULT 0
+);
+
+-- One row per database, table, view or column. A database row has empty
+-- schema, table and column names; a table or view row has an empty column.
+CREATE TABLE objects (
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('database', 'table', 'view', 'column')),
+    schema_name TEXT NOT NULL DEFAULT '',
+    table_name TEXT NOT NULL DEFAULT '',
+    column_name TEXT NOT NULL DEFAULT '',
+    data_type TEXT,
+    nullable INTEGER,
+    default_value TEXT,
+    ordinal INTEGER,
+    pk_position INTEGER,
+    row_estimate INTEGER,
+    seen_generation INTEGER NOT NULL DEFAULT 0,
+    first_seen_at TEXT NOT NULL,
+    dropped_at TEXT,
+    UNIQUE (source_id, schema_name, table_name, column_name)
+);
+
+CREATE TABLE foreign_keys (
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    from_schema TEXT NOT NULL,
+    from_table TEXT NOT NULL,
+    from_columns TEXT NOT NULL,
+    to_schema TEXT NOT NULL,
+    to_table TEXT NOT NULL,
+    to_columns TEXT NOT NULL
+);
+CREATE INDEX foreign_keys_source ON foreign_keys(source_id);
+
+CREATE TABLE descriptions (
+    id INTEGER PRIMARY KEY,
+    object_id INTEGER NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+    body TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('proposed', 'approved', 'rejected', 'superseded')),
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT
+);
+CREATE INDEX descriptions_object ON descriptions(object_id, status);
+
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY,
+    object_id INTEGER NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+    body TEXT NOT NULL,
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX notes_object ON notes(object_id);
+
+CREATE TABLE sample_queries (
+    id INTEGER PRIMARY KEY,
+    object_id INTEGER NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    sql TEXT NOT NULL,
+    author TEXT NOT NULL,
+    verified INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX sample_queries_object ON sample_queries(object_id);
+
+CREATE TABLE glossary (
+    id INTEGER PRIMARY KEY,
+    term TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    definition TEXT NOT NULL,
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE glossary_links (
+    term_id INTEGER NOT NULL REFERENCES glossary(id) ON DELETE CASCADE,
+    object_id INTEGER NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+    PRIMARY KEY (term_id, object_id)
+);
+
+-- rowid = object id * 2 for objects, term id * 2 + 1 for glossary terms.
+CREATE VIRTUAL TABLE search_index USING fts5(
+    title, body, kind UNINDEXED, source UNINDEXED, ref UNINDEXED,
+    tokenize = 'unicode61'
+);
+"#;
+
+/// A catalog object as stored, with the source it belongs to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ObjectRow {
+    pub id: i64,
+    pub source_id: i64,
+    pub source: String,
+    pub kind: String,
+    pub schema: String,
+    pub table: String,
+    pub column: String,
+    pub dropped: bool,
+}
+
+impl ObjectRow {
+    /// `schema.table`, the name used in join paths and SQL.
+    pub fn qualified_table(&self) -> String {
+        format!("{}.{}", self.schema, self.table)
+    }
+
+    /// The canonical reference: `source`, `source:schema.table` or
+    /// `source:schema.table.column`.
+    pub fn reference(&self) -> String {
+        object_ref(&self.source, &self.schema, &self.table, &self.column)
+    }
+
+    pub fn is_table(&self) -> bool {
+        self.kind == "table" || self.kind == "view"
+    }
+}
+
+fn object_ref(source: &str, schema: &str, table: &str, column: &str) -> String {
+    match (table.is_empty(), column.is_empty()) {
+        (true, _) => source.to_string(),
+        (false, true) => format!("{source}:{schema}.{table}"),
+        (false, false) => format!("{source}:{schema}.{table}.{column}"),
+    }
+}
+
+/// A registered source, with its sealed connection string.
+#[derive(Debug, Clone)]
+pub struct SourceRecord {
+    pub id: i64,
+    pub name: String,
+    pub driver: String,
+    pub dsn_sealed: Vec<u8>,
+}
+
+/// A registered source as shown to people and agents. Never holds the DSN.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceSummary {
+    pub name: String,
+    pub driver: String,
+    pub created_at: String,
+    pub last_synced_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub tables: i64,
+    pub views: i64,
+    pub columns: i64,
+    pub foreign_keys: i64,
+    pub dropped_objects: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SyncReport {
+    pub tables: usize,
+    pub views: usize,
+    pub columns: usize,
+    pub foreign_keys: usize,
+    pub added: usize,
+    pub restored: usize,
+    pub dropped: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchHit {
+    pub kind: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub title: String,
+    pub snippet: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Description {
+    pub text: String,
+    pub author: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Proposal {
+    pub id: i64,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub text: String,
+    pub author: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Note {
+    pub id: i64,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub text: String,
+    pub author: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SampleQuery {
+    pub id: i64,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub title: String,
+    pub sql: String,
+    pub author: String,
+    pub verified: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ColumnDescription {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    pub primary_key: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dropped: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ForeignKeyView {
+    pub name: String,
+    pub from: String,
+    pub from_columns: Vec<String>,
+    pub to: String,
+    pub to_columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TableDescription {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub source: String,
+    pub schema: String,
+    pub name: String,
+    pub kind: String,
+    pub dropped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_estimate: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<Description>,
+    pub columns: Vec<ColumnDescription>,
+    pub primary_key: Vec<String>,
+    pub foreign_keys_out: Vec<ForeignKeyView>,
+    pub foreign_keys_in: Vec<ForeignKeyView>,
+    pub pending_proposals: Vec<Proposal>,
+    pub notes: Vec<Note>,
+    pub sample_queries: Vec<SampleQuery>,
+    pub glossary_terms: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GlossaryEntry {
+    pub term: String,
+    pub definition: String,
+    pub author: String,
+    /// `exact` or `fuzzy`.
+    #[serde(rename = "match")]
+    pub match_kind: String,
+    pub linked_objects: Vec<String>,
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Opens (creating when needed) the store at `path`. A new file is
+    /// created with mode 0600 in a 0700 directory.
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            crate::crypto::create_private_dir(parent)?;
+        }
+        if !path.exists() {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
+                .open(path)
+                .with_context(|| format!("creating store {}", path.display()))?;
+        }
+        let conn =
+            Connection::open(path).with_context(|| format!("opening store {}", path.display()))?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            bail!("store was created by a newer schemacard (schema {version})");
+        }
+        if version < 1 {
+            conn.execute_batch(&format!(
+                "BEGIN; {MIGRATION_1} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))?;
+        }
+        Ok(Self { conn })
+    }
+
+    fn now(&self) -> Result<String> {
+        now(&self.conn)
+    }
+
+    // ----- sources -----
+
+    /// Registers a source and its database object. Fails if the name is taken.
+    pub fn add_source(&mut self, name: &str, driver: &str, dsn_sealed: &[u8]) -> Result<i64> {
+        validate_source_name(name)?;
+        let now = self.now()?;
+        let tx = self.conn.transaction()?;
+        let exists: bool = tx
+            .query_row("SELECT 1 FROM sources WHERE name = ?1", [name], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if exists {
+            bail!("a source named {name} already exists");
+        }
+        tx.execute(
+            "INSERT INTO sources (name, driver, dsn_sealed, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![name, driver, dsn_sealed, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO objects (source_id, kind, first_seen_at) VALUES (?1, 'database', ?2)",
+            params![id, now],
+        )?;
+        let object_id = tx.last_insert_rowid();
+        reindex_object(&tx, object_id)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Removes a source and everything attached to it. Returns false if absent.
+    pub fn remove_source(&mut self, name: &str) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let removed = tx.execute("DELETE FROM sources WHERE name = ?1", [name])? > 0;
+        if removed {
+            tx.execute("DELETE FROM search_index WHERE source = ?1", [name])?;
+            let terms: Vec<i64> = collect(&tx, "SELECT id FROM glossary", [], |r| r.get(0))?;
+            for term in terms {
+                reindex_term(&tx, term)?;
+            }
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    pub fn source(&self, name: &str) -> Result<Option<SourceRecord>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name, driver, dsn_sealed FROM sources WHERE name = ?1",
+                [name],
+                |r| {
+                    Ok(SourceRecord {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        driver: r.get(2)?,
+                        dsn_sealed: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn source_names(&self) -> Result<Vec<String>> {
+        collect(
+            &self.conn,
+            "SELECT name FROM sources ORDER BY name",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn sources(&self) -> Result<Vec<SourceSummary>> {
+        collect(
+            &self.conn,
+            "SELECT s.name, s.driver, s.created_at, s.last_synced_at,
+                (SELECT d.body FROM objects o JOIN descriptions d ON d.object_id = o.id
+                  WHERE o.source_id = s.id AND o.kind = 'database' AND d.status = 'approved'
+                  ORDER BY d.id DESC LIMIT 1),
+                (SELECT count(*) FROM objects WHERE source_id = s.id AND kind = 'table' AND dropped_at IS NULL),
+                (SELECT count(*) FROM objects WHERE source_id = s.id AND kind = 'view' AND dropped_at IS NULL),
+                (SELECT count(*) FROM objects WHERE source_id = s.id AND kind = 'column' AND dropped_at IS NULL),
+                (SELECT count(*) FROM foreign_keys WHERE source_id = s.id),
+                (SELECT count(*) FROM objects WHERE source_id = s.id AND dropped_at IS NOT NULL)
+             FROM sources s ORDER BY s.name",
+            [],
+            |r| {
+                Ok(SourceSummary {
+                    name: r.get(0)?,
+                    driver: r.get(1)?,
+                    created_at: r.get(2)?,
+                    last_synced_at: r.get(3)?,
+                    description: r.get(4)?,
+                    tables: r.get(5)?,
+                    views: r.get(6)?,
+                    columns: r.get(7)?,
+                    foreign_keys: r.get(8)?,
+                    dropped_objects: r.get(9)?,
+                })
+            },
+        )
+    }
+
+    // ----- sync -----
+
+    /// Applies a fresh snapshot to a source. Objects keep their ids (and so
+    /// their descriptions, notes and links) across syncs; objects missing
+    /// from the snapshot are flagged as dropped, and come back if they reappear.
+    pub fn apply_snapshot(&mut self, source_id: i64, snapshot: &Snapshot) -> Result<SyncReport> {
+        let now = self.now()?;
+        let tx = self.conn.transaction()?;
+        let generation: i64 = tx.query_row(
+            "UPDATE sources SET sync_generation = sync_generation + 1, last_synced_at = ?2
+             WHERE id = ?1 RETURNING sync_generation",
+            params![source_id, now],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE objects SET seen_generation = ?2 WHERE source_id = ?1 AND kind = 'database'",
+            params![source_id, generation],
+        )?;
+
+        let mut report = SyncReport::default();
+        for table in &snapshot.tables {
+            match table.kind {
+                crate::model::TableKind::Table => report.tables += 1,
+                crate::model::TableKind::View => report.views += 1,
+            }
+            let row = ObjectFields {
+                kind: table.kind.as_str(),
+                schema: &table.schema,
+                table: &table.name,
+                column: "",
+                data_type: None,
+                nullable: None,
+                default: None,
+                ordinal: None,
+                pk_position: None,
+                row_estimate: table.row_estimate,
+            };
+            upsert_object(&tx, source_id, generation, &now, &row, &mut report)?;
+            for column in &table.columns {
+                report.columns += 1;
+                let pk_position = table
+                    .primary_key
+                    .iter()
+                    .position(|c| c == &column.name)
+                    .map(|p| p as i64 + 1);
+                let row = ObjectFields {
+                    kind: "column",
+                    schema: &table.schema,
+                    table: &table.name,
+                    column: &column.name,
+                    data_type: Some(&column.data_type),
+                    nullable: Some(column.nullable),
+                    default: column.default.as_deref(),
+                    ordinal: Some(column.ordinal),
+                    pk_position,
+                    row_estimate: None,
+                };
+                upsert_object(&tx, source_id, generation, &now, &row, &mut report)?;
+            }
+        }
+        report.dropped = tx.execute(
+            "UPDATE objects SET dropped_at = ?3
+             WHERE source_id = ?1 AND seen_generation <> ?2 AND dropped_at IS NULL",
+            params![source_id, generation, now],
+        )?;
+
+        tx.execute("DELETE FROM foreign_keys WHERE source_id = ?1", [source_id])?;
+        for fk in &snapshot.foreign_keys {
+            tx.execute(
+                "INSERT INTO foreign_keys (source_id, name, from_schema, from_table, from_columns,
+                     to_schema, to_table, to_columns)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    source_id,
+                    fk.name,
+                    fk.from_schema,
+                    fk.from_table,
+                    serde_json::to_string(&fk.from_columns)?,
+                    fk.to_schema,
+                    fk.to_table,
+                    serde_json::to_string(&fk.to_columns)?,
+                ],
+            )?;
+        }
+        report.foreign_keys = snapshot.foreign_keys.len();
+
+        let ids: Vec<i64> = collect(
+            &tx,
+            "SELECT id FROM objects WHERE source_id = ?1",
+            [source_id],
+            |r| r.get(0),
+        )?;
+        for id in ids {
+            reindex_object(&tx, id)?;
+        }
+        tx.commit()?;
+        Ok(report)
+    }
+
+    pub fn foreign_keys(&self, source_id: i64) -> Result<Vec<ForeignKey>> {
+        let rows: Vec<(String, String, String, String, String, String, String)> = collect(
+            &self.conn,
+            "SELECT name, from_schema, from_table, from_columns, to_schema, to_table, to_columns
+             FROM foreign_keys WHERE source_id = ?1 ORDER BY id",
+            [source_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )?;
+        rows.into_iter()
+            .map(|(name, fs, ft, fc, ts, tt, tc)| {
+                Ok(ForeignKey {
+                    name,
+                    from_schema: fs,
+                    from_table: ft,
+                    from_columns: serde_json::from_str(&fc)?,
+                    to_schema: ts,
+                    to_table: tt,
+                    to_columns: serde_json::from_str(&tc)?,
+                })
+            })
+            .collect()
+    }
+
+    // ----- resolving references -----
+
+    /// Resolves a reference to one object.
+    ///
+    /// `path` is `table`, `schema.table`, `table.column` or
+    /// `schema.table.column`, optionally prefixed by `source:`. An empty path
+    /// names the source's database. `source` narrows the search when given.
+    /// Matching ignores case when no exact-case match exists; an object still
+    /// present wins over a dropped one; anything still ambiguous is an error.
+    pub fn resolve(&self, source: Option<&str>, path: &str) -> Result<ObjectRow> {
+        let (source, path) = match (source, path.split_once(':')) {
+            (None, Some((s, p))) => (Some(s), p),
+            (Some(s), Some((prefix, p))) if prefix == s => (Some(s), p),
+            _ => (source, path),
+        };
+        let source = source.filter(|s| !s.is_empty());
+        if let Some(name) = source
+            && self.source(name)?.is_none()
+        {
+            bail!("no source named {name}");
+        }
+        let path = path.trim();
+        if path.is_empty() {
+            let name = match source {
+                Some(name) => name.to_string(),
+                None => {
+                    let names = self.source_names()?;
+                    match names.as_slice() {
+                        [only] => only.clone(),
+                        _ => bail!("name a source: {}", names.join(", ")),
+                    }
+                }
+            };
+            return self
+                .objects_where("s.name = ?1 AND o.kind = 'database'", &[&name])?
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow!("no source named {name}"));
+        }
+
+        let parts: Vec<&str> = path.split('.').collect();
+        if parts.iter().any(|p| p.is_empty()) || parts.len() > 3 {
+            bail!("cannot read reference {path:?}; use table, schema.table or schema.table.column");
+        }
+        let src = source.unwrap_or("");
+        let candidates = match parts.as_slice() {
+            [t] => self.objects_where(
+                "(?1 = '' OR s.name = ?1) AND o.column_name = '' AND o.kind <> 'database'
+                 AND o.table_name = ?2 COLLATE NOCASE",
+                &[&src, t],
+            )?,
+            [a, b] => self.objects_where(
+                "(?1 = '' OR s.name = ?1) AND o.kind <> 'database' AND (
+                   (o.schema_name = ?2 COLLATE NOCASE AND o.table_name = ?3 COLLATE NOCASE AND o.column_name = '')
+                   OR (o.table_name = ?2 COLLATE NOCASE AND o.column_name = ?3 COLLATE NOCASE))",
+                &[&src, a, b],
+            )?,
+            [a, b, c] => self.objects_where(
+                "(?1 = '' OR s.name = ?1) AND o.schema_name = ?2 COLLATE NOCASE
+                 AND o.table_name = ?3 COLLATE NOCASE AND o.column_name = ?4 COLLATE NOCASE",
+                &[&src, a, b, c],
+            )?,
+            _ => unreachable!(),
+        };
+        pick_one(candidates, &parts, path)
+    }
+
+    /// Resolves a reference that must name a table or view.
+    pub fn resolve_table(&self, source: Option<&str>, table: &str) -> Result<ObjectRow> {
+        let object = self.resolve(source, table)?;
+        if !object.is_table() {
+            bail!(
+                "{} is a {}, not a table or view",
+                object.reference(),
+                object.kind
+            );
+        }
+        Ok(object)
+    }
+
+    /// Resolves a table, or a column of it when `column` is given, or the
+    /// source's database when `table` is empty.
+    pub fn resolve_target(
+        &self,
+        source: Option<&str>,
+        table: Option<&str>,
+        column: Option<&str>,
+    ) -> Result<ObjectRow> {
+        let table = table.unwrap_or("").trim();
+        match column.map(str::trim).filter(|c| !c.is_empty()) {
+            None => self.resolve(source, table),
+            Some(column) => {
+                if table.is_empty() {
+                    bail!("a column needs its table");
+                }
+                let parent = self.resolve_table(source, table)?;
+                self.resolve(
+                    Some(&parent.source),
+                    &format!("{}.{}.{}", parent.schema, parent.table, column),
+                )
+            }
+        }
+    }
+
+    fn objects_where(
+        &self,
+        condition: &str,
+        args: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<ObjectRow>> {
+        let sql = format!(
+            "SELECT o.id, o.source_id, s.name, o.kind, o.schema_name, o.table_name, o.column_name,
+                    o.dropped_at IS NOT NULL
+             FROM objects o JOIN sources s ON s.id = o.source_id
+             WHERE {condition}
+             ORDER BY s.name, o.schema_name, o.table_name, o.ordinal, o.column_name"
+        );
+        collect(&self.conn, &sql, args, object_row)
+    }
+
+    fn object(&self, id: i64) -> Result<ObjectRow> {
+        self.objects_where("o.id = ?1", &[&id])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("object {id} not found"))
+    }
+
+    // ----- meaning -----
+
+    /// Records an approved description written by a person; it replaces the
+    /// current one.
+    pub fn set_description(&mut self, object_id: i64, text: &str, author: &str) -> Result<i64> {
+        let id = self.insert_description(object_id, text, author, "proposed")?;
+        self.review(id, true)?;
+        Ok(id)
+    }
+
+    /// Records a description proposed by an agent, waiting for review.
+    pub fn propose_description(&mut self, object_id: i64, text: &str, author: &str) -> Result<i64> {
+        self.insert_description(object_id, text, author, "proposed")
+    }
+
+    fn insert_description(
+        &mut self,
+        object_id: i64,
+        text: &str,
+        author: &str,
+        status: &str,
+    ) -> Result<i64> {
+        let text = non_empty(text, "description")?;
+        let author = non_empty(author, "author")?;
+        let now = self.now()?;
+        self.conn.execute(
+            "INSERT INTO descriptions (object_id, body, status, author, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![object_id, text, status, author, now],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Approves or rejects a proposed description.
+    pub fn review(&mut self, proposal_id: i64, approve: bool) -> Result<()> {
+        let now = self.now()?;
+        let tx = self.conn.transaction()?;
+        let found: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT object_id, status FROM descriptions WHERE id = ?1",
+                [proposal_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((object_id, status)) = found else {
+            bail!("no proposal with id {proposal_id}");
+        };
+        if status != "proposed" {
+            bail!("proposal {proposal_id} is already {status}");
+        }
+        if approve {
+            tx.execute(
+                "UPDATE descriptions SET status = 'superseded'
+                 WHERE object_id = ?1 AND status = 'approved'",
+                [object_id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE descriptions SET status = ?2, reviewed_at = ?3 WHERE id = ?1",
+            params![
+                proposal_id,
+                if approve { "approved" } else { "rejected" },
+                now
+            ],
+        )?;
+        reindex_object(&tx, object_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Proposals waiting for review, oldest first.
+    pub fn pending_proposals(&self) -> Result<Vec<Proposal>> {
+        self.proposals_where("1 = 1", &[])
+    }
+
+    fn proposals_where(
+        &self,
+        condition: &str,
+        args: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<Proposal>> {
+        let sql = format!(
+            "SELECT d.id, s.name, o.schema_name, o.table_name, o.column_name, d.body, d.author, d.created_at
+             FROM descriptions d JOIN objects o ON o.id = d.object_id JOIN sources s ON s.id = o.source_id
+             WHERE d.status = 'proposed' AND {condition} ORDER BY d.id"
+        );
+        collect(&self.conn, &sql, args, |r| {
+            Ok(Proposal {
+                id: r.get(0)?,
+                reference: object_ref(
+                    &r.get::<_, String>(1)?,
+                    &r.get::<_, String>(2)?,
+                    &r.get::<_, String>(3)?,
+                    &r.get::<_, String>(4)?,
+                ),
+                text: r.get(5)?,
+                author: r.get(6)?,
+                created_at: r.get(7)?,
+            })
+        })
+    }
+
+    pub fn add_note(&mut self, object_id: i64, text: &str, author: &str) -> Result<i64> {
+        let text = non_empty(text, "note")?;
+        let author = non_empty(author, "author")?;
+        let now = self.now()?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO notes (object_id, body, author, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![object_id, text, author, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        reindex_object(&tx, object_id)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn add_sample_query(
+        &mut self,
+        object_id: i64,
+        title: &str,
+        sql: &str,
+        author: &str,
+        verified: bool,
+    ) -> Result<i64> {
+        let title = non_empty(title, "title")?;
+        let sql = non_empty(sql, "sql")?;
+        let author = non_empty(author, "author")?;
+        let now = self.now()?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO sample_queries (object_id, title, sql, author, verified, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![object_id, title, sql, author, verified, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        reindex_object(&tx, object_id)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Adds a glossary term or updates its definition, and links it to objects.
+    pub fn glossary_upsert(
+        &mut self,
+        term: &str,
+        definition: &str,
+        author: &str,
+        links: &[i64],
+    ) -> Result<i64> {
+        let term = non_empty(term, "term")?;
+        let definition = non_empty(definition, "definition")?;
+        let author = non_empty(author, "author")?;
+        let now = self.now()?;
+        let tx = self.conn.transaction()?;
+        let id: i64 = tx.query_row(
+            "INSERT INTO glossary (term, definition, author, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT (term) DO UPDATE SET definition = excluded.definition,
+                 author = excluded.author, updated_at = excluded.updated_at
+             RETURNING id",
+            params![term, definition, author, now],
+            |r| r.get(0),
+        )?;
+        for object_id in links {
+            tx.execute(
+                "INSERT OR IGNORE INTO glossary_links (term_id, object_id) VALUES (?1, ?2)",
+                params![id, object_id],
+            )?;
+            reindex_object(&tx, *object_id)?;
+        }
+        reindex_term(&tx, id)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Looks a term up: exact matches (ignoring case) first, then fuzzy ones
+    /// from the full-text index and substring matches.
+    pub fn glossary_lookup(&self, term: &str, limit: usize) -> Result<Vec<GlossaryEntry>> {
+        let term = term.trim();
+        let mut ids: Vec<(i64, &str)> = Vec::new();
+        if let Some(id) = self
+            .conn
+            .query_row("SELECT id FROM glossary WHERE term = ?1", [term], |r| {
+                r.get(0)
+            })
+            .optional()?
+        {
+            ids.push((id, "exact"));
+        }
+        let mut fuzzy: Vec<i64> = Vec::new();
+        for any in [false, true] {
+            if let Some(q) = fts_query(term, any) {
+                fuzzy.extend(collect(
+                    &self.conn,
+                    "SELECT rowid / 2 FROM search_index
+                     WHERE search_index MATCH ?1 AND kind = 'term' ORDER BY rank LIMIT ?2",
+                    params![q, limit as i64],
+                    |r| r.get::<_, i64>(0),
+                )?);
+            }
+        }
+        fuzzy.extend(collect(
+            &self.conn,
+            "SELECT id FROM glossary WHERE instr(lower(term), lower(?1)) > 0
+                 OR instr(lower(?1), lower(term)) > 0 ORDER BY length(term) LIMIT ?2",
+            params![term, limit as i64],
+            |r| r.get::<_, i64>(0),
+        )?);
+        for id in fuzzy {
+            if !ids.iter().any(|(seen, _)| *seen == id) {
+                ids.push((id, "fuzzy"));
+            }
+        }
+        ids.truncate(limit);
+        ids.into_iter()
+            .map(|(id, kind)| self.glossary_entry(id, kind))
+            .collect()
+    }
+
+    fn glossary_entry(&self, id: i64, match_kind: &str) -> Result<GlossaryEntry> {
+        let (term, definition, author): (String, String, String) = self.conn.query_row(
+            "SELECT term, definition, author FROM glossary WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let linked_objects = self
+            .objects_where(
+                "o.id IN (SELECT object_id FROM glossary_links WHERE term_id = ?1)",
+                &[&id],
+            )?
+            .iter()
+            .map(|o| {
+                if o.dropped {
+                    format!("{} (dropped)", o.reference())
+                } else {
+                    o.reference()
+                }
+            })
+            .collect();
+        Ok(GlossaryEntry {
+            term,
+            definition,
+            author,
+            match_kind: match_kind.to_string(),
+            linked_objects,
+        })
+    }
+
+    // ----- search -----
+
+    /// Full-text search over the catalog, best matches first. Every word of
+    /// the query must match (as a prefix); when nothing does, any word may.
+    pub fn search(
+        &self,
+        query: &str,
+        source: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        for any in [false, true] {
+            let Some(q) = fts_query(query, any) else {
+                return Ok(Vec::new());
+            };
+            let hits = collect(
+                &self.conn,
+                "SELECT kind, ref, title,
+                        snippet(search_index, 1, '[', ']', '…', 12),
+                        bm25(search_index, 5.0, 1.0)
+                          * CASE WHEN kind = 'column' THEN 1.0 ELSE 1.5 END AS weighted
+                 FROM search_index
+                 WHERE search_index MATCH ?1 AND (?2 = '' OR source = ?2 OR kind = 'term')
+                 ORDER BY weighted LIMIT ?3",
+                params![q, source.unwrap_or(""), limit as i64],
+                |r| {
+                    Ok(SearchHit {
+                        kind: r.get(0)?,
+                        reference: r.get(1)?,
+                        title: r.get(2)?,
+                        snippet: r.get(3)?,
+                        score: -r.get::<_, f64>(4)?,
+                    })
+                },
+            )?;
+            if !hits.is_empty() {
+                return Ok(hits);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    // ----- describe -----
+
+    pub fn describe_table(&self, table: &ObjectRow) -> Result<TableDescription> {
+        if !table.is_table() {
+            bail!("{} is not a table or view", table.reference());
+        }
+        let row_estimate: Option<i64> = self.conn.query_row(
+            "SELECT row_estimate FROM objects WHERE id = ?1",
+            [table.id],
+            |r| r.get(0),
+        )?;
+        type ColumnRow = (
+            i64,
+            String,
+            Option<String>,
+            Option<bool>,
+            Option<String>,
+            Option<i64>,
+            bool,
+        );
+        let column_rows: Vec<ColumnRow> = collect(
+            &self.conn,
+            "SELECT id, column_name, data_type, nullable, default_value, pk_position, dropped_at IS NOT NULL
+             FROM objects WHERE source_id = ?1 AND schema_name = ?2 AND table_name = ?3
+               AND kind = 'column'
+             ORDER BY dropped_at IS NOT NULL, ordinal",
+            params![table.source_id, table.schema, table.table],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+        )?;
+        let mut primary_key: Vec<(i64, String)> = Vec::new();
+        let mut columns = Vec::new();
+        let mut object_ids = vec![table.id];
+        for (id, name, data_type, nullable, default, pk, dropped) in column_rows {
+            object_ids.push(id);
+            if let (Some(pos), false) = (pk, dropped) {
+                primary_key.push((pos, name.clone()));
+            }
+            columns.push(ColumnDescription {
+                description: self.current_description(id)?.map(|d| d.text),
+                name,
+                data_type: data_type.unwrap_or_default(),
+                nullable: nullable.unwrap_or(true),
+                default,
+                primary_key: pk.is_some(),
+                dropped,
+            });
+        }
+        primary_key.sort();
+
+        let qualified = table.qualified_table();
+        let (mut foreign_keys_out, mut foreign_keys_in) = (Vec::new(), Vec::new());
+        for fk in self.foreign_keys(table.source_id)? {
+            let from = format!("{}.{}", fk.from_schema, fk.from_table);
+            let to = format!("{}.{}", fk.to_schema, fk.to_table);
+            let view = ForeignKeyView {
+                name: fk.name,
+                from: from.clone(),
+                from_columns: fk.from_columns,
+                to: to.clone(),
+                to_columns: fk.to_columns,
+            };
+            if from == qualified {
+                foreign_keys_out.push(view.clone());
+            }
+            if to == qualified {
+                foreign_keys_in.push(view);
+            }
+        }
+
+        let ids = object_ids
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let ids_condition = format!("o.id IN ({ids})");
+        let notes = collect(
+            &self.conn,
+            &format!(
+                "SELECT n.id, s.name, o.schema_name, o.table_name, o.column_name, n.body, n.author, n.created_at
+                 FROM notes n JOIN objects o ON o.id = n.object_id JOIN sources s ON s.id = o.source_id
+                 WHERE {ids_condition} ORDER BY n.id"
+            ),
+            [],
+            |r| {
+                Ok(Note {
+                    id: r.get(0)?,
+                    reference: object_ref(&r.get::<_, String>(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?),
+                    text: r.get(5)?,
+                    author: r.get(6)?,
+                    created_at: r.get(7)?,
+                })
+            },
+        )?;
+        let sample_queries = collect(
+            &self.conn,
+            &format!(
+                "SELECT q.id, s.name, o.schema_name, o.table_name, o.column_name, q.title, q.sql,
+                        q.author, q.verified, q.created_at
+                 FROM sample_queries q JOIN objects o ON o.id = q.object_id JOIN sources s ON s.id = o.source_id
+                 WHERE {ids_condition} ORDER BY q.verified DESC, q.id"
+            ),
+            [],
+            |r| {
+                Ok(SampleQuery {
+                    id: r.get(0)?,
+                    reference: object_ref(&r.get::<_, String>(1)?, &r.get::<_, String>(2)?, &r.get::<_, String>(3)?, &r.get::<_, String>(4)?),
+                    title: r.get(5)?,
+                    sql: r.get(6)?,
+                    author: r.get(7)?,
+                    verified: r.get(8)?,
+                    created_at: r.get(9)?,
+                })
+            },
+        )?;
+        let glossary_terms = collect(
+            &self.conn,
+            &format!(
+                "SELECT DISTINCT g.term FROM glossary g
+                 JOIN glossary_links l ON l.term_id = g.id JOIN objects o ON o.id = l.object_id
+                 WHERE {ids_condition} ORDER BY g.term"
+            ),
+            [],
+            |r| r.get(0),
+        )?;
+
+        Ok(TableDescription {
+            reference: table.reference(),
+            source: table.source.clone(),
+            schema: table.schema.clone(),
+            name: table.table.clone(),
+            kind: table.kind.clone(),
+            dropped: table.dropped,
+            row_estimate,
+            description: self.current_description(table.id)?,
+            columns,
+            primary_key: primary_key.into_iter().map(|(_, n)| n).collect(),
+            foreign_keys_out,
+            foreign_keys_in,
+            pending_proposals: self.proposals_where(&ids_condition, &[])?,
+            notes,
+            sample_queries,
+            glossary_terms,
+        })
+    }
+
+    /// The approved description of an object, if any.
+    pub fn current_description(&self, object_id: i64) -> Result<Option<Description>> {
+        current_description(&self.conn, object_id)
+    }
+
+    /// The object behind an id, for callers holding one from a write.
+    pub fn object_by_id(&self, id: i64) -> Result<ObjectRow> {
+        self.object(id)
+    }
+}
+
+struct ObjectFields<'a> {
+    kind: &'a str,
+    schema: &'a str,
+    table: &'a str,
+    column: &'a str,
+    data_type: Option<&'a str>,
+    nullable: Option<bool>,
+    default: Option<&'a str>,
+    ordinal: Option<i64>,
+    pk_position: Option<i64>,
+    row_estimate: Option<i64>,
+}
+
+fn upsert_object(
+    tx: &Transaction<'_>,
+    source_id: i64,
+    generation: i64,
+    now: &str,
+    f: &ObjectFields<'_>,
+    report: &mut SyncReport,
+) -> Result<()> {
+    let existing: Option<(i64, bool)> = tx
+        .query_row(
+            "SELECT id, dropped_at IS NOT NULL FROM objects
+             WHERE source_id = ?1 AND schema_name = ?2 AND table_name = ?3 AND column_name = ?4",
+            params![source_id, f.schema, f.table, f.column],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match existing {
+        Some((id, was_dropped)) => {
+            if was_dropped {
+                report.restored += 1;
+            }
+            tx.execute(
+                "UPDATE objects SET kind = ?2, data_type = ?3, nullable = ?4, default_value = ?5,
+                     ordinal = ?6, pk_position = ?7, row_estimate = ?8, seen_generation = ?9,
+                     dropped_at = NULL
+                 WHERE id = ?1",
+                params![
+                    id,
+                    f.kind,
+                    f.data_type,
+                    f.nullable,
+                    f.default,
+                    f.ordinal,
+                    f.pk_position,
+                    f.row_estimate,
+                    generation
+                ],
+            )?;
+        }
+        None => {
+            report.added += 1;
+            tx.execute(
+                "INSERT INTO objects (source_id, kind, schema_name, table_name, column_name, data_type,
+                     nullable, default_value, ordinal, pk_position, row_estimate, seen_generation,
+                     first_seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    source_id,
+                    f.kind,
+                    f.schema,
+                    f.table,
+                    f.column,
+                    f.data_type,
+                    f.nullable,
+                    f.default,
+                    f.ordinal,
+                    f.pk_position,
+                    f.row_estimate,
+                    generation,
+                    now
+                ],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Rewrites the search row of one object. Dropped objects leave the index.
+fn reindex_object(conn: &Connection, object_id: i64) -> Result<()> {
+    conn.execute("DELETE FROM search_index WHERE rowid = ?1", [object_id * 2])?;
+    type IndexRow = (String, String, String, String, String, Option<String>, bool);
+    let row: Option<IndexRow> = conn
+        .query_row(
+            "SELECT s.name, o.kind, o.schema_name, o.table_name, o.column_name, o.data_type,
+                    o.dropped_at IS NOT NULL
+             FROM objects o JOIN sources s ON s.id = o.source_id WHERE o.id = ?1",
+            [object_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((source, kind, schema, table, column, data_type, dropped)) = row else {
+        return Ok(());
+    };
+    if dropped {
+        return Ok(());
+    }
+    let reference = object_ref(&source, &schema, &table, &column);
+    let title = match kind.as_str() {
+        "database" => source.clone(),
+        "column" => format!("{schema}.{table}.{column}"),
+        _ => format!("{schema}.{table}"),
+    };
+    let mut body: Vec<String> = vec![kind.clone()];
+    // Repeat names with separators as spaces, so `customer_id` also matches "customer".
+    for name in [&table, &column] {
+        if !name.is_empty() {
+            body.push(name.replace(['_', '-'], " "));
+        }
+    }
+    if let Some(data_type) = data_type {
+        body.push(data_type);
+    }
+    if let Some(description) = current_description(conn, object_id)? {
+        body.push(description.text);
+    }
+    body.extend(collect(
+        conn,
+        "SELECT body FROM notes WHERE object_id = ?1 ORDER BY id",
+        [object_id],
+        |r| r.get::<_, String>(0),
+    )?);
+    body.extend(collect(
+        conn,
+        "SELECT title FROM sample_queries WHERE object_id = ?1 ORDER BY id",
+        [object_id],
+        |r| r.get::<_, String>(0),
+    )?);
+    body.extend(collect(
+        conn,
+        "SELECT g.term FROM glossary g JOIN glossary_links l ON l.term_id = g.id
+         WHERE l.object_id = ?1 ORDER BY g.term",
+        [object_id],
+        |r| r.get::<_, String>(0),
+    )?);
+    conn.execute(
+        "INSERT INTO search_index (rowid, title, body, kind, source, ref) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![object_id * 2, title, body.join("\n"), kind, source, reference],
+    )?;
+    Ok(())
+}
+
+fn reindex_term(conn: &Connection, term_id: i64) -> Result<()> {
+    let rowid = term_id * 2 + 1;
+    conn.execute("DELETE FROM search_index WHERE rowid = ?1", [rowid])?;
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT term, definition FROM glossary WHERE id = ?1",
+            [term_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((term, definition)) = row else {
+        return Ok(());
+    };
+    let linked: Vec<String> = collect(
+        conn,
+        "SELECT o.table_name || ' ' || o.column_name FROM glossary_links l
+         JOIN objects o ON o.id = l.object_id WHERE l.term_id = ?1",
+        [term_id],
+        |r| r.get(0),
+    )?;
+    let body = format!("{definition}\n{}", linked.join("\n"));
+    conn.execute(
+        "INSERT INTO search_index (rowid, title, body, kind, source, ref) VALUES (?1, ?2, ?3, 'term', '', ?4)",
+        params![rowid, term, body, format!("glossary:{term}")],
+    )?;
+    Ok(())
+}
+
+fn current_description(conn: &Connection, object_id: i64) -> Result<Option<Description>> {
+    Ok(conn
+        .query_row(
+            "SELECT body, author, coalesce(reviewed_at, created_at) FROM descriptions
+             WHERE object_id = ?1 AND status = 'approved' ORDER BY id DESC LIMIT 1",
+            [object_id],
+            |r| {
+                Ok(Description {
+                    text: r.get(0)?,
+                    author: r.get(1)?,
+                    updated_at: r.get(2)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn object_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ObjectRow> {
+    Ok(ObjectRow {
+        id: r.get(0)?,
+        source_id: r.get(1)?,
+        source: r.get(2)?,
+        kind: r.get(3)?,
+        schema: r.get(4)?,
+        table: r.get(5)?,
+        column: r.get(6)?,
+        dropped: r.get(7)?,
+    })
+}
+
+/// Narrows candidates to one: exact-case matches first, then present over
+/// dropped, then a table over a column for two-part names.
+fn pick_one(candidates: Vec<ObjectRow>, parts: &[&str], path: &str) -> Result<ObjectRow> {
+    if candidates.is_empty() {
+        bail!("nothing in the catalog matches {path:?}; run search_catalog or sync first");
+    }
+    let exact_case = |o: &ObjectRow| match parts {
+        [t] => o.table == *t,
+        [a, b] => (o.schema == *a && o.table == *b) || (o.table == *a && o.column == *b),
+        [a, b, c] => o.schema == *a && o.table == *b && o.column == *c,
+        _ => false,
+    };
+    let mut pool = candidates;
+    for filter in [
+        &exact_case as &dyn Fn(&ObjectRow) -> bool,
+        &|o: &ObjectRow| !o.dropped,
+        &|o: &ObjectRow| o.column.is_empty(),
+    ] {
+        if pool.len() > 1 && pool.iter().any(filter) {
+            pool.retain(filter);
+        }
+    }
+    if pool.len() == 1 {
+        return Ok(pool.remove(0));
+    }
+    let options: HashSet<String> = pool.iter().map(ObjectRow::reference).collect();
+    let mut options: Vec<_> = options.into_iter().collect();
+    options.sort();
+    bail!("{path:?} is ambiguous; use one of: {}", options.join(", "))
+}
+
+/// Turns free text into an FTS5 query of quoted prefix terms, joined by AND
+/// (or OR when `any`). Returns None when the text has no searchable word.
+pub fn fts_query(text: &str, any: bool) -> Option<String> {
+    let terms: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{}\"*", w.to_lowercase()))
+        .collect();
+    if terms.is_empty() {
+        return None;
+    }
+    Some(terms.join(if any { " OR " } else { " " }))
+}
+
+fn validate_source_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !ok {
+        bail!("source names use letters, digits, '_' or '-' (at most 64)");
+    }
+    Ok(())
+}
+
+fn non_empty<'a>(value: &'a str, what: &str) -> Result<&'a str> {
+    let value = value.trim();
+    if value.is_empty() {
+        bail!("{what} must not be empty");
+    }
+    Ok(value)
+}
+
+fn now(conn: &Connection) -> Result<String> {
+    Ok(
+        conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+fn collect<T, P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params, map)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Column, Table, TableKind};
+
+    fn column(name: &str, data_type: &str, ordinal: i64) -> Column {
+        Column {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable: true,
+            default: None,
+            ordinal,
+        }
+    }
+
+    fn table(name: &str, columns: &[&str]) -> Table {
+        Table {
+            schema: "main".into(),
+            name: name.into(),
+            kind: TableKind::Table,
+            columns: columns
+                .iter()
+                .enumerate()
+                .map(|(i, c)| column(c, "INTEGER", i as i64 + 1))
+                .collect(),
+            primary_key: vec!["id".into()],
+            row_estimate: None,
+        }
+    }
+
+    fn shop_snapshot() -> Snapshot {
+        Snapshot {
+            tables: vec![
+                table("customers", &["id", "email"]),
+                table("orders", &["id", "customer_id", "total_cents"]),
+            ],
+            foreign_keys: vec![ForeignKey {
+                name: "orders_customer".into(),
+                from_schema: "main".into(),
+                from_table: "orders".into(),
+                from_columns: vec!["customer_id".into()],
+                to_schema: "main".into(),
+                to_table: "customers".into(),
+                to_columns: vec!["id".into()],
+            }],
+        }
+    }
+
+    fn store_with_shop() -> (Store, i64) {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.add_source("shop", "sqlite", b"sealed").unwrap();
+        store.apply_snapshot(id, &shop_snapshot()).unwrap();
+        (store, id)
+    }
+
+    #[test]
+    fn source_names_are_unique_and_validated() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.add_source("shop", "sqlite", b"x").unwrap();
+        assert!(store.add_source("shop", "sqlite", b"x").is_err());
+        assert!(store.add_source("bad name", "sqlite", b"x").is_err());
+        assert!(store.add_source("a:b", "sqlite", b"x").is_err());
+        assert_eq!(store.source("shop").unwrap().unwrap().dsn_sealed, b"x");
+    }
+
+    #[test]
+    fn resync_keeps_descriptions_and_flags_dropped_objects() {
+        let (mut store, id) = store_with_shop();
+        let email = store.resolve(None, "customers.email").unwrap();
+        store
+            .set_description(email.id, "Login email", "ada")
+            .unwrap();
+        let orders = store.resolve(None, "orders").unwrap();
+        store
+            .add_note(orders.id, "Totals are in cents", "ada")
+            .unwrap();
+
+        // Same snapshot again: nothing added, nothing dropped, ids stable.
+        let report = store.apply_snapshot(id, &shop_snapshot()).unwrap();
+        assert_eq!((report.added, report.dropped), (0, 0));
+        assert_eq!(store.resolve(None, "customers.email").unwrap().id, email.id);
+
+        // Drop the orders table and the email column.
+        let mut smaller = shop_snapshot();
+        smaller.tables = vec![table("customers", &["id"])];
+        smaller.foreign_keys.clear();
+        let report = store.apply_snapshot(id, &smaller).unwrap();
+        assert_eq!(report.dropped, 5, "orders + 3 columns + email");
+        let email_again = store.resolve(None, "customers.email").unwrap();
+        assert!(email_again.dropped);
+        assert_eq!(
+            store.current_description(email.id).unwrap().unwrap().text,
+            "Login email"
+        );
+        assert!(store.search("cents", None, 10).unwrap().is_empty());
+
+        // Bring them back: the description and note are still attached.
+        let report = store.apply_snapshot(id, &shop_snapshot()).unwrap();
+        assert_eq!(report.restored, 5);
+        assert!(!store.resolve(None, "customers.email").unwrap().dropped);
+        assert!(
+            store
+                .search("cents", None, 10)
+                .unwrap()
+                .iter()
+                .any(|h| h.reference == "shop:main.orders")
+        );
+        let summary = &store.sources().unwrap()[0];
+        assert_eq!(
+            (summary.tables, summary.columns, summary.foreign_keys),
+            (2, 5, 1)
+        );
+        assert_eq!(summary.dropped_objects, 0);
+    }
+
+    #[test]
+    fn resolve_accepts_the_reference_forms() {
+        let (store, _) = store_with_shop();
+        let table = store.resolve(None, "orders").unwrap();
+        assert_eq!(table.reference(), "shop:main.orders");
+        assert_eq!(store.resolve(None, "main.orders").unwrap().id, table.id);
+        assert_eq!(
+            store.resolve(None, "shop:main.orders").unwrap().id,
+            table.id
+        );
+        assert_eq!(store.resolve(Some("shop"), "ORDERS").unwrap().id, table.id);
+        let col = store.resolve(None, "orders.customer_id").unwrap();
+        assert_eq!(col.kind, "column");
+        assert_eq!(
+            store.resolve(None, "main.orders.customer_id").unwrap().id,
+            col.id
+        );
+        assert_eq!(
+            store
+                .resolve_target(None, Some("orders"), Some("customer_id"))
+                .unwrap()
+                .id,
+            col.id
+        );
+        assert_eq!(store.resolve(None, "").unwrap().kind, "database");
+        assert!(store.resolve(None, "nope").is_err());
+        assert!(store.resolve(Some("other"), "orders").is_err());
+        assert!(store.resolve_table(None, "orders.customer_id").is_err());
+    }
+
+    #[test]
+    fn ambiguous_names_across_sources_are_rejected() {
+        let (mut store, _) = store_with_shop();
+        let other = store.add_source("archive", "sqlite", b"x").unwrap();
+        store.apply_snapshot(other, &shop_snapshot()).unwrap();
+        let err = store.resolve(None, "orders").unwrap_err().to_string();
+        assert!(err.contains("archive:main.orders") && err.contains("shop:main.orders"));
+        assert_eq!(
+            store.resolve(Some("archive"), "orders").unwrap().source,
+            "archive"
+        );
+    }
+
+    #[test]
+    fn proposals_wait_for_review() {
+        let (mut store, _) = store_with_shop();
+        let orders = store.resolve(None, "orders").unwrap();
+        let p1 = store
+            .propose_description(orders.id, "Customer purchases", "agent-1")
+            .unwrap();
+        assert!(store.current_description(orders.id).unwrap().is_none());
+        assert!(store.search("purchases", None, 5).unwrap().is_empty());
+        assert_eq!(store.pending_proposals().unwrap().len(), 1);
+
+        store.review(p1, true).unwrap();
+        assert_eq!(
+            store.current_description(orders.id).unwrap().unwrap().text,
+            "Customer purchases"
+        );
+        assert!(store.review(p1, false).is_err(), "already reviewed");
+        assert_eq!(
+            store.search("purchases", None, 5).unwrap()[0].reference,
+            "shop:main.orders"
+        );
+
+        let p2 = store
+            .propose_description(orders.id, "Wrong", "agent-2")
+            .unwrap();
+        store.review(p2, false).unwrap();
+        assert_eq!(
+            store.current_description(orders.id).unwrap().unwrap().text,
+            "Customer purchases"
+        );
+        assert!(store.pending_proposals().unwrap().is_empty());
+        assert!(store.review(999, true).is_err());
+    }
+
+    #[test]
+    fn search_ranks_names_and_matches_word_parts() {
+        let (mut store, _) = store_with_shop();
+        let email = store.resolve(None, "customers.email").unwrap();
+        store
+            .set_description(email.id, "Where receipts are sent", "ada")
+            .unwrap();
+
+        // A table outranks its own columns, whose short rows bm25 would favour.
+        assert_eq!(
+            store.search("orders", None, 10).unwrap()[0].reference,
+            "shop:main.orders"
+        );
+
+        let hits = store.search("customer", None, 10).unwrap();
+        assert_eq!(hits[0].reference, "shop:main.customers");
+        assert!(
+            hits.iter()
+                .any(|h| h.reference == "shop:main.orders.customer_id")
+        );
+
+        let hits = store.search("receipts", None, 10).unwrap();
+        assert_eq!(hits[0].reference, "shop:main.customers.email");
+        assert!(hits[0].snippet.contains("[receipts]"));
+
+        // No hit has every word, so any word may match.
+        assert!(!store.search("receipts zebra", None, 10).unwrap().is_empty());
+        assert!(store.search("\"*) -", None, 10).unwrap().is_empty());
+        assert!(
+            store
+                .search("orders", Some("elsewhere"), 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn glossary_links_and_lookup() {
+        let (mut store, _) = store_with_shop();
+        let orders = store.resolve(None, "orders").unwrap();
+        let total = store.resolve(None, "orders.total_cents").unwrap();
+        store
+            .glossary_upsert(
+                "GMV",
+                "Gross merchandise value: sum of order totals",
+                "ada",
+                &[orders.id, total.id],
+            )
+            .unwrap();
+        store
+            .glossary_upsert("Churn", "Customers who stopped ordering", "ada", &[])
+            .unwrap();
+
+        let exact = store.glossary_lookup("gmv", 5).unwrap();
+        assert_eq!(exact[0].match_kind, "exact");
+        assert_eq!(
+            exact[0].linked_objects,
+            ["shop:main.orders", "shop:main.orders.total_cents"]
+        );
+
+        let fuzzy = store.glossary_lookup("merchandise", 5).unwrap();
+        assert_eq!(
+            (fuzzy[0].term.as_str(), fuzzy[0].match_kind.as_str()),
+            ("GMV", "fuzzy")
+        );
+        assert_eq!(store.glossary_lookup("chur", 5).unwrap()[0].term, "Churn");
+        assert!(store.glossary_lookup("zebra", 5).unwrap().is_empty());
+
+        // Upsert updates the definition and keeps links.
+        store
+            .glossary_upsert("gmv", "Gross merchandise value", "bob", &[])
+            .unwrap();
+        let updated = &store.glossary_lookup("GMV", 5).unwrap()[0];
+        assert_eq!(updated.definition, "Gross merchandise value");
+        assert_eq!(updated.linked_objects.len(), 2);
+
+        // Linked terms make the table findable by the term.
+        assert!(
+            store
+                .search("gmv", None, 10)
+                .unwrap()
+                .iter()
+                .any(|h| h.reference == "shop:main.orders")
+        );
+    }
+
+    #[test]
+    fn describe_table_gathers_structure_and_meaning() {
+        let (mut store, _) = store_with_shop();
+        let orders = store.resolve(None, "orders").unwrap();
+        let customer_id = store.resolve(None, "orders.customer_id").unwrap();
+        store
+            .set_description(orders.id, "One row per checkout", "ada")
+            .unwrap();
+        store
+            .set_description(customer_id.id, "Buyer", "ada")
+            .unwrap();
+        store
+            .propose_description(customer_id.id, "The buyer", "agent")
+            .unwrap();
+        store
+            .add_note(customer_id.id, "Guest checkouts use customer 0", "ada")
+            .unwrap();
+        store
+            .add_sample_query(
+                orders.id,
+                "Orders per customer",
+                "SELECT customer_id, count(*) FROM orders GROUP BY 1",
+                "ada",
+                true,
+            )
+            .unwrap();
+
+        let d = store.describe_table(&orders).unwrap();
+        assert_eq!(d.description.unwrap().text, "One row per checkout");
+        assert_eq!(d.primary_key, ["id"]);
+        assert_eq!(d.columns[1].description.as_deref(), Some("Buyer"));
+        assert_eq!(d.foreign_keys_out[0].to, "main.customers");
+        assert!(d.foreign_keys_in.is_empty());
+        assert_eq!(
+            d.pending_proposals[0].reference,
+            "shop:main.orders.customer_id"
+        );
+        assert_eq!(d.notes[0].reference, "shop:main.orders.customer_id");
+        assert!(d.sample_queries[0].verified);
+
+        let customers = store.resolve(None, "customers").unwrap();
+        let d = store.describe_table(&customers).unwrap();
+        assert_eq!(d.foreign_keys_in[0].from, "main.orders");
+        assert!(store.describe_table(&customer_id).is_err());
+    }
+
+    #[test]
+    fn removing_a_source_removes_its_catalog() {
+        let (mut store, _) = store_with_shop();
+        assert!(store.remove_source("shop").unwrap());
+        assert!(!store.remove_source("shop").unwrap());
+        assert!(store.search("orders", None, 10).unwrap().is_empty());
+        assert!(store.sources().unwrap().is_empty());
+    }
+
+    #[test]
+    fn store_file_is_private_and_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data").join("schemacard.db");
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.add_source("shop", "sqlite", b"x").unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.source_names().unwrap(), ["shop"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn fts_query_quotes_every_word() {
+        assert_eq!(
+            fts_query("Order items!", false).unwrap(),
+            "\"order\"* \"items\"*"
+        );
+        assert_eq!(fts_query("a b", true).unwrap(), "\"a\"* OR \"b\"*");
+        assert!(fts_query("  ** ", false).is_none());
+    }
+}

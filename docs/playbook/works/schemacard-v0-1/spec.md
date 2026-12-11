@@ -40,7 +40,7 @@ Proposed by Claude, within the brief, not decided by the owner: `source add --ds
 
 | Unit | What | Check | Status |
 |------|------|-------|--------|
-| U1 | Store and crypto: catalog schema, sync apply, resolver, meaning, FTS search; AES-256-GCM key file | Unit tests in `store` and `crypto` | Pending |
+| U1 | Store and crypto: catalog schema, sync apply, resolver, meaning, FTS search; AES-256-GCM key file | Unit tests in `store` and `crypto` | Done |
 | U2 | SQLite driver, driver interface, sync of a source | Unit tests in `drivers::sqlite`, `drivers` | Pending |
 | U3 | Postgres driver | `tests/postgres.rs` against a real Postgres | Pending |
 | U4 | Join paths over foreign keys | Unit tests in `joinpath` | Pending |
