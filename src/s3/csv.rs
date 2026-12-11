@@ -80,6 +80,8 @@ pub fn infer(
 
     let header = has_header(&rows, width);
     let data: &[Vec<String>] = if header { &rows[1..] } else { &rows };
+    // Without a header the extra row read is data left out of the sample.
+    let more_rows = more_rows || data.len() > MAX_ROWS;
     let data = &data[..data.len().min(MAX_ROWS)];
     let names = column_names(header.then(|| rows[0].as_slice()), width);
     let columns = names
@@ -319,7 +321,12 @@ fn column_kind(values: &[&str]) -> Kind {
 /// `YYYY-MM-DD` with a real month and day.
 fn is_date(v: &str) -> bool {
     let b = v.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !(digits(0..4) && digits(5..7) && digits(8..10))
+    {
         return false;
     }
     let num = |r: std::ops::Range<usize>| v.get(r).and_then(|s| s.parse::<u32>().ok());
@@ -334,13 +341,15 @@ fn is_date(v: &str) -> bool {
         2 => 28,
         _ => return false,
     };
-    b[..4].iter().all(u8::is_ascii_digit) && (1..=days).contains(&d)
+    (1..=days).contains(&d)
 }
 
 /// A date, `T` or a space, `HH:MM[:SS[.fraction]]`, and an optional `Z` or
 /// `±HH:MM` offset.
 fn is_timestamp(v: &str) -> bool {
-    if v.len() < 16 || !is_date(&v[..10]) || !matches!(v.as_bytes()[10], b'T' | b' ') {
+    // `get` and not `[..10]`: byte 10 may fall inside a character.
+    if v.len() < 16 || !v.get(..10).is_some_and(is_date) || !matches!(v.as_bytes()[10], b'T' | b' ')
+    {
         return false;
     }
     let rest = &v[11..];
@@ -536,6 +545,20 @@ mod tests {
     }
 
     #[test]
+    fn a_headerless_file_one_row_over_the_sample_is_not_whole() {
+        let mut text = String::new();
+        for i in 0..=MAX_ROWS {
+            text.push_str(&format!("{i}\n"));
+        }
+        let s = schema(&text);
+        assert!(!s.header);
+        assert_eq!((s.sampled_rows, s.whole_file), (MAX_ROWS, false));
+        // Exactly the sample: the whole file.
+        let s = schema(&text[..text.rfind(&format!("{MAX_ROWS}\n")).unwrap()]);
+        assert_eq!((s.sampled_rows, s.whole_file), (MAX_ROWS, true));
+    }
+
+    #[test]
     fn refusals() {
         assert!(infer(b"\xff\xfe,x\n", false, false, false, 10).is_err());
         assert!(
@@ -569,6 +592,11 @@ mod tests {
             ("2024-01-01 25:00", Kind::Text),
             ("99999999999999999999", Kind::Text),
             ("True", Kind::Boolean),
+            ("2024-+1-+5", Kind::Text),
+            ("+024-01-05", Kind::Text),
+            // Byte 10 inside 'ó': must not panic.
+            ("Descripción larga", Kind::Text),
+            ("2024-01-0ó 10:00", Kind::Text),
         ] {
             assert_eq!(Kind::of(v), k, "{v}");
         }

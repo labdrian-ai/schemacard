@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use serde_json::json;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -108,7 +108,17 @@ pub async fn snapshot(client: Arc<S3Client>) -> Result<Snapshot> {
         let permits = Arc::clone(&permits);
         reads.spawn(async move {
             let _permit = permits.acquire_owned().await;
-            let read = read_file(&client, &object, format).await;
+            // A read of its own, so a panic (in the Parquet decoder, say)
+            // marks this file unreadable instead of failing the sync.
+            let one = object.clone();
+            let read =
+                match tokio::spawn(async move { read_file(&client, &one, format).await }).await {
+                    Ok(read) => read,
+                    Err(e) if e.is_panic() => Err(anyhow!(
+                        "the file could not be read: the reader failed on it"
+                    )),
+                    Err(e) => Err(anyhow!("the file could not be read: {e}")),
+                };
             (object, format, read)
         });
     }

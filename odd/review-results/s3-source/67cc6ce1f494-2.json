@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "75ea860e84e907dcc6e1adba27630c8127f47334",
+    "head": "67cc6ce1f494ca4f3c0a2b213b19908b868b7cfa",
+    "diff_sha256": "1d121b9e25b4edc12b269816ee916a49ebcba805361d56091f425a93dc57ef44",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/s3-source/spec.md",
+      "odd/review-results/s3-source/75ea860e84e9-1.sweep.json",
+      "odd/review-results/s3-source/75ea860e84e9-2.json",
+      "src/cli.rs",
+      "src/dbt.rs",
+      "src/drivers/mod.rs",
+      "src/drivers/postgres.rs",
+      "src/drivers/s3.rs",
+      "src/drivers/sqlite.rs",
+      "src/model.rs",
+      "src/s3/csv.rs",
+      "src/s3/mod.rs",
+      "src/s3/parquet.rs",
+      "src/s3/sigv4.rs",
+      "src/store.rs",
+      "src/sync.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "75ea860e84e907dcc6e1adba27630c8127f47334",
+      "head": "67cc6ce1f494ca4f3c0a2b213b19908b868b7cfa",
+      "diff_sha256": "1d121b9e25b4edc12b269816ee916a49ebcba805361d56091f425a93dc57ef44"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/README.md",
+        "docs/playbook/works/s3-source/spec.md",
+        "odd/review-results/s3-source/75ea860e84e9-1.sweep.json",
+        "odd/review-results/s3-source/75ea860e84e9-2.json",
+        "src/cli.rs",
+        "src/dbt.rs",
+        "src/drivers/mod.rs",
+        "src/drivers/postgres.rs",
+        "src/drivers/s3.rs",
+        "src/drivers/sqlite.rs",
+        "src/model.rs",
+        "src/s3/csv.rs",
+        "src/s3/mod.rs",
+        "src/s3/parquet.rs",
+        "src/s3/sigv4.rs",
+        "src/store.rs",
+        "src/sync.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/s3/csv.rs:343",
+        "severity": "CRITICAL",
+        "claim": "is_timestamp slices `&v[..10]` on a byte index. When a CSV value is at least 16 bytes long and byte 10 falls inside a multi-byte UTF-8 character, this panics. Example: the cell or header \"Descripción larga\", where 'ó' takes bytes 9-10. The value gets there because Kind::of calls is_timestamp for every non-numeric value that is not a date (csv.rs:294), on header cells (has_header, csv.rs:201) and on data cells (column_kind). The panic happens inside the spawned read task. In snapshot, `let (object, format, read) = done?;` (drivers/s3.rs:118) turns the JoinError into an error for the whole sync. So one CSV with ordinary accented text makes every sync of that S3 source fail, and nothing is catalogued. Decision s3-source-10 says an unreadable file keeps its table with an error property.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "created path src/s3/csv.rs:343 `if v.len() < 16 || !is_date(&v[..10]) || ...` (str indexing panics off a char boundary)",
+          "created path src/s3/csv.rs:263-297 Kind::of reaches is_timestamp for any non-empty, non-bool, non-numeric, non-date value",
+          "created path src/drivers/s3.rs:117-118 `while let Some(done) = reads.join_next().await { let (object, format, read) = done?;`",
+          "docs/playbook/works/s3-source/decisions.md:16 s3-source-10: an object that cannot be read keeps its table, with its error as a property"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/s3.rs:117-118",
+        "severity": "WARNING",
+        "claim": "A panic in any per-file read aborts the whole source sync instead of marking that one file unreadable. This covers F1, any other panic in csv inference, and a panic inside the parquet crate's footer decode (ParquetMetaDataReader::decode_metadata) on a hostile or corrupt footer. The cause is the `?` on the JoinError. Mapping JoinError::is_panic to a per-file `error` property would keep the documented unreadable-file behaviour, and one bad object could no longer block cataloguing of the whole prefix.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "created path src/drivers/s3.rs:118 `done?`",
+          "docs/playbook/works/s3-source/decisions.md:16 s3-source-10"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/s3/csv.rs:63-83",
+        "severity": "WARNING",
+        "claim": "Off-by-one when a headerless CSV has exactly MAX_ROWS+1 (10 001) data rows and fits in the head. The loop pushes up to MAX_ROWS+1 records and sets more_rows only on a further record, so more_rows stays false. With header=false, `data` is then cut to MAX_ROWS. whole_file is true, so the driver stores row_estimate 10 000 for a 10 001-row file. The stats text also says \"the whole file, 10000 rows\", though one row was never sampled.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "created path src/s3/csv.rs:66-70 `if rows.len() > MAX_ROWS { more_rows = true; break; } rows.push(...)`",
+          "created path src/s3/csv.rs:83 `let data = &data[..data.len().min(MAX_ROWS)];`",
+          "created path src/s3/csv.rs:110 `whole_file: !cut && !more_rows`",
+          "created path src/drivers/s3.rs:256 `row_count: file.whole_file.then_some(file.sampled_rows as i64)`"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/s3/parquet.rs:304-321",
+        "severity": "WARNING",
+        "claim": "min_max ignores whether a Parquet min/max is exact (Statistics max_is_exact/min_is_exact). Writers that truncate byte-array statistics (parquet-rs does this by default for long values) store a truncated, incremented max that is not a real value. It is stored and shown as the column's `max`, and a truncated prefix as `min`, with nothing marking them as bounds.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "created path src/s3/parquet.rs:321 `Statistics::ByteArray(s) => (text(s.min_opt()?.data())?, text(s.max_opt()?.data())?)`"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/cli.rs:1179-1228",
+        "severity": "WARNING",
+        "claim": "The new property_text sanitizes property values because they hold untrusted text. In the same print_table, the table reference (the S3 object key) and column names (CSV header cells, Parquet field names) still go to the terminal raw, through `outln!(\"{} ({}){flag}\", d.reference, ...)` and `outln!(\"  {:<24} ...\", c.name, ...)`. A CSV header cell with ESC sequences therefore reaches the terminal. property_text also replaces only control characters. The existing `shown` helper (cli.rs:968) also strips format characters such as bidi overrides, so property values from files can still reorder the displayed text. The printing code existed before, but this change adds a new source of attacker-controlled names.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "diff hunk src/cli.rs @@ -1162,6 +1176,19 @@ property_text maps only c.is_control()",
+          "src/cli.rs:968-978 shown() also strips is_format characters",
+          "src/cli.rs:1194 and 1219 print d.reference and c.name unsanitized",
+          "created path src/s3/csv.rs:220-236 column names taken verbatim (trimmed) from the header row"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/s3/csv.rs:325-337",
+        "severity": "SUGGESTION",
+        "claim": "is_date checks that the year is all digits but parses month and day with `parse::<u32>()`, which accepts a leading '+'. So \"2024-+1-+5\" is typed `date`, and its text then feeds min/max as if it were an ISO date.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "created path src/s3/csv.rs:325 `v.get(r).and_then(|s| s.parse::<u32>().ok())`",
+          "created path src/s3/csv.rs:337 only b[..4] is checked for ASCII digits"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/drivers/s3.rs:91-95",
+        "severity": "SUGGESTION",
+        "claim": "Decision s3-source-6 says other objects are counted and skipped. snapshot drops them with no count, and the sync report has no field for them, so a prefix of mostly unsupported files shows nothing about what was skipped.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "created path src/drivers/s3.rs:91-95 filter_map drops non-matching keys with no count",
+          "docs/playbook/works/s3-source/decisions.md:12 'other objects are counted and skipped'"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/963805169271/scratchpad/u2.diff for every changed path (Cargo.lock additions, Cargo.toml, docs, review records, cli, dbt, drivers/mod, postgres, sqlite, model, s3/mod, sigv4, store, sync)",
+      "Read the head files /home/labdrian/schemacard-worktrees/review-67cc6ce1f494/src/drivers/s3.rs, src/s3/parquet.rs and src/s3/csv.rs (lines 1-459)",
+      "Checked the footer arithmetic in read_parquet: the size<12 guard, first=min(first_read,size), the exact-length check on the returned range, len+TAIL+4<=size, and the second-range start. No out-of-bounds slice found.",
+      "Checked the CSV gzip cut handling (inflate keeps at most MAX_HEAD, complete_lines cuts at the last newline before the UTF-8 check) and the zone slicing in is_timestamp (ASCII-anchored, safe). Only `&v[..10]` can panic (F1).",
+      "Checked the Parquet min/max gating for unsigned, decimal, float16, INT96 and fixed-length types. Folding of text by byte order matches Parquet's unsigned byte order for UTF8.",
+      "Checked the store: migration 5 is an additive TEXT column. INSERT and UPDATE both write properties, so a re-sync replaces them. describe_table reads properties back with a lenient parse. SyncReport.unreadable counts tables with an `error` key.",
+      "Grep of src/s3/client.rs get_range: len==0 returns empty, and error messages quote keys with {:?}",
+      "Grep of Cargo.toml: no panic=abort profile, so panics in tasks become JoinError",
+      "Read decisions.md s3-source-6 to -10",
+      "Not run: cargo build, cargo test, cargo clippy (the reviewer contract forbids running anything)"
+    ]
+  }
+}

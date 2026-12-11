@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "67cc6ce1f494ca4f3c0a2b213b19908b868b7cfa",
+    "head": "06a348f5a60d97f390ad7a347a60846496b02fdd",
+    "diff_sha256": "112871e1287e3ac95916847014c07961f5d46c2fbfe7dd5ba551c643d24975d2",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/s3-source/decisions.md",
+      "docs/playbook/works/s3-source/spec.md",
+      "odd/review-results/s3-source/67cc6ce1f494-1.sweep.json",
+      "tests/s3_live.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "67cc6ce1f494ca4f3c0a2b213b19908b868b7cfa",
+      "head": "06a348f5a60d97f390ad7a347a60846496b02fdd",
+      "diff_sha256": "112871e1287e3ac95916847014c07961f5d46c2fbfe7dd5ba551c643d24975d2"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "docs/playbook/README.md",
+        "docs/playbook/works/s3-source/decisions.md",
+        "docs/playbook/works/s3-source/spec.md",
+        "odd/review-results/s3-source/67cc6ce1f494-1.sweep.json",
+        "tests/s3_live.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".github/workflows/ci.yml:94-97",
+        "severity": "WARNING",
+        "claim": "The new s3 job runs a third-party image by the floating tag cgr.dev/chainguard/minio:latest, with no version or digest pin. Every CI run can pull a different MinIO build. An upstream change, such as a new entrypoint, a different user, other S3 error codes or a removed tag, can turn CI red or change what the live tests prove, with no change in this repository. decisions.md s3-source-12 records only the release seen 'when checked' (2026-12-10). The impact is limited: the workflow has permissions contents:read and no secrets, and the port is bound to 127.0.0.1.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/ci.yml:97 'cgr.dev/chainguard/minio:latest server /data'",
+          "docs/playbook/works/s3-source/decisions.md s3-source-12 'release 2026-12-10 when checked'"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".github/workflows/ci.yml:107-110",
+        "severity": "SUGGESTION",
+        "claim": "The step 'Static musl build' and the job comment say the static binary is built 'as release.yml builds it'. The step only runs cargo build and ls -l. It does not check that the binary is static (release.yml:100-103 fails on 'dynamically linked' via file) and does not run it (release.yml:95 runs --version). A new dependency that links a shared C library would pass this CI job and would only be caught at release time.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/ci.yml:108-110",
+          ".github/workflows/release.yml:94-104"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "tests/s3_live.rs:333-412",
+        "severity": "SUGGESTION",
+        "claim": "The live test only partly covers the spec's check ('sync a bucket of Parquet, CSV, gzip CSV and TSV files; describe and search them'). The TSV file shop/products.tsv is uploaded and counted, but it is never described, so live TSV delimiter and type inference is not asserted. Search is checked only for order_items.parquet. The dropped step asserts only the counts (tables 4, dropped 3). Unlike the mocked test in src/sync.rs:113-117, it never checks that products.tsv is the table flagged dropped.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "docs/playbook/works/s3-source/spec.md:45",
+          "tests/s3_live.rs:236",
+          "tests/s3_live.rs:408-411",
+          "src/sync.rs:113-117"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "tests/s3_live.rs:219-225",
+        "severity": "SUGGESTION",
+        "claim": "Each test makes a bucket named sc-live-{unix nanos} and never deletes it. The two #[tokio::test] functions run in parallel threads of one process, so a collision is theoretically possible but very unlikely. The CI MinIO uses tmpfs, so CI is unaffected. Against a persistent local MinIO, or a real S3 account given through the env vars, every run leaves 2 buckets and 7 objects behind each.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/s3_live.rs:224",
+          "tests/s3_live.rs:336",
+          "tests/s3_live.rs:417"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/963805169271/scratchpad/u3.diff",
+      "Read ci.yml at head: the check, msrv and tls jobs are unchanged; the only change is the added s3 job",
+      "Compared ci.yml lines 105-110 with release.yml lines 77-119 (musl tools, build, static check)",
+      "tests/s3_live.rs: server() panics when SCHEMACARD_TEST_S3_REQUIRED is set to anything but '0' and the endpoint or keys are missing. CI sets REQUIRED=1 and all three vars, so the tests fail rather than skip in CI",
+      "Checked that the sigv4 items the test uses (sign, hex, uri_encode, amz_date, Request, Credentials) are pub in src/s3/sigv4.rs, and that canonical_uri is taken as already percent-encoded, which matches url.path() for 'gift cards.csv'",
+      "Checked src/sync.rs: dropped counts the table and its columns, so the live assertion (4,3) for removing a 2-column TSV is consistent with the mocked test",
+      "Checked that the error strings 'rejected the credentials', 'does not exist' and 'access denied' exist in src/s3/client.rs",
+      "Ordering: search hits are checked with any(); column assertions index by position, and the mocked tests use the same convention",
+      "Nothing was run: no cargo, docker or CI"
+    ]
+  }
+}

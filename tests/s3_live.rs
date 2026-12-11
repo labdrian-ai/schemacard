@@ -5,7 +5,9 @@
 //!
 //! The driver only reads. To have something to read, each test makes its
 //! own bucket and uploads the fixtures with a signed PUT (and removes one
-//! with a signed DELETE) that lives here, in the test code alone.
+//! with a signed DELETE) that lives here, in the test code alone. The
+//! buckets (`sc-live-<nanoseconds>`) are left behind: CI's MinIO keeps its
+//! data in memory; against a lasting server, remove them by hand.
 
 use std::sync::{Arc, Mutex};
 
@@ -39,11 +41,13 @@ fn server() -> Option<Server> {
                 session_token: None,
             },
         }),
-        _ if set("SCHEMACARD_TEST_S3_REQUIRED").is_some_and(|v| v != "0") => panic!(
-            "SCHEMACARD_TEST_S3_ENDPOINT, _ACCESS_KEY and _SECRET_KEY must be set"
-        ),
+        _ if set("SCHEMACARD_TEST_S3_REQUIRED").is_some_and(|v| v != "0") => {
+            panic!("SCHEMACARD_TEST_S3_ENDPOINT, _ACCESS_KEY and _SECRET_KEY must be set")
+        }
         _ => {
-            eprintln!("skipped: SCHEMACARD_TEST_S3_ENDPOINT, _ACCESS_KEY or _SECRET_KEY is not set");
+            eprintln!(
+                "skipped: SCHEMACARD_TEST_S3_ENDPOINT, _ACCESS_KEY or _SECRET_KEY is not set"
+            );
             None
         }
     }
@@ -117,10 +121,18 @@ impl Server {
         .await;
         self.put(&bucket, "shop/archive/2025/orders.csv.gz", orders_gz())
             .await;
-        self.put(&bucket, "shop/products.tsv", b"sku\tprice\nA-1\t9.5\n".to_vec())
-            .await;
-        self.put(&bucket, "shop/gift cards.csv", b"code;amount\nX1;25\n".to_vec())
-            .await;
+        self.put(
+            &bucket,
+            "shop/products.tsv",
+            b"sku\tprice\nA-1\t9.5\n".to_vec(),
+        )
+        .await;
+        self.put(
+            &bucket,
+            "shop/gift cards.csv",
+            b"code;amount\nX1;25\n".to_vec(),
+        )
+        .await;
         self.put(&bucket, "shop/readme.txt", b"not a table".to_vec())
             .await;
         self.put(&bucket, "other/elsewhere.csv", b"a\n1\n".to_vec())
@@ -243,7 +255,10 @@ async fn syncs_a_bucket_and_serves_it_over_mcp() {
     .await;
     assert_eq!(items["ref"], format!("lake:{bucket}.order_items.parquet"));
     assert_eq!(items["row_estimate"], 3);
-    assert_eq!(items["properties"]["object_key"], "shop/order_items.parquet");
+    assert_eq!(
+        items["properties"]["object_key"],
+        "shop/order_items.parquet"
+    );
     assert_eq!(items["properties"]["format"], "parquet");
     assert!(items["properties"]["size"].as_u64().unwrap() > 0);
     assert_eq!(items["columns"][0]["data_type"], "bigint");
@@ -268,8 +283,20 @@ async fn syncs_a_bucket_and_serves_it_over_mcp() {
     assert_eq!(orders["properties"]["format"], "csv.gz");
     assert_eq!(orders["columns"][2]["data_type"], "timestamp");
 
-    let gift = call(&client, "describe_table", json!({"table": "gift cards.csv"})).await;
+    let gift = call(
+        &client,
+        "describe_table",
+        json!({"table": "gift cards.csv"}),
+    )
+    .await;
     assert_eq!(gift["columns"][1]["data_type"], "integer");
+    assert_eq!(gift["properties"]["delimiter"], ";");
+
+    let products = call(&client, "describe_table", json!({"table": "products.tsv"})).await;
+    assert_eq!(products["properties"]["format"], "tsv");
+    assert_eq!(products["properties"]["delimiter"], "\t");
+    assert_eq!(products["columns"][0]["name"], "sku");
+    assert_eq!(products["columns"][1]["data_type"], "float");
 
     let hits = call(&client, "search_catalog", json!({"query": "order_items"})).await;
     assert!(
@@ -293,6 +320,10 @@ async fn syncs_a_bucket_and_serves_it_over_mcp() {
         .await
         .unwrap();
     assert_eq!((third.tables, third.dropped), (4, 3));
+    let gone = call(&client, "describe_table", json!({"table": "products.tsv"})).await;
+    assert_eq!(gone["dropped"], true);
+    let kept = call(&client, "describe_table", json!({"table": "customers.csv"})).await;
+    assert!(kept.get("dropped").is_none_or(|d| d == false));
 }
 
 #[tokio::test]

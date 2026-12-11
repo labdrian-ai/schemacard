@@ -74,7 +74,8 @@ jobs:
 
   # The live S3 tests against MinIO, and the static musl build of the binary
   # with the S3 dependencies (as release.yml builds it). The MinIO image is
-  # Chainguard's build: minio/minio is no longer published on Docker Hub.
+  # Chainguard's build, pinned by digest (MinIO RELEASE.2026-12-10): minio/minio
+  # is no longer published on Docker Hub.
   # The tests make their own bucket and files.
   s3:
     runs-on: ubuntu-latest
@@ -94,7 +95,7 @@ jobs:
           docker run -d --name minio --tmpfs /data -p 127.0.0.1:9000:9000 \
             -e MINIO_ROOT_USER="$SCHEMACARD_TEST_S3_ACCESS_KEY" \
             -e MINIO_ROOT_PASSWORD="$SCHEMACARD_TEST_S3_SECRET_KEY" \
-            cgr.dev/chainguard/minio:latest server /data
+            cgr.dev/chainguard/minio@sha256:1d62b9f15204c202bb495aab15a1ab9e07b436cb14a9b31fc2934efe36166bfe server /data
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:9000/minio/health/live; then exit 0; fi
             sleep 1
@@ -107,4 +108,9 @@ jobs:
       - name: Static musl build
         run: |
           cargo build --release --locked --target x86_64-unknown-linux-musl
-          ls -l target/x86_64-unknown-linux-musl/release/schemacard
+          bin=target/x86_64-unknown-linux-musl/release/schemacard
+          "$bin" --version
+          ls -l "$bin"
+          info=$(file "$bin")
+          echo "$info"
+          case "$info" in *"dynamically linked"*) echo "not static" >&2; exit 1 ;; esac

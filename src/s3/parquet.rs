@@ -318,7 +318,12 @@ fn min_max(stats: &Statistics) -> Option<(Stat, Stat)> {
         Statistics::Int64(s) => (Stat::Int(*s.min_opt()?), Stat::Int(*s.max_opt()?)),
         Statistics::Float(s) => float_pair(f64::from(*s.min_opt()?), f64::from(*s.max_opt()?))?,
         Statistics::Double(s) => float_pair(*s.min_opt()?, *s.max_opt()?)?,
-        Statistics::ByteArray(s) => (text(s.min_opt()?.data())?, text(s.max_opt()?.data())?),
+        // Writers may truncate text bounds (a prefix as min, an incremented
+        // prefix as max); only bounds marked exact are real values. Files
+        // older than that flag read as inexact, so they show none.
+        Statistics::ByteArray(s) if s.min_is_exact() && s.max_is_exact() => {
+            (text(s.min_opt()?.data())?, text(s.max_opt()?.data())?)
+        }
         _ => return None,
     })
 }
@@ -530,6 +535,45 @@ pub mod tests {
         assert_eq!(props("price")["null_count"], json!(0));
         // Nested fields carry no statistics.
         assert!(props("address").is_empty());
+    }
+
+    /// One text column with `values`, statistics truncated to `truncate`.
+    fn names(values: &[&str], truncate: Option<usize>) -> Vec<u8> {
+        let schema = parse_message_type("message t { required binary name (STRING); }").unwrap();
+        let props = WriterProperties::builder()
+            .set_statistics_truncate_length(truncate)
+            .build();
+        let mut out = Vec::new();
+        let mut writer =
+            SerializedFileWriter::new(&mut out, Arc::new(schema), Arc::new(props)).unwrap();
+        let mut rg = writer.next_row_group().unwrap();
+        let mut col = rg.next_column().unwrap().unwrap();
+        let vals: Vec<ByteArray> = values.iter().map(|v| ByteArray::from(*v)).collect();
+        col.typed::<ByteArrayType>()
+            .write_batch(&vals, None, None)
+            .unwrap();
+        col.close().unwrap();
+        rg.close().unwrap();
+        writer.close().unwrap();
+        out
+    }
+
+    #[test]
+    fn truncated_text_bounds_are_not_shown_as_values() {
+        let values = ["acme anvil deluxe", "acme rocket skates"];
+        let exact = read_file(&names(&values, None)).unwrap();
+        assert_eq!(
+            exact.columns[0].properties["min"],
+            json!("acme anvil deluxe")
+        );
+        // Truncated to 4 bytes the writer stores "acme" and "acmf": bounds, not values.
+        let cut = read_file(&names(&values, Some(4))).unwrap();
+        let props = &cut.columns[0].properties;
+        assert!(
+            !props.contains_key("min") && !props.contains_key("max"),
+            "{props:?}"
+        );
+        assert_eq!(props["null_count"], json!(0));
     }
 
     #[test]

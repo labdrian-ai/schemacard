@@ -1178,20 +1178,21 @@ fn read_secret_line(input: &mut impl BufRead, what: &str) -> Result<String> {
 
 /// A property as text: strings without quotes, anything else as JSON.
 /// Properties hold text read from files and object keys, so control
-/// characters are shown as '?' and never reach the terminal.
+/// characters and format characters are shown as spaces ([`shown`]) and
+/// never reach the terminal.
 fn property_text(value: &serde_json::Value) -> String {
-    let text = match value {
-        serde_json::Value::String(s) => s.clone(),
-        other => other.to_string(),
-    };
-    text.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
+    match value {
+        serde_json::Value::String(s) => shown(s),
+        other => shown(&other.to_string()),
+    }
 }
 
+/// Table and column names come from the source; for S3 they are object keys
+/// and CSV header cells anyone with write access to the bucket chooses, so
+/// they are printed through [`shown`] too.
 fn print_table(d: &crate::store::TableDescription) -> Result<()> {
     let flag = if d.dropped { " [dropped]" } else { "" };
-    outln!("{} ({}){flag}", d.reference, d.kind);
+    outln!("{} ({}){flag}", shown(&d.reference), d.kind);
     if let Some(rows) = d.row_estimate {
         outln!("~{rows} rows");
     }
@@ -1199,7 +1200,7 @@ fn print_table(d: &crate::store::TableDescription) -> Result<()> {
         outln!("{}", desc.text);
     }
     for (key, value) in d.properties.iter().flatten() {
-        outln!("{key}: {}", property_text(value));
+        outln!("{}: {}", shown(key), property_text(value));
     }
     outln!("");
     for c in &d.columns {
@@ -1216,14 +1217,19 @@ fn print_table(d: &crate::store::TableDescription) -> Result<()> {
         if c.dropped {
             tags.push("dropped".to_string());
         }
-        outln!("  {:<24} {:<18} {}", c.name, c.data_type, tags.join(", "));
+        outln!(
+            "  {:<24} {:<18} {}",
+            shown(&c.name),
+            shown(&c.data_type),
+            tags.join(", ")
+        );
         if let Some(desc) = &c.description {
             outln!("  {:<24} {desc}", "");
         }
         if let Some(props) = c.properties.as_ref().filter(|p| !p.is_empty()) {
             let shown: Vec<String> = props
                 .iter()
-                .map(|(k, v)| format!("{k}={}", property_text(v)))
+                .map(|(k, v)| format!("{}={}", shown(k), property_text(v)))
                 .collect();
             outln!("  {:<24} {}", "", shown.join(" "));
         }
