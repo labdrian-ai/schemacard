@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "5e2805b42b55e14131fe8d7a7f85338e1f78adbd",
+    "head": "aa21d747631d211e0171cf7222d4bf6b038fde9d",
+    "diff_sha256": "a807a8f1b286388a6f585f8ab83c180bb4956ec6700ed01119e62b3a504593c1",
+    "paths": [
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml",
+      "README.md",
+      "docs/playbook/README.md",
+      "docs/playbook/works/release-v0-3/spec.md",
+      "odd/review-results/release-v0-3/5e2805b42b55-1.sweep.json",
+      "odd/review-results/release-v0-3/5e2805b42b55-2.exempt.json"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "5e2805b42b55e14131fe8d7a7f85338e1f78adbd",
+      "head": "aa21d747631d211e0171cf7222d4bf6b038fde9d",
+      "diff_sha256": "a807a8f1b286388a6f585f8ab83c180bb4956ec6700ed01119e62b3a504593c1"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "Cargo.toml",
+        "README.md",
+        "docs/playbook/README.md",
+        "docs/playbook/works/release-v0-3/spec.md",
+        "odd/review-results/release-v0-3/5e2805b42b55-1.sweep.json",
+        "odd/review-results/release-v0-3/5e2805b42b55-2.exempt.json"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the diff file /tmp/claude-1000/s/963805169271/scratchpad/v03.diff (all 8 changed paths) and the head worktree /home/labdrian/schemacard-worktrees/review-aa21d747631d.",
+      "Tag/version match: .github/workflows/release.yml:38-44 takes the first '^version = ' line of Cargo.toml, which is Cargo.toml:3 version = \"0.3.0\", and checks that the tag is v0.3.0. Cargo.lock has the schemacard package at 0.3.0, so cargo build --locked at release.yml:81 is consistent.",
+      "Notes extraction: scripts/changelog-section.sh:12-17 matches lines that start with '## [0.3.0]' (CHANGELOG.md:7) and stops at the next '## [' (CHANGELOG.md:27) or at a link-reference line. The empty '## [Unreleased]' at CHANGELOG.md:5 comes before the match, so the extracted text is lines 9-25 (Added, Changed, Fixed) and is not empty. Traced by reading the script; I did not run it.",
+      "Compare links at CHANGELOG.md:57-60: Unreleased is v0.3.0...HEAD and 0.3.0 is v0.2.0...v0.3.0. They are well formed and the script ignores them.",
+      "Store claim: src/store.rs:27-33 MIGRATIONS has 5 entries (1, repos 2, links 3, relations 4, object properties 5), and SCHEMA_VERSION = MIGRATIONS.len() (src/store.rs:38). The open check at src/store.rs:385-391 refuses a store whose user_version is above SCHEMA_VERSION and migrates one that is below it. This matches 'schema version 5 (repositories and links, dbt relations, object properties)'. That 0.2.0 has the same refusal check is inferred and not verified: base-version source was not inspected.",
+      "Features in the notes: every MCP tool name in CHANGELOG.md:12-15 (list_repos, clone_repo, list_repo_folder, read_repo_file, search_repo_code, mark_repo_studied, set_docs_folder, list_docs, read_doc, list_pull_requests, read_pull_request, list_issues, read_issue, list_ci_runs, read_ci_run, link_code) exists as a handler in src/mcp.rs:384-732.",
+      "README asset names: README.md:23-27 and :30-31 use schemacard-v0.3.0-<target>.tar.gz/.zip. This matches release.yml:90 name=\"schemacard-v$VERSION-$TARGET\", the archive formats at :121-124 and the five matrix targets at :61-66. The download URL uses the tag v0.3.0, which matches the tag the release.yml version job requires. A search of the worktree found no stale v0.2.0 asset name or install reference.",
+      "The spec items at docs/playbook/works/release-v0-3/spec.md:13-15 (version bump, Unreleased becomes 0.3.0 under an empty Unreleased heading, the schema-5 and back-up notice) are met by the CHANGELOG and the Cargo files. The tap formula is U2 and is outside this diff.",
+      "The odd/review-results files were treated as records. Both are bound to the earlier commit 903926e..5e2805b."
+    ]
+  }
+}
