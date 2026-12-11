@@ -87,9 +87,10 @@ impl S3Config {
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
             if !PARAMS.contains(&k) {
+                // The name is not repeated: after a value holding a raw '&'
+                // it is the tail of that value, perhaps of the secret.
                 bail!(
-                    "unknown s3 URL parameter {:?}; known: {}",
-                    truncate(k),
+                    "the s3 URL has an unknown parameter (known: {}); write '&' inside a value as %26",
                     PARAMS.join(", ")
                 );
             }
@@ -131,10 +132,18 @@ impl S3Config {
         let addressing = match get("addressing") {
             Some("path") => Addressing::Path,
             Some("virtual") => Addressing::Virtual,
-            None if custom => Addressing::Path,
+            // A bucket name with '.' makes a host that a wildcard TLS
+            // certificate (*.s3.region.amazonaws.com) does not cover.
+            None if custom || bucket.contains('.') => Addressing::Path,
             None => Addressing::Virtual,
             Some(_) => bail!("addressing must be path or virtual"),
         };
+        if addressing == Addressing::Virtual && bucket.contains('.') && endpoint.scheme() == "https"
+        {
+            bail!(
+                "a bucket name with '.' cannot be reached virtual-hosted over https (the endpoint's certificate does not cover it); use addressing=path"
+            );
+        }
         if addressing == Addressing::Virtual && endpoint.host_str().is_some_and(is_ip) {
             bail!(
                 "virtual-hosted addressing needs a host name, not an IP address; use addressing=path"
@@ -276,10 +285,6 @@ fn decode(s: &str, what: &str) -> Result<String> {
     String::from_utf8(out).map_err(|_| anyhow!("{what} is not UTF-8 once decoded"))
 }
 
-fn truncate(s: &str) -> String {
-    s.chars().take(40).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +339,16 @@ mod tests {
     }
 
     #[test]
+    fn a_bucket_with_dots_defaults_to_path_style() {
+        let c = S3Config::parse("s3://acme.lake?anonymous=true").unwrap();
+        assert_eq!(c.addressing, Addressing::Path);
+        assert_eq!(
+            c.bucket_url().as_str(),
+            "https://s3.us-east-1.amazonaws.com/acme.lake"
+        );
+    }
+
+    #[test]
     fn plain_http_needs_the_flag() {
         let err = S3Config::parse(&format!("s3://lake?endpoint=http://minio:9000&{KEYS}"))
             .unwrap_err()
@@ -365,6 +380,14 @@ mod tests {
             ("s3://lake?anonymous=yes", "true or false"),
             ("s3://lake?anonymous=true&anonymous=true", "twice"),
             ("s3://lake?anonymous=true&color=red", "unknown"),
+            (
+                "s3://lake?access_key_id=A&secret_access_key=abc&SEKRITTAIL",
+                "%26",
+            ),
+            (
+                "s3://my.lake?anonymous=true&addressing=virtual",
+                "addressing=path",
+            ),
             ("s3://lake?anonymous=true&addressing=dns", "path or virtual"),
             ("s3://lake?anonymous=true&region=us east", "region"),
             ("s3://lake?anonymous=true&endpoint=ftp://h", "https://"),

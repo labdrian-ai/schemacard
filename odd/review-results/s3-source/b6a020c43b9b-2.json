@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "4beccbdf431b737a61f85a7fc470e46331c107c2",
+    "head": "b6a020c43b9b276cbb48193c84dd7f48f9fb6823",
+    "diff_sha256": "d3016fd018f7f2bab5f013d863fc29278a9b44284b260cb2b34a3e5fc7fb7648",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/works/s3-source/spec.md",
+      "odd/review-results/s3-source/4beccbdf431b-1.sweep.json",
+      "odd/review-results/s3-source/4beccbdf431b-2.exempt.json",
+      "odd/review-results/s3-source/995c9b263ceb-1.sweep.json",
+      "odd/review-results/s3-source/995c9b263ceb-2.exempt.json",
+      "src/lib.rs",
+      "src/s3/client.rs",
+      "src/s3/config.rs",
+      "src/s3/mod.rs",
+      "src/s3/sigv4.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "4beccbdf431b737a61f85a7fc470e46331c107c2",
+      "head": "b6a020c43b9b276cbb48193c84dd7f48f9fb6823",
+      "diff_sha256": "d3016fd018f7f2bab5f013d863fc29278a9b44284b260cb2b34a3e5fc7fb7648"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/works/s3-source/spec.md",
+        "odd/review-results/s3-source/4beccbdf431b-1.sweep.json",
+        "odd/review-results/s3-source/4beccbdf431b-2.exempt.json",
+        "odd/review-results/s3-source/995c9b263ceb-1.sweep.json",
+        "odd/review-results/s3-source/995c9b263ceb-2.exempt.json",
+        "src/lib.rs",
+        "src/s3/client.rs",
+        "src/s3/config.rs",
+        "src/s3/mod.rs",
+        "src/s3/sigv4.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/s3/config.rs:87-99",
+        "severity": "WARNING",
+        "claim": "The module doc promises that errors never repeat a value of the URL, but part of the secret can still appear in one. The query is split on every '&' before percent-decoding, and an unknown parameter name is echoed back with truncate(k), up to 40 characters. So a secret_access_key (or session_token) that contains an unescaped '&' is cut there, and the text after the '&' becomes a parameter name. The error then prints up to 40 characters of the secret's tail: for `secret_access_key=abc&defSECRETTAIL` it says `unknown s3 URL parameter \"defSECRETTAIL\"`. MinIO secret keys are user-chosen and can contain '&', so real input can reach this path. The refusal tests only cover secrets that sit in a known parameter's value.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/s3/config.rs new lines 87-99: `for pair in query.split('&')` ... `bail!(\"unknown s3 URL parameter {:?}; known: {}\", truncate(k), ...)`",
+          "src/s3/config.rs:279 fn truncate keeps 40 chars",
+          "src/s3/config.rs module doc: 'Errors never repeat the URL or a value of it, since it holds the secret.'"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/s3/config.rs:131-137",
+        "severity": "WARNING",
+        "claim": "With the default AWS endpoint, addressing defaults to virtual-hosted. bucket_url() then builds the host `<bucket>.s3.<region>.amazonaws.com`. A valid bucket name that contains '.' (validate_bucket accepts it) gives a host that does not match the AWS wildcard certificate `*.s3.<region>.amazonaws.com`. With https_only and rustls the request fails TLS verification, and the user gets only the generic 'failed during the request' message, with no hint to set addressing=path. This is inferred from how wildcard certificates match; no test covers it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/s3/config.rs:131-137 `None => Addressing::Virtual` when no custom endpoint",
+          "src/s3/config.rs:192 `format!(\"{}.{}\", self.bucket, url.host_str()...)`",
+          "validate_bucket allows b'.'",
+          "src/s3/client.rs network_error maps non-timeout, non-connect errors to 'failed during the request'"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/s3/client.rs:307-309",
+        "severity": "SUGGESTION",
+        "claim": "In status_error, every 403 whose code is not one of the four listed credential codes goes to the access-denied branch. That includes RequestTimeTooSkewed, which a wrong local clock causes with SigV4. The message then tells the user the credentials need s3:ListBucket and s3:GetObject, which points them at IAM instead of the clock. The server's Message is appended after it.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      },
+      {
+        "id": "F4",
+        "location": "src/s3/client.rs:223-226",
+        "severity": "SUGGESTION",
+        "claim": "A 200 answer to a range request is refused unless the range starts at 0, but a 206 answer is accepted without checking that its Content-Range starts at the requested offset. An endpoint that answers with a different range has those bytes returned as if they came from `start`.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      },
+      {
+        "id": "F5",
+        "location": "src/s3/client.rs:130",
+        "severity": "SUGGESTION",
+        "claim": "`start + len as u64 - 1` is unchecked. When start + len is greater than u64::MAX it panics in a debug build and wraps in a release build, which produces a malformed Range. Today the only caller is the not-yet-written driver, so no realistic input is shown to reach this.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/963805169271/scratchpad/u1.diff (all 12 changed paths, including the new src/s3/client.rs, config.rs, sigv4.rs and mod.rs)",
+      "Read /home/labdrian/schemacard-worktrees/review-b6a020c43b9b/docs/playbook/works/s3-source/decisions.md (s3-source-3, -4, -5, -10)",
+      "Grep in the worktree's src/s3 for the line numbers of the cited code",
+      "Signed request vs what is sent, by reading the code: path keys go through uri_encode (only '/' and the unreserved characters stay unescaped); the `url.path() != path` guard and the '.'/'..' segment refusal cover url-crate normalization; query text is built from the same encoding the signer uses, so set_query leaves it unchanged; the signed Host leaves out a default port, matching url.port() normalization; range and x-amz-content-sha256 are signed",
+      "Secret handling, by reading the code: Credentials has a hand-written Debug; S3Config/Auth Debug goes through it; network_error prints only the endpoint; status_error prints the server Code and Message with control characters filtered, never the request headers",
+      "Transport, by reading the code: https_only(!plain_http), Policy::none redirects, no_proxy, GET only, error bodies read up to 64 KiB, list pages up to 8 MiB",
+      "Not run: cargo build, cargo test, cargo clippy (the reviewer contract forbids running anything)"
+    ]
+  }
+}

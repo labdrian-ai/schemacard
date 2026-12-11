@@ -127,7 +127,9 @@ impl S3Client {
                 "object key {key:?} has '.' or '..' segments, which cannot be requested as written"
             );
         }
-        let end = start + len as u64 - 1;
+        let end = start
+            .checked_add(len as u64 - 1)
+            .ok_or_else(|| anyhow!("the byte range of {key:?} is out of bounds"))?;
         let range = format!("bytes={start}-{end}");
         let path = self.bucket_path(key);
         self.get(&path, &[], Some(&range), len, Some(key)).await
@@ -223,6 +225,21 @@ impl S3Client {
         if status == StatusCode::OK && range.is_some_and(|r| !r.starts_with("bytes=0-")) {
             bail!("the endpoint ignored the Range header and sent the whole object");
         }
+        // A partial answer must start where it was asked to.
+        if status == StatusCode::PARTIAL_CONTENT
+            && let Some(r) = range
+        {
+            let asked = r.trim_start_matches("bytes=").split('-').next();
+            let got = resp
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("bytes "))
+                .and_then(|v| v.split('-').next());
+            if got.is_none() || got != asked {
+                bail!("the endpoint answered with another byte range than the one asked for");
+            }
+        }
         read_capped(&mut resp, cap, range.is_some())
             .await
             .map_err(|e| match e {
@@ -285,6 +302,9 @@ impl S3Client {
             ) => {
                 anyhow!("the endpoint rejected the credentials ({code}){detail}")
             }
+            (_, "RequestTimeTooSkewed") => anyhow!(
+                "the endpoint says this machine's clock is too far off ({code}); correct the system time"
+            ),
             (_, "AuthorizationHeaderMalformed" | "PermanentRedirect" | "IncorrectEndpoint")
             | (301, _) => match region {
                 Some(r) => anyhow!(
@@ -463,6 +483,7 @@ mod tests {
                 &[("x-amz-bucket-region", "eu-west-1")],
             ),
             ("slow", _) => error(StatusCode::SERVICE_UNAVAILABLE, "SlowDown", &[]),
+            ("skew", _) => error(StatusCode::FORBIDDEN, "RequestTimeTooSkewed", &[]),
             ("loop", "") => page(&[], Some("same")).into_response(),
             ("big", "") => {
                 let keys: Vec<(String, u64)> = (0..5).map(|i| (format!("f{i}.csv"), 1)).collect();
@@ -487,7 +508,14 @@ mod tests {
                     .map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()))
                     .unwrap();
                 let b = b.min(data.len() - 1);
-                (StatusCode::PARTIAL_CONTENT, data[a..=b].to_vec()).into_response()
+                // raw/shifted.csv answers from another offset than asked.
+                let shown = if key == "raw/shifted.csv" { a + 1 } else { a };
+                let mut r = (StatusCode::PARTIAL_CONTENT, data[a..=b].to_vec()).into_response();
+                r.headers_mut().insert(
+                    "content-range",
+                    format!("bytes {shown}-{b}/{}", data.len()).parse().unwrap(),
+                );
+                r
             }
         }
     }
@@ -579,6 +607,18 @@ mod tests {
         assert!(err.contains("ignored the Range"), "{err}");
         let err = c.get_range("raw/../x", 0, 4).await.unwrap_err().to_string();
         assert!(err.contains("'..'"), "{err}");
+        let err = c
+            .get_range("raw/shifted.csv", 2, 4)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("another byte range"), "{err}");
+        let err = c
+            .get_range("raw/x.csv", u64::MAX, 2)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("out of bounds"), "{err}");
         assert_eq!(seen.0.lock().unwrap()[0].1, "/lake/raw/a%20b.csv");
     }
 
@@ -612,6 +652,7 @@ mod tests {
             ("badkey", "rejected the credentials"),
             ("moved", "region eu-west-1"),
             ("slow", "slow down"),
+            ("skew", "clock"),
         ];
         for (bucket, expected) in cases {
             let err = client(addr, bucket, "")
