@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "8b80667f844931ad50d8d8006250eafea2230024",
+    "head": "0d092922ceb5346e6b5a0915a432372e8fffa131",
+    "diff_sha256": "fa825b37bc2ce973564a66bfc85064239e76cd7b8ab334952934fab531476182",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/postgres-tls/decisions.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 8b80667f844931ad50d8d8006250eafea2230024 0d092922ceb5346e6b5a0915a432372e8fffa131",
+        "result": "pass",
+        "output": "docs/playbook/README.md\ndocs/playbook/product.md\ndocs/playbook/technology.md\ndocs/playbook/works/postgres-tls/decisions.md (all 4 paths under docs/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard log -1 --format=%B 0d092922ceb5346e6b5a0915a432372e8fffa131",
+        "result": "pass",
+        "output": "docs: close the postgres-tls work\n\nproduct.md states the TLS options, the default and the no-plaintext-\nretry rule; technology.md names the TLS CI job; postgres-tls-8 and -12\nare marked replaced; the wiki has no open work.\n\nRisk: none\n(conventional 'docs:' subject, last line 'Risk: none', no Co-Authored-By or AI attribution)"
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh /home/labdrian/schemacard/docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 28 decisions (exit 0)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff 8b80667f844931ad50d8d8006250eafea2230024 0d092922ceb5346e6b5a0915a432372e8fffa131 -- docs/playbook/works/postgres-tls/decisions.md",
+        "result": "pass",
+        "output": "Two changed lines only (hunk @@ -11,10 +11,10 @@): the postgres-tls-8 row's decision cell now starts with 'Replaced by postgres-tls-10. ' followed by the unchanged original text; the postgres-tls-12 row's decision cell now starts with 'Replaced by postgres-tls-13. ' followed by the unchanged original text. The other columns in both rows are unchanged, and no other lines changed."
+      }
+    ]
+  }
+}
