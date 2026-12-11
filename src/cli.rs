@@ -761,7 +761,7 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
                 outln!(
                     "#{} {} (by {}, {})\n    {}",
                     p.id,
-                    p.reference,
+                    shown(&p.reference),
                     shown(&p.author),
                     p.created_at,
                     shown(&p.text)
@@ -775,8 +775,8 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
                     Some(proposal) => outln!(
                         "{} {} <- {}:{} (confirmed; new text proposed by {})\n    now: {}\n    proposed: {}",
                         l.id,
-                        l.reference,
-                        l.repo,
+                        shown(&l.reference),
+                        shown(&l.repo),
                         shown(&l.path),
                         shown(l.proposal_author.as_deref().unwrap_or("")),
                         shown(&l.explanation),
@@ -785,8 +785,8 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
                     None => outln!(
                         "{} {} <- {}:{} (by {}, {})\n    {}",
                         l.id,
-                        l.reference,
-                        l.repo,
+                        shown(&l.reference),
+                        shown(&l.repo),
                         shown(&l.path),
                         shown(&l.author),
                         l.updated_at,
@@ -829,8 +829,30 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
 /// sequences, line breaks) shown as spaces.
 fn shown(text: &str) -> String {
     text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || is_format(c) {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect()
+}
+
+/// Invisible characters that change how text around them is shown: bidi
+/// controls, zero-width characters and the byte-order mark.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
 }
 
 fn evidence_line(e: &crate::store::EvidenceView) -> String {
@@ -1071,6 +1093,13 @@ fn print_table(d: &crate::store::TableDescription) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_text_is_shown_without_control_or_bidi_characters() {
+        let text = "a\u{1b}[31mb\nc\u{202e}d\u{200b}e\u{feff}f\u{2066}g";
+        assert_eq!(shown(text), "a [31mb c d e f g");
+        assert_eq!(shown("orders · ñandú"), "orders · ñandú");
+    }
 
     #[test]
     fn addresses_default_to_loopback() {

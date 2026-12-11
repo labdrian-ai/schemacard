@@ -421,7 +421,9 @@ impl Repos {
         let foreign = std::fs::read_dir(&self.clones_dir)
             .map_err(|_| anyhow!("the repos folder cannot be read"))?
             .flatten()
-            .any(|e| e.file_name() != GIT_SETTINGS_DIR);
+            // git's settings folder counts as schemacard's only when it is a
+            // real folder, not a link or a file with its name.
+            .any(|e| e.file_name() != GIT_SETTINGS_DIR || !e.file_type().is_ok_and(|t| t.is_dir()));
         // Another process may have claimed it meanwhile: its marker is then
         // the only other entry.
         if foreign && !self.has_marker() {
@@ -870,6 +872,29 @@ mod tests {
         let err = repos.clone_repo("shop", None).await.unwrap_err();
         assert!(format!("{err:#}").contains("did not make"), "{err:#}");
         assert!(!target.exists(), "the link was followed");
+    }
+
+    /// A link to a real file is not the marker either, and a file or link
+    /// with the git settings folder's name is foreign.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_real_entries_count_as_schemacards() {
+        let repo = fixture(&[("README.md", "acme\n")]);
+        let repos = repos_for(&repo.url, repo.dir.path());
+        let target = repo.dir.path().join("a-file");
+        std::fs::write(&target, "mine\n").unwrap();
+        std::fs::create_dir_all(repos.clones_dir()).unwrap();
+        let marker = repos.clones_dir().join(OWNER_MARKER);
+        std::os::unix::fs::symlink(&target, &marker).unwrap();
+        let err = repos.clone_repo("shop", None).await.unwrap_err();
+        assert!(format!("{err:#}").contains("did not make"), "{err:#}");
+        std::fs::remove_file(&marker).unwrap();
+        let settings = repos.clones_dir().join(GIT_SETTINGS_DIR);
+        let _ = std::fs::remove_dir_all(&settings);
+        std::fs::write(&settings, "not a folder\n").unwrap();
+        let err = repos.clone_repo("shop", None).await.unwrap_err();
+        assert!(format!("{err:#}").contains("did not make"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
     }
 
     /// A clones directory without schemacard's marker (one the user owns)

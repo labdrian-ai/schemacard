@@ -464,8 +464,20 @@ impl Group {
             }
             live.spawning += 1;
         }
+        // A spawn that panics still counts down, so no later stop waits
+        // for it.
+        struct Counted;
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                live_groups().spawning -= 1;
+            }
+        }
+        let counted = Counted;
         let spawned = cmd.spawn();
+        // Normally it counts down under the same lock as the kill or the
+        // registration below, so a stop that sees zero has seen those too.
         let mut live = live_groups();
+        std::mem::forget(counted);
         live.spawning -= 1;
         let child = spawned.map_err(spawn_error)?;
         let pid = child.id();
