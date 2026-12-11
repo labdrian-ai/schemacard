@@ -71,9 +71,12 @@ pub struct Git {
 impl Git {
     /// A runner that keeps its empty config file under `config_dir`.
     pub fn new(config_dir: &Path) -> Self {
+        // Absolute: git ignores a relative ceiling, and a relative home
+        // would be read against the caller's folder.
+        let config_dir = std::path::absolute(config_dir).unwrap_or_else(|_| config_dir.into());
         Self {
             program: PathBuf::from("git"),
-            config_dir: config_dir.to_path_buf(),
+            config_dir,
             protocols: "https",
             test_timeout: TEST_TIMEOUT,
         }
@@ -110,6 +113,19 @@ impl Git {
         // above it for a repository, so the config of a repository the
         // caller happens to stand in is never read either.
         let home = self.config_dir.join("home");
+        // The ceiling is the folder that holds the config and the clones,
+        // so git looks for a repository no higher than a clone's own folder.
+        let ceiling = self
+            .config_dir
+            .parent()
+            .unwrap_or(&self.config_dir)
+            .to_path_buf();
+        if !ceiling.is_absolute() || ceiling.to_str().is_none_or(|s| s.contains(':')) {
+            bail!(
+                "the repos folder {} must be an absolute path without ':'",
+                ceiling.display()
+            );
+        }
         crate::crypto::create_private_dir(&home)?;
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(&home)
@@ -148,7 +164,7 @@ impl Git {
         }
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", &empty)
-            .env("GIT_CEILING_DIRECTORIES", &self.config_dir)
+            .env("GIT_CEILING_DIRECTORIES", &ceiling)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_ALLOW_PROTOCOL", self.protocols)
             .env("GIT_LFS_SKIP_SMUDGE", "1")
@@ -163,6 +179,10 @@ impl Git {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // A group of its own, so a stopped command takes its transport
+        // helpers (git remote-https) with it.
+        #[cfg(unix)]
+        cmd.process_group(0);
         Ok(cmd)
     }
 
@@ -173,10 +193,12 @@ impl Git {
         cmd.args(["ls-remote", "--heads", "--exit-code", url])
             .arg(format!("refs/heads/{branch}"));
         let child = cmd.spawn().map_err(spawn_error)?;
+        let mut group = Group::of(&child);
         let output = match tokio::time::timeout(self.test_timeout, child.wait_with_output()).await {
             Err(_) => return Ok(Probe::Timeout),
             Ok(output) => output?,
         };
+        group.done();
         if output.status.success() {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let wanted = format!("refs/heads/{branch}");
@@ -259,6 +281,7 @@ impl Git {
         ])
         .arg(dest);
         let mut child = cmd.spawn().map_err(spawn_error)?;
+        let mut group = Group::of(&child);
         let mut stderr = child.stderr.take();
         let collect_stderr = tokio::spawn(async move {
             let mut text = Vec::new();
@@ -286,6 +309,7 @@ impl Git {
                 }
             }
         };
+        group.done();
         let stderr = collect_stderr.await.unwrap_or_default();
         if !status.success() {
             let detail = redact(&String::from_utf8_lossy(&stderr), auth);
@@ -299,6 +323,41 @@ impl Git {
             bail!("the clone has no commit");
         }
         Ok(commit)
+    }
+}
+
+/// The process group of a running git command. Unless marked done, it is
+/// killed when dropped: on a timeout, a limit, or a cancelled request, the
+/// transport helpers git started go too.
+struct Group {
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pid: Option<u32>,
+}
+
+impl Group {
+    fn of(child: &tokio::process::Child) -> Self {
+        Self { pid: child.id() }
+    }
+
+    /// The command ended by itself; nothing to kill.
+    fn done(&mut self) {
+        self.pid = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid.and_then(|p| i32::try_from(p).ok())
+            && pid > 0
+        {
+            // SAFETY: killpg only sends a signal; the group was made by
+            // process_group(0) for this command and its leader not yet
+            // waited for, so the id cannot belong to anyone else.
+            unsafe {
+                libc::killpg(pid, libc::SIGKILL);
+            }
+        }
     }
 }
 
@@ -374,7 +433,13 @@ pub fn redact(text: &str, auth: Option<&Auth>) -> String {
     let mut text: String = lines
         .join("; ")
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || is_invisible_format(c) {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     if text.len() > 500 {
         let mut cut = 500;
@@ -385,6 +450,15 @@ pub fn redact(text: &str, auth: Option<&Auth>) -> String {
         text.push('…');
     }
     text
+}
+
+/// Characters that reorder or hide text: bidirectional controls, zero-width
+/// characters and line or paragraph separators.
+fn is_invisible_format(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+        | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
+        | '\u{FFF9}'..='\u{FFFB}')
 }
 
 /// 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
@@ -705,7 +779,104 @@ pub(crate) mod tests {
 
     #[test]
     fn redaction_removes_terminal_controls() {
-        let text = redact("fatal: \u{1b}[2Jcleared\u{7}", None);
+        let text = redact("fatal: \u{1b}[2Jcleared\u{7} \u{202E}txt.exe\u{2066}", None);
         assert!(!text.chars().any(char::is_control), "{text:?}");
+        assert!(
+            !text.contains('\u{202E}') && !text.contains('\u{2066}'),
+            "{text:?}"
+        );
+    }
+
+    /// A relative repos folder is made absolute, so the ceiling holds; a
+    /// folder git would split (':') is refused.
+    #[tokio::test]
+    async fn a_relative_or_colon_repos_folder_cannot_lift_the_ceiling() {
+        let git = Git::new(Path::new("relative-repos/.git-config"));
+        let cmd = git.command(None).unwrap();
+        let ceiling = cmd
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| *k == "GIT_CEILING_DIRECTORIES")
+            .and_then(|(_, v)| v.map(PathBuf::from))
+            .unwrap();
+        assert!(ceiling.is_absolute(), "{}", ceiling.display());
+        assert!(ceiling.ends_with("relative-repos"));
+        let _ = std::fs::remove_dir_all("relative-repos");
+
+        let dir = tempfile::tempdir().unwrap();
+        let git = Git::new(&dir.path().join("a:b").join(".git-config"));
+        assert!(git.command(None).is_err());
+    }
+
+    /// A redirect is not followed, so the token header cannot reach the
+    /// host it points to.
+    #[tokio::test]
+    async fn a_redirect_is_not_followed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target.local_addr().unwrap();
+        let reached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = reached.clone();
+        tokio::spawn(async move {
+            while let Ok((_s, _)) = target.accept().await {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let redirector = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = redirector.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = redirector.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let reply = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/shop.git/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Auth {
+            username: "x-access-token".into(),
+            token: "acme-secret".into(),
+        };
+        let probe = test_git(dir.path())
+            .probe(&format!("http://{addr}/shop.git"), "main", Some(&auth))
+            .await
+            .unwrap();
+        assert!(!matches!(probe, Probe::Connected { .. }), "{probe:?}");
+        assert!(
+            !reached.load(std::sync::atomic::Ordering::SeqCst),
+            "the redirect was followed"
+        );
+    }
+
+    /// After a timeout no git process of the command is left: the
+    /// transport helper is killed with it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timeout_leaves_no_helper_behind() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let git = test_git(dir.path()).with_test_timeout(Duration::from_millis(800));
+        let url = format!("http://{addr}/held.git");
+        let probe = git.probe(&url, "main", None).await.unwrap();
+        assert!(matches!(probe, Probe::Timeout), "{probe:?}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let ps = std::process::Command::new("ps")
+            .args(["-eo", "args"])
+            .output()
+            .unwrap();
+        let listed = String::from_utf8_lossy(&ps.stdout);
+        assert!(
+            !listed.lines().any(|l| l.contains(&url)),
+            "left behind: {listed}"
+        );
     }
 }

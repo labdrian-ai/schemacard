@@ -1724,6 +1724,7 @@ dependencies = [
  "axum",
  "clap",
  "dirs",
+ "libc",
  "rand 0.9.5",
  "rcgen",
  "rmcp",
