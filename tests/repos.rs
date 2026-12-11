@@ -510,6 +510,43 @@ fn a_stopped_server_leaves_no_git_behind() {
     assert!(!running(&url), "git was left running");
 }
 
+/// The HTTP server exits as killed by the signal, for SIGINT too: no
+/// second listener turns Ctrl-C into a clean exit that skips the kill.
+#[cfg(unix)]
+#[test]
+fn the_http_server_exits_on_signals() {
+    use std::process::{Command, Stdio};
+    for (signal, code) in [("-INT", 130), ("-TERM", 143)] {
+        let ws = Workspace::new();
+        ws.ok(&["init"], None);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_schemacard"))
+            .args(["serve", "--http", "127.0.0.1:0"])
+            .env("SCHEMACARD_DB", ws.path("data/schemacard.db"))
+            .env("SCHEMACARD_KEY_FILE", ws.path("cfg/key"))
+            .env("SCHEMACARD_HTTP_TOKEN", "acme-test-token")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Wait until it listens: it logs the address once bound.
+        let stderr = child.stderr.take().unwrap();
+        let mut lines = std::io::BufRead::lines(std::io::BufReader::new(stderr));
+        assert!(
+            lines.any(|l| l.unwrap().contains("serving MCP over HTTP")),
+            "the server never started"
+        );
+        let pid = child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args([signal, &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(child.wait().unwrap().code(), Some(code), "{signal}");
+    }
+}
+
 #[cfg(unix)]
 fn interrupt_repo_test(signal: &str, code: i32, text: &str) {
     use std::process::{Command, Stdio};

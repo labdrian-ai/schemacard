@@ -413,8 +413,7 @@ impl Repos {
         // different repositories do not take each other's marker as foreign.
         static CLAIM: Mutex<()> = Mutex::new(());
         let _claim = CLAIM.lock().unwrap_or_else(|e| e.into_inner());
-        let marker = self.clones_dir.join(OWNER_MARKER);
-        if marker.is_file() {
+        if self.has_marker() {
             return Ok(());
         }
         crate::crypto::create_private_dir(&self.clones_dir)
@@ -422,21 +421,44 @@ impl Repos {
         let foreign = std::fs::read_dir(&self.clones_dir)
             .map_err(|_| anyhow!("the repos folder cannot be read"))?
             .flatten()
-            .any(|e| e.file_name() != GIT_SETTINGS_DIR && e.file_name() != OWNER_MARKER);
-        if foreign {
+            .any(|e| e.file_name() != GIT_SETTINGS_DIR);
+        // Another process may have claimed it meanwhile: its marker is then
+        // the only other entry.
+        if foreign && !self.has_marker() {
             bail!(
                 "the repos folder holds files schemacard did not make and has no {OWNER_MARKER} file; \
                  point --repos-dir at an empty folder"
             );
         }
-        std::fs::write(&marker, b"clones made by schemacard; removed when idle\n")
-            .map_err(|_| anyhow!("the repos folder cannot be written"))?;
-        Ok(())
+        // create_new: a link or anything else already at the marker's name
+        // fails the write instead of being followed.
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.clones_dir.join(OWNER_MARKER))
+            .and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(b"clones made by schemacard; removed when idle\n")
+            });
+        match written {
+            Ok(()) => Ok(()),
+            Err(_) if self.has_marker() => Ok(()),
+            Err(_) => bail!("the repos folder cannot be written"),
+        }
+    }
+
+    /// True when the clones directory holds schemacard's marker: a regular
+    /// file, not a link or anything else with its name.
+    fn has_marker(&self) -> bool {
+        self.clones_dir
+            .join(OWNER_MARKER)
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_file())
     }
 
     /// Deletes a clone folder, but only one that `is_clone_folder`.
     fn remove_folder(&self, path: &str) -> bool {
-        if !self.clones_dir.join(OWNER_MARKER).is_file() {
+        if !self.has_marker() {
             tracing::warn!(
                 "not removing {path}: {} has no {OWNER_MARKER} file, so it is not schemacard's",
                 self.clones_dir.display()
@@ -833,6 +855,21 @@ mod tests {
         };
         assert!(refresh.await.unwrap().is_err());
         assert!(!reuse.await.unwrap().unwrap().fresh);
+    }
+
+    /// A link with the marker's name is not the marker: the claim is
+    /// refused and nothing is written where the link points.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_marker_is_refused_and_not_followed() {
+        let repo = fixture(&[("README.md", "acme\n")]);
+        let repos = repos_for(&repo.url, repo.dir.path());
+        let target = repo.dir.path().join("elsewhere");
+        std::fs::create_dir_all(repos.clones_dir()).unwrap();
+        std::os::unix::fs::symlink(&target, repos.clones_dir().join(OWNER_MARKER)).unwrap();
+        let err = repos.clone_repo("shop", None).await.unwrap_err();
+        assert!(format!("{err:#}").contains("did not make"), "{err:#}");
+        assert!(!target.exists(), "the link was followed");
     }
 
     /// A clones directory without schemacard's marker (one the user owns)

@@ -196,8 +196,7 @@ impl Git {
         let mut cmd = self.command(auth)?;
         cmd.args(["ls-remote", "--heads", "--exit-code", url])
             .arg(format!("refs/heads/{branch}"));
-        let mut child = cmd.spawn().map_err(spawn_error)?;
-        let mut group = Group::of(&child);
+        let (mut child, mut group) = Group::spawn(&mut cmd)?;
         // Borrows the child, so on any exit the group is dropped (killed)
         // before the child is.
         let waiting = output_of(&mut child);
@@ -292,8 +291,7 @@ impl Git {
             url,
         ])
         .arg(dest);
-        let mut child = cmd.spawn().map_err(spawn_error)?;
-        let mut group = Group::of(&child);
+        let (mut child, mut group) = Group::spawn(&mut cmd)?;
         let mut stderr = child.stderr.take();
         let mut stdout = child.stdout.take();
         // Both pipes are drained to the end, so git never blocks writing;
@@ -398,11 +396,14 @@ struct Group {
 struct LiveGroups {
     stopping: bool,
     pids: Vec<u32>,
+    /// Spawns started but not yet registered; the stop waits for them.
+    spawning: usize,
 }
 
 static LIVE_GROUPS: std::sync::Mutex<LiveGroups> = std::sync::Mutex::new(LiveGroups {
     stopping: false,
     pids: Vec::new(),
+    spawning: 0,
 });
 
 fn live_groups() -> std::sync::MutexGuard<'static, LiveGroups> {
@@ -421,6 +422,12 @@ pub fn kill_running_commands() {
     };
     for pid in pids {
         killpg(pid);
+    }
+    // A spawn already under way registers after this and, seeing
+    // `stopping`, kills its group at once; wait for those to finish.
+    let started = std::time::Instant::now();
+    while live_groups().spawning > 0 && started.elapsed() < std::time::Duration::from_secs(2) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
@@ -447,17 +454,29 @@ fn killpg(pid: u32) {
 }
 
 impl Group {
-    fn of(child: &tokio::process::Child) -> Self {
+    /// Starts `cmd` and registers its group, unless the process is
+    /// stopping. Every git schemacard runs is started here.
+    fn spawn(cmd: &mut tokio::process::Command) -> Result<(tokio::process::Child, Self)> {
+        {
+            let mut live = live_groups();
+            if live.stopping {
+                bail!("schemacard is stopping");
+            }
+            live.spawning += 1;
+        }
+        let spawned = cmd.spawn();
+        let mut live = live_groups();
+        live.spawning -= 1;
+        let child = spawned.map_err(spawn_error)?;
         let pid = child.id();
         if let Some(pid) = pid {
-            let mut live = live_groups();
             if live.stopping {
                 killpg(pid);
             } else {
                 live.pids.push(pid);
             }
         }
-        Self { pid }
+        Ok((child, Self { pid }))
     }
 
     fn forget(&mut self) {
@@ -484,7 +503,7 @@ impl Group {
 
 impl Drop for Group {
     /// A request dropped mid-command (cancelled, or the process stopping)
-    /// drops this before the child: `Group::of` is always declared after
+    /// drops this before the child: `Group::spawn` returns it after
     /// the child it watches, and locals drop in reverse order.
     fn drop(&mut self) {
         self.kill_now();
@@ -625,7 +644,11 @@ fn base64(input: &[u8]) -> String {
 pub async fn run_in(git: &Git, dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = git.command(None)?;
     cmd.current_dir(dir).args(args);
-    let output = cmd.spawn().map_err(spawn_error)?.wait_with_output().await?;
+    // Registered too, so a signal exit kills it; it carries no token.
+    let (child, mut group) = Group::spawn(&mut cmd)?;
+    let output = child.wait_with_output().await;
+    group.done();
+    let output = output?;
     if !output.status.success() {
         bail!(
             "git {} failed: {}",

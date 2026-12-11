@@ -755,7 +755,9 @@ fn bearer_token(header: &str) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
-/// Serves the tools over streamable HTTP at `/mcp` until Ctrl-C.
+/// Serves the tools over streamable HTTP at `/mcp` until the process is
+/// stopped. Signals are the caller's: the CLI exits on them after killing
+/// the git commands tool calls started, so no listener here races it.
 pub async fn serve_http(server: CatalogServer, options: HttpOptions) -> Result<()> {
     let ct = tokio_util::sync::CancellationToken::new();
     let router = http_router_for(server, options.allowed_hosts, options.token, ct.clone())?;
@@ -764,12 +766,9 @@ pub async fn serve_http(server: CatalogServer, options: HttpOptions) -> Result<(
         "serving MCP over HTTP at http://{}/mcp",
         listener.local_addr()?
     );
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            ct.cancel();
-        })
-        .await?;
+    // The token lives as long as the server, which ends with the process.
+    let _ct = ct;
+    axum::serve(listener, router).await?;
     Ok(())
 }
 
