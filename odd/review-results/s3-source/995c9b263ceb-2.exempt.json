@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "33834bfeb58eea45c6066ceb8c303bc405cd468b",
+    "head": "995c9b263cebd2eabd4b1794041ccbc7e86212f0",
+    "diff_sha256": "63242fb5e6f504a330c29969d769e723dcc215522410368ffe80a63a44018572",
+    "paths": [
+      "odd/review-results/dbt-import/33834bfeb58e-1.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 33834bfeb58eea45c6066ceb8c303bc405cd468b 995c9b263cebd2eabd4b1794041ccbc7e86212f0",
+        "result": "pass",
+        "output": "odd/review-results/dbt-import/33834bfeb58e-1.exempt.json"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard log -1 --format=%B 995c9b263cebd2eabd4b1794041ccbc7e86212f0",
+        "result": "pass",
+        "output": "chore: the review record of the dbt-import closing commit\n\nRisk: none"
+      }
+    ]
+  }
+}

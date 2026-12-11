@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "995c9b263cebd2eabd4b1794041ccbc7e86212f0",
+    "head": "4beccbdf431b737a61f85a7fc470e46331c107c2",
+    "diff_sha256": "55955c0532efa0c48dfe4a2a524cf651564844717acd297fcec14dba476d9eb0",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/s3-source/decisions.md",
+      "docs/playbook/works/s3-source/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 995c9b263cebd2eabd4b1794041ccbc7e86212f0 4beccbdf431b737a61f85a7fc470e46331c107c2",
+        "result": "pass",
+        "output": "docs/playbook/README.md\ndocs/playbook/works/s3-source/decisions.md\ndocs/playbook/works/s3-source/spec.md"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard log -1 --format=%B 4beccbdf431b737a61f85a7fc470e46331c107c2",
+        "result": "pass",
+        "output": "docs: define the s3-source work\n\nPhase 3: Parquet and CSV files in S3-compatible storage as catalog\ntables, its decisions and four units.\n\nRisk: none"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 78 decisions (exit 0)"
+      }
+    ]
+  }
+}
