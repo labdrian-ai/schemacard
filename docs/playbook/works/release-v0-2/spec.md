@@ -25,7 +25,7 @@ v0.1.0 exists only as source: a user needs a Rust toolchain to try schemacard. T
 
 ## Technology
 
-Release tooling only; the program's stack in [technology.md](../../technology.md) does not change. GitHub-hosted runners build each target natively where one exists (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-latest`, `windows-latest`) and macOS x86_64 is cross-built on Apple silicon; linux binaries are static musl, linked with the distribution's `musl-tools` ([release-v0-2-10](decisions.md)). Runner labels are recalled, not checked: the `workflow_dispatch` run checks them. The first run (48843350316, 2026-12-11) found `macos-14` no longer supported ("The configuration 'macos-14-arm64-us-default' is not supported"), so macOS builds on `macos-latest`.
+Release tooling only; the program's stack in [technology.md](../../technology.md) does not change. GitHub-hosted runners build each target natively where one exists (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-latest`, `windows-latest`) and macOS x86_64 is cross-built on Apple silicon; linux binaries are static musl, linked with the distribution's `musl-tools` ([release-v0-2-10](decisions.md)). Runner labels are recalled, not checked: the `workflow_dispatch` run checks them. The first run (48843350316, 2026-12-11) cancelled both macOS jobs on `macos-14` with "The configuration 'macos-14-arm64-us-default' is not supported"; they move to `macos-latest`, whose Package step checks the runner is Apple silicon and each binary's architecture.
 
 ## Skills
 

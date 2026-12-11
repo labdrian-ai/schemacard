@@ -102,6 +102,18 @@ jobs:
                 echo "::error::$bin is not static"; exit 1
               fi
               ;;
+            *apple-darwin)
+              # macos-latest floats: check the runner is Apple silicon and the
+              # binary has the target's architecture (x86_64 is cross-built).
+              test "$(uname -m)" = arm64
+              want=${TARGET%%-*}
+              [ "$want" = aarch64 ] && want=arm64
+              archs=$(lipo -archs "$bin")
+              echo "$bin: $archs"
+              if [ "$archs" != "$want" ]; then
+                echo "::error::$bin is $archs, not $want"; exit 1
+              fi
+              ;;
           esac
           mkdir -p "dist/$name"
           cp "$bin" LICENSE README.md "dist/$name/"
