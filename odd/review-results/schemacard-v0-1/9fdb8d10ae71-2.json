@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "72fc6ab0444514a2bb560c54a1e8611941361b42",
+    "head": "9fdb8d10ae71be26ba3f9d1c53b9c6ddc16e486f",
+    "diff_sha256": "0a6097309e72c913c5f13533648c113fb3cdcc0595951fcacd359d81e76dc909",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "odd/review-results/schemacard-v0-1/72fc6ab04445-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/72fc6ab04445-2.json",
+      "src/drivers/postgres.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "72fc6ab0444514a2bb560c54a1e8611941361b42",
+      "head": "9fdb8d10ae71be26ba3f9d1c53b9c6ddc16e486f",
+      "diff_sha256": "0a6097309e72c913c5f13533648c113fb3cdcc0595951fcacd359d81e76dc909"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "odd/review-results/schemacard-v0-1/72fc6ab04445-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/72fc6ab04445-2.json",
+        "src/drivers/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:155-167",
+        "severity": "SUGGESTION",
+        "claim": "On PostgreSQL 12 and 13 a never-analyzed leaf and an analyzed empty leaf look the same (0 tuples on 0 pages). Both count as unknown there. A partitioned table whose leaves are all analyzed and empty, or that has no partitions, therefore gets row_estimate None on <14, while the same schema gives Some(0) on 14+. This is conservative and meets S2 (no confident undercount). The server-version difference is visible to MCP clients and is not documented outside the code comments.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:155-159 leaf_known for <14 is reltuples > 0 OR relpages > 0",
+          "src/drivers/postgres.rs:124-126 row_estimate returns None for 0 tuples on 0 pages when version < 140000",
+          "src/drivers/postgres.rs:442-444 the empty_log assertion runs only on 14+"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:442-444",
+        "severity": "SUGGESTION",
+        "claim": "The pre-14 branch has only one live check, the visits case (a never-analyzed leaf gives None), and it runs on the PG13 CI job. The pre-14 no-partition case (empty_log gives None) is not asserted. The pre-14 path where every leaf is analyzed and non-empty is covered only by events (Some(30)). The pre-14 leaf_known SQL string is covered only by those live tests, so it depends on the PG13 CI job running.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:442-444 assertion guarded by version >= 140000",
+          "src/drivers/postgres.rs:437-441 visits assertion"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".github/workflows/ci.yml:14-45",
+        "severity": "SUGGESTION",
+        "claim": "fmt, clippy and the release build run in both matrix legs, so they run twice for identical results. Only cargo test needs the Postgres matrix. This costs CI time and does not break S3. Actions are pinned to tags (checkout@v4, rust-cache@v2, rust-toolchain@stable), not commit SHAs. Permissions are contents: read, which is least privilege. The PostgreSQL 13 image is end-of-life, so its alpine tag may stop being maintained.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/ci.yml:18-21 matrix",
+          "ci.yml:42-45 steps run in each leg"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/drivers/postgres.rs 88-207 and 350-460: row_estimate, the leaf_known version switch, the partitioned CASE subquery with pg_partition_tree isleaf, the sums and the live test. The version string comes from an integer the server returned, so there is no injection path. On 14+ a leaf with reltuples -1 makes bool_and false and the sum NULL, so the estimate is None. With no partitions, bool_and is NULL, coalesce gives true, and the sum is 0. On <14 the summed relpages feeds row_estimate, and the all-zero case gives None. Sub-partitioned tables are covered because only leaves are summed. Read-only transaction and version gate are unchanged.",
+      "Read .github/workflows/ci.yml in full: matrix [13,17], fail-fast false, image postgres:${{ matrix.postgres }}-alpine, health check, contents: read, fmt, clippy -D warnings, test with the DSN, release build.",
+      "Read both odd/review-results JSON files in full: each is well-formed JSON. The sweep record has outcome clean. The review record holds a binding, rows and a reply, and its F1 (<14 per-leaf test), F2 (no partitions) and F3 (test coverage) are addressed by this commit.",
+      "Not run: cargo fmt, clippy, tests, the live PostgreSQL tests (read-only review). The author's checks are not independently verified."
+    ]
+  }
+}
