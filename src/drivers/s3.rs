@@ -214,6 +214,12 @@ struct FileRead {
 }
 
 async fn read_file(client: &S3Client, object: &ObjectInfo, format: Format) -> Result<FileRead> {
+    // The client refuses such a key every time (an HTTP client would
+    // resolve the segments into another object): a fact of the file, so it
+    // is checked here, outside the request errors that fail the sync.
+    if object.key.split('/').any(|s| s == "." || s == "..") {
+        bail!("the object key has '.' or '..' segments, which cannot be requested as written");
+    }
     match format {
         Format::Parquet => read_parquet(client, object, parquet::FIRST_READ).await,
         _ => read_csv(client, object, format).await,
@@ -484,12 +490,33 @@ pub mod tests {
             .lock()
             .unwrap()
             .insert("shop/denied.csv".into(), b"a\n1\n".to_vec());
-        let dsn = start(bucket, "shop").await;
+        bucket
+            .0
+            .lock()
+            .unwrap()
+            .insert("shop/a/../dots.csv".into(), b"a\n1\n".to_vec());
+        let dsn = start(bucket.clone(), "shop").await;
         let err = S3Driver.introspect(&dsn).await.unwrap_err();
         let err = format!("{err:#}");
         assert!(
             err.contains("denied.csv") && err.contains("access denied"),
             "{err}"
+        );
+
+        // A key the client can never request is that file's error only.
+        bucket.0.lock().unwrap().remove("shop/denied.csv");
+        let snap = S3Driver.introspect(&dsn).await.unwrap();
+        let dots = snap
+            .tables
+            .iter()
+            .find(|t| t.name == "a/../dots.csv")
+            .unwrap();
+        assert!(dots.columns.is_empty());
+        assert!(
+            dots.properties["error"]
+                .as_str()
+                .unwrap()
+                .contains("segments")
         );
     }
 

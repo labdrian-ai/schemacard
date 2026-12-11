@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "a08c7a4659de4d447beb5e2ffdc78685ef1e829b",
+    "head": "5c9151e182f96143e126be5bf9f2f2941ed5fdd8",
+    "diff_sha256": "45940a3528808a9fd5f3793208be147958010a56005609924c85fbbac6d8ca08",
+    "paths": [
+      "README.md",
+      "docs/playbook/works/s3-source/decisions.md",
+      "odd/review-results/s3-source/67cc6ce1f494-2.verifier.json",
+      "odd/review-results/s3-source/a08c7a4659de-1.sweep.json",
+      "odd/review-results/s3-source/a08c7a4659de-2.exempt.json",
+      "odd/review-results/s3-source/a08c7a4659de-3.json",
+      "src/cli.rs",
+      "src/drivers/s3.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "a08c7a4659de4d447beb5e2ffdc78685ef1e829b",
+      "head": "5c9151e182f96143e126be5bf9f2f2941ed5fdd8",
+      "diff_sha256": "45940a3528808a9fd5f3793208be147958010a56005609924c85fbbac6d8ca08"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "README.md",
+        "docs/playbook/works/s3-source/decisions.md",
+        "odd/review-results/s3-source/67cc6ce1f494-2.verifier.json",
+        "odd/review-results/s3-source/a08c7a4659de-1.sweep.json",
+        "odd/review-results/s3-source/a08c7a4659de-2.exempt.json",
+        "odd/review-results/s3-source/a08c7a4659de-3.json",
+        "src/cli.rs",
+        "src/drivers/s3.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/s3.rs:234-281",
+        "severity": "WARNING",
+        "claim": "`.map_err(fetch)` wraps everything `get_range` returns, not only request failures. That includes a permanent, key-level refusal that `get_range` raises before any request is sent: `object key {key:?} has '.' or '..' segments, which cannot be requested as written` (client.rs:125-129), along with `the object key cannot be requested as written` (client.rs:171-173). S3 allows a listed key such as `shop/./orders.csv` or `shop/a/../b.parquet`. `list()` does not filter these keys out, and `Format::of` accepts them. Before this change such a file became one unreadable table with an `error` property. Now every sync of the whole source fails, every time, until someone renames the object in the bucket. The new README and decisions text describe a sync failure as transient ('run the sync again'), which does not hold for this case. A possible fix is to keep the key checks outside `Fetch`, so they stay per-file errors, and wrap only the errors from `self.get` that come from transport or status.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "fix3.diff s3.rs hunk @@ -206,9 +233,10 @@ and @@ -244,7 +275,10 @@: get_range(...).await.map_err(fetch)?",
+          "src/s3/client.rs:119-136 (worktree): the dot-segment bail! comes before self.get(...)",
+          "src/s3/client.rs:66-98: list() pushes every entry.key without filtering",
+          "src/drivers/s3.rs:162-164: an Err that downcasts to Fetch returns from snapshot"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/s3.rs:162-164",
+        "severity": "WARNING",
+        "claim": "A 404 on any one file now fails the whole sync, because the key 'no longer exists' (client.rs:324-326). Before, it failed only that file. A prefix that writers change all the time can therefore stop syncing for long periods. For example, Spark's S3 output committers write `_temporary/.../part-*.parquet` objects and delete them under the dataset prefix, and those keys match `Format::of`. A sync that runs while such a job is going can hit a deleted temporary file and abort. Before, the only effect was a short-lived unreadable table. The README states this trade-off, but there is no retry and no way to skip a file that disappeared after listing. Treating NoSuchKey (an object that was listed and is now gone) as 'skip this file' would avoid both dropping columns and failing the sync.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/s3/client.rs:324-326: NoSuchKey/404 with a key gives 'no longer exists; sync again'",
+          "fix3.diff README.md hunk line 19: 'a file changed or removed during the sync fails the whole sync'"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/cli.rs:618-1282",
+        "severity": "SUGGESTION",
+        "claim": "This change routes search, join's empty-path line, annotate, note and note lines through `shown()`. Other output in the same commands still prints catalog names raw. `join` prints `path.sql`, which is built from table and column names (S3 object keys and CSV headers once a relation exists). `print_table` prints the foreign-key `from`/`to` lines and the sample query title and author raw. The sanitising of untrusted S3 names on the terminal is therefore still partial. Notes are also flattened now: `shown(&n.text)` turns line breaks into spaces, so a multi-line note shows on one line in `describe`. No test in tests/cli.rs or src checks the old note, search or join text.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/cli.rs:619 outln!(\"-- path {} ({} hops)\\n{}\\n\", i + 1, path.hops, path.sql)",
+          "src/cli.rs:1239-1255 and 1274-1282: fk.from/fk.to and q.title/q.author not passed through shown()",
+          "src/cli.rs:968-978: shown() maps control characters, including '\\n', to ' '"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/963805169271/scratchpad/fix3.diff (8 paths). I treated the odd/review-results JSON files as records and the README and decisions.md as documentation that should match the code.",
+      "Worktree src/drivers/s3.rs:1-313. All three get_range call sites are wrapped in fetch, and both short-read 'changed' paths use changed(), which is a Fetch. Content errors are not wrapped: metadata_len, the footer length check, parquet::read_metadata, csv::infer, the too-small check and the panic JoinError. Returning Err drops the JoinSet, and AbortOnDrop then aborts the inner reads.",
+      "Worktree src/s3/client.rs:60-400. get_range, get, network_error and status_error build messages from the endpoint, the bucket, the key (Debug-escaped) and the server's Message (control characters removed, at most 300 characters). None of them includes the credentials or the signature. src/s3/config.rs:222 rejects userinfo in the endpoint.",
+      "Worktree src/sync.rs:13-31. sync_source returns the introspect error through `?` before apply_snapshot, so a failed S3 sync does not touch stored columns or the generation.",
+      "Worktree src/cli.rs:560-645, 960-990, 1236-1290: where shown() is used and what it does. Grepped the worktree for the old output strings ('note on', 'noted', 'described', 'no join path'). The only match is docs/quickstart.cast ('described shop:main.orders'), which shown() leaves unchanged.",
+      "The new test a_failed_request_fails_the_sync_instead_of_dropping_columns checks for 'denied.csv' and 'access denied'. These match status_error's 403 text and the added 'reading {:?}' context.",
+      "Nothing was run: no cargo fmt, clippy, tests or live S3 commands."
+    ]
+  }
+}
