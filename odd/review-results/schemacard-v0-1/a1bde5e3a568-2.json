@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "8d8a2f8b6b0b14110f849be0468d7b9a759d7594",
+    "head": "a1bde5e3a56822720b5ba3a42a5d6679beece019",
+    "diff_sha256": "62382ef84fd9e554ab044e5cdbbb45bec368b7a14cfefeca97fec0dfeaffe66c",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "CONTRIBUTING.md",
+      "README.md",
+      "docs/playbook/README.md",
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "odd/review-results/schemacard-v0-1/8d8a2f8b6b0b-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/8d8a2f8b6b0b-2.sweeper.json"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "8d8a2f8b6b0b14110f849be0468d7b9a759d7594",
+      "head": "a1bde5e3a56822720b5ba3a42a5d6679beece019",
+      "diff_sha256": "62382ef84fd9e554ab044e5cdbbb45bec368b7a14cfefeca97fec0dfeaffe66c"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "CONTRIBUTING.md",
+        "README.md",
+        "docs/playbook/README.md",
+        "docs/playbook/works/schemacard-v0-1/spec.md",
+        "odd/review-results/schemacard-v0-1/8d8a2f8b6b0b-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/8d8a2f8b6b0b-2.sweeper.json"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "docs/playbook/works/schemacard-v0-1/spec.md:49",
+        "severity": "WARNING",
+        "claim": "U7 is marked Done, but its own test criterion is 'CI green on main'. The commit is unpushed, and docs/playbook/README.md:10 says the next step is to push and get CI green. The status therefore claims a result that was never observed. The workflow has never run: the Postgres service DSN, the action versions and the release build are all unverified on GitHub Actions. Spec criterion S2 ('CI ... is green') is unmet at this commit.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "docs/playbook/works/schemacard-v0-1/spec.md:49",
+          "docs/playbook/README.md:10"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "README.md:18-26",
+        "severity": "WARNING",
+        "claim": "The quickstart adds both a sqlite source 'shop' and a postgres source 'warehouse', then runs `describe orders`, `join customers products` and `annotate orders ...` with no `source:` prefix and no `--source`. README.md:32 says a name that exists in two sources needs the prefix. If the warehouse also holds orders or customers (likely, given the shared acme-shop sample data), these commands fail as ambiguous. As written, the quickstart is not reliably runnable. Separately, `join` resolves `to` inside the source of `from`, so a mixed set of sources makes the outcome depend on the warehouse contents.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "README.md:32",
+          "src/cli.rs:339-348",
+          "src/store.rs:1509-1524"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "README.md:99-105",
+        "severity": "SUGGESTION",
+        "claim": "The role example grants only CONNECT and USAGE on schema public and says the catalog needs no SELECT. The driver reads only pg_catalog, which is visible regardless of privileges, so the claim holds. However, USAGE is not needed for introspection, and the example does not say that. It also gives no guidance on a role that can still write to other objects it may own. The example works as a least-privilege starting point but is slightly misleading about what is required.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:154-234"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": ".github/workflows/ci.yml:32-36",
+        "severity": "SUGGESTION",
+        "claim": "Third-party actions (actions/checkout@v4, dtolnay/rust-toolchain@stable, Swatinem/rust-cache@v2) are pinned to mutable tags, not commit SHAs. checkout keeps its token in the git config (no persist-credentials: false), and the job has no timeout-minutes or concurrency group. The permissions block is already contents: read, so the exposure is limited, but a pinned and trimmed workflow would be stricter. The pull_request trigger also runs fork code with the Postgres service, which holds only a throwaway password.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/ci.yml:8-9",
+          ".github/workflows/ci.yml:32-36"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": ".github/workflows/ci.yml:33",
+        "severity": "SUGGESTION",
+        "claim": "Cargo.toml uses edition 2024, and src/cli.rs uses let-chains (`if let ... && ...`), which need a recent stable Rust (1.88 or later). There is no rust-version in Cargo.toml and no pinned toolchain. CI on floating 'stable' will pick up new clippy lints, so `-D warnings` can turn red on a toolchain bump without any code change. README and CONTRIBUTING state no minimum Rust version for `cargo install`.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Cargo.toml:4",
+          "src/cli.rs:307-308"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read README.md, CONTRIBUTING.md and .github/workflows/ci.yml in full, and checked them against src/cli.rs (all flags, defaults, SCHEMACARD_* env vars, token and exposure rules, parse_addr), src/config.rs (default store and key paths), src/mcp.rs (tool names and descriptions, /mcp route, Host allow-list defaults, bearer check, agent:<name> attribution) and the src/drivers/sqlite.rs normalize_dsn, parse and open_read_only code (refusal of memory, vfs, %-escapes and #fragments; mode=ro; query_only).",
+      "Grepped src/drivers/postgres.rs (REPEATABLE READ READ ONLY with SET LOCAL statement_timeout, NoTls, PostgreSQL 12 minimum, pg_catalog-only queries) and src/crypto.rs (AES-256-GCM, random 96-bit nonce, context bound as associated data, 0600 file and 0700 dir). Grepped src/store.rs (MAX_REFERENCE_PARTS = 8, sync_generation refusal of overlapping syncs, store file mode 0600). All matched the README.",
+      "Confirmed tests/cli.rs, tests/http.rs, tests/mcp.rs, LICENSE and the Postgres live tests with SCHEMACARD_TEST_PG_DSN in src/drivers/postgres.rs exist, as CONTRIBUTING says. The sample data is fictional (acme shop) and mentions no real organization, person, host or email. BRIEF.local.md is not among the changed paths.",
+      "Read both odd/review-results JSON files: well-formed, and their base, head and diff_sha256 are consistent with each other.",
+      "Read the wiki changes at spec.md:49 and docs/playbook/README.md:10.",
+      "Not run: cargo, GitHub Actions, any test. No finding rests on execution."
+    ]
+  }
+}

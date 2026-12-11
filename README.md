@@ -21,9 +21,9 @@ echo 'host=db.internal user=catalog_ro password=… dbname=shop' \
   | schemacard source add warehouse --driver postgres --dsn -    # '-' reads the DSN from stdin
 schemacard sync                                  # introspect every source
 schemacard search customer
-schemacard describe orders
-schemacard join customers products
-schemacard annotate orders "One row per completed checkout"
+schemacard describe shop:main.orders
+schemacard join shop:main.customers shop:main.products
+schemacard annotate shop:main.orders "One row per completed checkout"
 schemacard glossary add "Basket size" "Average items per order" --link shop:main.order_items
 schemacard review list                           # proposals written by agents
 schemacard serve --stdio                         # or: schemacard serve --http :8080
@@ -101,7 +101,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
   ```sql
   CREATE ROLE catalog_ro LOGIN PASSWORD '…';
   GRANT CONNECT ON DATABASE shop TO catalog_ro;
-  GRANT USAGE ON SCHEMA public TO catalog_ro;   -- the catalog needs no SELECT on tables
+  -- That is all: schemacard reads only pg_catalog, so no USAGE or SELECT is needed.
   ```
 
 - **Credentials encrypted at rest.** Connection strings are sealed with AES-256-GCM before they reach the store, under a random 96-bit nonce, bound to the source name as associated data. The 256-bit key is a separate file (created `0600` in a `0700` directory on first use), so a copy of the store alone reveals no secret. Back the key up: without it, stored connection strings cannot be read and sources must be added again. `sync` never creates a key, and `source add` refuses a key that does not open the sources already stored.
