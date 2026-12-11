@@ -755,43 +755,49 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
             if proposals.is_empty() && links.is_empty() {
                 outln!("nothing to review");
             }
+            // Agents wrote these texts: control characters are shown as
+            // spaces so none can move the cursor or recolor the terminal.
             for p in proposals {
                 outln!(
                     "#{} {} (by {}, {})\n    {}",
                     p.id,
                     p.reference,
-                    p.author,
+                    shown(&p.author),
                     p.created_at,
-                    p.text
+                    shown(&p.text)
                 );
                 for e in store.description_evidence(p.id)? {
-                    outln!("    evidence: {}", evidence_line(&e));
+                    outln!("    evidence: {}", shown(&evidence_line(&e)));
                 }
             }
             for l in links {
                 match &l.pending_proposal {
                     Some(proposal) => outln!(
-                        "{} {} <- {}:{} (confirmed; new text proposed)\n    now: {}\n    proposed: {}",
+                        "{} {} <- {}:{} (confirmed; new text proposed by {})\n    now: {}\n    proposed: {}",
                         l.id,
                         l.reference,
                         l.repo,
-                        l.path,
-                        l.explanation,
-                        proposal
+                        shown(&l.path),
+                        shown(l.proposal_author.as_deref().unwrap_or("")),
+                        shown(&l.explanation),
+                        shown(proposal)
                     ),
                     None => outln!(
                         "{} {} <- {}:{} (by {}, {})\n    {}",
                         l.id,
                         l.reference,
                         l.repo,
-                        l.path,
-                        l.author,
+                        shown(&l.path),
+                        shown(&l.author),
                         l.updated_at,
-                        l.explanation
+                        shown(&l.explanation)
                     ),
                 }
                 for e in &l.evidence {
-                    outln!("    evidence: {}", evidence_line(e));
+                    outln!("    evidence: {}", shown(&evidence_line(e)));
+                }
+                for e in &l.proposal_evidence {
+                    outln!("    proposed evidence: {}", shown(&evidence_line(e)));
                 }
             }
         }
@@ -817,6 +823,14 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
         },
     }
     Ok(())
+}
+
+/// Agent-written text, one line, with control characters (escape
+/// sequences, line breaks) shown as spaces.
+fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 fn evidence_line(e: &crate::store::EvidenceView) -> String {

@@ -27,6 +27,9 @@ CREATE TABLE code_links (
     proposal TEXT,
     proposal_author TEXT,
     proposal_at TEXT,
+    -- The last proposal rejected on this confirmed link: the same text
+    -- comes back only with evidence it did not cite.
+    rejected_proposal TEXT,
     UNIQUE (object_id, repo_id, path)
 );
 CREATE INDEX code_links_status ON code_links(status);
@@ -44,6 +47,10 @@ CREATE TABLE evidence (
     note TEXT,
     fingerprint TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    -- active: backs the link or description as reviewed; proposed: backs
+    -- the text waiting on a confirmed link; rejected: backed a rejected
+    -- proposal, kept so the same proposal needs new evidence.
+    state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'proposed', 'rejected')),
     CHECK ((link_id IS NULL) <> (description_id IS NULL))
 );
 CREATE INDEX evidence_link ON evidence(link_id);
@@ -122,7 +129,13 @@ pub struct LinkView {
     /// An agent's newer text for a confirmed link, waiting for review.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_proposal: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal_author: Option<String>,
+    /// The evidence behind the reviewed text.
     pub evidence: Vec<EvidenceView>,
+    /// The evidence behind the waiting proposal, not yet reviewed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub proposal_evidence: Vec<EvidenceView>,
 }
 
 /// What `link_code` did.
@@ -179,13 +192,32 @@ enum Owner {
     Description(i64),
 }
 
-fn insert_evidence(tx: &Transaction<'_>, owner: Owner, evidence: &[NewEvidence]) -> Result<()> {
+/// Adds the evidence in `state`, skipping a citation the owner already has
+/// in that state, so citing the same line again adds nothing.
+fn insert_evidence(
+    tx: &Transaction<'_>,
+    owner: Owner,
+    evidence: &[NewEvidence],
+    state: &str,
+) -> Result<()> {
     let now = now(tx)?;
     let (link_id, description_id) = match owner {
         Owner::Link(id) => (Some(id), None),
         Owner::Description(id) => (None, Some(id)),
     };
     for item in evidence {
+        let known: bool = tx
+            .query_row(
+                "SELECT 1 FROM evidence WHERE link_id IS ?1 AND description_id IS ?2
+                   AND fingerprint = ?3 AND state = ?4",
+                params![link_id, description_id, item.fingerprint(), state],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if known {
+            continue;
+        }
         let (kind, repo, path, line, commit, table, note) = match item {
             NewEvidence::Code {
                 repo,
@@ -223,8 +255,8 @@ fn insert_evidence(tx: &Transaction<'_>, owner: Owner, evidence: &[NewEvidence])
         };
         tx.execute(
             "INSERT INTO evidence (link_id, description_id, kind, repo, path, line, commit_id,
-                 table_ref, note, fingerprint, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 table_ref, note, fingerprint, created_at, state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 link_id,
                 description_id,
@@ -236,7 +268,8 @@ fn insert_evidence(tx: &Transaction<'_>, owner: Owner, evidence: &[NewEvidence])
                 table,
                 note,
                 item.fingerprint(),
-                now
+                now,
+                state
             ],
         )?;
     }
@@ -327,12 +360,35 @@ impl Store {
                     (id, LinkWrite::Updated)
                 }
                 "confirmed" => {
+                    // The reviewed text and its evidence stay as they are;
+                    // the proposal and its evidence wait apart. A text
+                    // rejected here comes back only with new evidence.
+                    let rejected: Option<String> = tx.query_row(
+                        "SELECT rejected_proposal FROM code_links WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    if rejected.is_some_and(|r| normalize(&r) == normalize(&explanation)) {
+                        let known = fingerprints(&tx, "link_id = ?1 AND state = 'rejected'", id)?;
+                        if !has_new(evidence, &known) {
+                            bail!(
+                                "this text was rejected in review for L{id}; it is proposed again only with new evidence"
+                            );
+                        }
+                    }
+                    // A newer proposal replaces the one waiting, with its evidence.
+                    tx.execute(
+                        "DELETE FROM evidence WHERE link_id = ?1 AND state = 'proposed'",
+                        [id],
+                    )?;
                     tx.execute(
                         "UPDATE code_links SET proposal = ?2, proposal_author = ?3, proposal_at = ?4
                          WHERE id = ?1",
                         params![id, explanation, author, now],
                     )?;
-                    (id, LinkWrite::ProposedOnConfirmed)
+                    insert_evidence(&tx, Owner::Link(id), evidence, "proposed")?;
+                    tx.commit()?;
+                    return Ok((id, LinkWrite::ProposedOnConfirmed));
                 }
                 _ => {
                     let known = fingerprints(&tx, "link_id = ?1", id)?;
@@ -351,7 +407,7 @@ impl Store {
                 }
             },
         };
-        insert_evidence(&tx, Owner::Link(id), evidence)?;
+        insert_evidence(&tx, Owner::Link(id), evidence, "active")?;
         tx.commit()?;
         Ok((id, write))
     }
@@ -396,7 +452,7 @@ impl Store {
             params![object_id, text, author, now],
         )?;
         let id = tx.last_insert_rowid();
-        insert_evidence(&tx, Owner::Description(id), evidence)?;
+        insert_evidence(&tx, Owner::Description(id), evidence, "active")?;
         tx.commit()?;
         Ok(id)
     }
@@ -430,19 +486,38 @@ impl Store {
                 "UPDATE code_links SET status = 'discarded', reviewed_at = ?2 WHERE id = ?1",
                 params![id, now],
             )?,
-            ("confirmed", true, true) => tx.execute(
-                "UPDATE code_links SET body = proposal, author = proposal_author,
-                     updated_at = proposal_at, reviewed_at = ?2,
-                     proposal = NULL, proposal_author = NULL, proposal_at = NULL
-                 WHERE id = ?1",
-                params![id, now],
-            )?,
-            ("confirmed", true, false) => tx.execute(
-                "UPDATE code_links SET proposal = NULL, proposal_author = NULL, proposal_at = NULL,
-                     reviewed_at = ?2
-                 WHERE id = ?1",
-                params![id, now],
-            )?,
+            ("confirmed", true, true) => {
+                // The proposal's evidence now backs the text; the old text's
+                // evidence no longer does.
+                tx.execute(
+                    "DELETE FROM evidence WHERE link_id = ?1 AND state = 'active'",
+                    [id],
+                )?;
+                tx.execute(
+                    "UPDATE evidence SET state = 'active' WHERE link_id = ?1 AND state = 'proposed'",
+                    [id],
+                )?;
+                tx.execute(
+                    "UPDATE code_links SET body = proposal, author = proposal_author,
+                         updated_at = proposal_at, reviewed_at = ?2,
+                         proposal = NULL, proposal_author = NULL, proposal_at = NULL
+                     WHERE id = ?1",
+                    params![id, now],
+                )?
+            }
+            ("confirmed", true, false) => {
+                tx.execute(
+                    "UPDATE evidence SET state = 'rejected' WHERE link_id = ?1 AND state = 'proposed'",
+                    [id],
+                )?;
+                tx.execute(
+                    "UPDATE code_links SET rejected_proposal = proposal,
+                         proposal = NULL, proposal_author = NULL, proposal_at = NULL,
+                         reviewed_at = ?2
+                     WHERE id = ?1",
+                    params![id, now],
+                )?
+            }
             (status, _, _) => bail!("link L{id} is already {status}, with nothing waiting"),
         };
         tx.commit()?;
@@ -468,7 +543,7 @@ impl Store {
             &self.conn,
             &format!(
                 "SELECT l.id, s.name, o.schema_name, o.table_name, o.column_name, r.name, l.path,
-                        l.body, l.status, l.author, l.updated_at, l.proposal
+                        l.body, l.status, l.author, l.updated_at, l.proposal, l.proposal_author
                  FROM code_links l JOIN objects o ON o.id = l.object_id
                  JOIN sources s ON s.id = o.source_id JOIN repos r ON r.id = l.repo_id
                  WHERE {condition} ORDER BY l.id"
@@ -492,7 +567,9 @@ impl Store {
                         author: r.get(9)?,
                         updated_at: r.get(10)?,
                         pending_proposal: r.get(11)?,
+                        proposal_author: r.get(12)?,
                         evidence: Vec::new(),
+                        proposal_evidence: Vec::new(),
                     },
                     id,
                 ))
@@ -500,7 +577,10 @@ impl Store {
         )?;
         rows.into_iter()
             .map(|(mut view, id)| {
-                view.evidence = evidence_views(&self.conn, "link_id = ?1", id)?;
+                view.evidence =
+                    evidence_views(&self.conn, "link_id = ?1 AND state = 'active'", id)?;
+                view.proposal_evidence =
+                    evidence_views(&self.conn, "link_id = ?1 AND state = 'proposed'", id)?;
                 Ok(view)
             })
             .collect()
@@ -600,6 +680,48 @@ mod tests {
     }
 
     #[test]
+    fn a_proposal_on_a_confirmed_link_keeps_its_evidence_apart() {
+        let (mut store, table, repo) = store_with_table();
+        let path = "models/orders.sql";
+        let (id, _) = store
+            .link_code(table, repo, path, "builds orders", "agent:x", &[code(1)])
+            .unwrap();
+        store.review_link(id, true).unwrap();
+        store
+            .link_code(table, repo, path, "deletes orders", "agent:y", &[code(5)])
+            .unwrap();
+        let ids = format!("o.id IN ({table})");
+        let link = &store.links_of(&ids).unwrap()[0];
+        assert_eq!(
+            link.evidence.len(),
+            1,
+            "the reviewed text keeps only its own"
+        );
+        assert_eq!(link.proposal_evidence[0].line, Some(5));
+        assert_eq!(link.proposal_author.as_deref(), Some("agent:y"));
+        // Rejected: its evidence never backs the confirmed text, and the
+        // same text needs new evidence to come back.
+        store.review_link(id, false).unwrap();
+        let link = &store.links_of(&ids).unwrap()[0];
+        assert_eq!(link.evidence.len(), 1);
+        assert!(link.proposal_evidence.is_empty());
+        let err = store
+            .link_code(table, repo, path, "Deletes  orders", "agent:y", &[code(5)])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("rejected"), "{err}");
+        store
+            .link_code(table, repo, path, "deletes orders", "agent:y", &[code(6)])
+            .unwrap();
+        // Accepted: the proposal's evidence replaces the old text's.
+        store.review_link(id, true).unwrap();
+        let link = &store.links_of(&ids).unwrap()[0];
+        assert_eq!(link.explanation, "deletes orders");
+        assert_eq!(link.evidence[0].line, Some(6));
+        assert_eq!(link.evidence.len(), 1);
+    }
+
+    #[test]
     fn a_discarded_link_comes_back_only_with_new_evidence() {
         let (mut store, table, repo) = store_with_table();
         let (id, _) = store
@@ -636,7 +758,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(write, LinkWrite::Reopened);
-        assert_eq!(store.pending_links().unwrap()[0].evidence.len(), 3);
+        // The line cited again is not stored twice.
+        assert_eq!(store.pending_links().unwrap()[0].evidence.len(), 2);
     }
 
     #[test]

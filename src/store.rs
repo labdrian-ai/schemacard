@@ -16,7 +16,7 @@ use crate::model::{ForeignKey, Snapshot};
 
 mod links;
 mod repos;
-pub use links::{EvidenceView, LinkView, LinkWrite, NewEvidence};
+pub use links::{EvidenceView, LinkView, LinkWrite, MAX_EVIDENCE, NewEvidence};
 pub use repos::{CloneRecord, NewRepo, RepoRecord, RepoSummary, needs_study as repos_needs_study};
 
 /// Migrations in order; the store's `user_version` counts those applied.

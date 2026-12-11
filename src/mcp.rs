@@ -534,6 +534,10 @@ impl CatalogServer {
     /// clone (its commit is kept with it), a table must be in the catalog.
     fn evidence(&self, items: &[EvidenceParam]) -> Result<Vec<crate::store::NewEvidence>> {
         use crate::store::NewEvidence;
+        // Before any clone is read: a long list is refused at once.
+        if items.len() > crate::store::MAX_EVIDENCE {
+            anyhow::bail!("at most {} evidence items", crate::store::MAX_EVIDENCE);
+        }
         items
             .iter()
             .map(
