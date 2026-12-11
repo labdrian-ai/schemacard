@@ -150,7 +150,11 @@ fn ref_name(text: &str) -> Option<String> {
     let start = text.find("ref(")? + "ref(".len();
     let inner = &text[start..];
     let inner = &inner[..inner.find(')')?];
-    let last = inner.rsplit(',').next()?.trim();
+    // The last positional argument; keyword ones such as v=2 are left out.
+    let last = inner
+        .split(',')
+        .map(str::trim)
+        .rfind(|part| !part.contains('='))?;
     let name = last
         .strip_prefix('\'')
         .and_then(|s| s.strip_suffix('\''))
@@ -1170,6 +1174,14 @@ mod tests {
             ref_name("{{ get_where_subquery(ref('stg_orders')) }}").as_deref(),
             Some("stg_orders")
         );
+        assert_eq!(
+            ref_name("ref('customers', v=2)").as_deref(),
+            Some("customers")
+        );
+        assert_eq!(
+            ref_name("ref('acme_shop', 'customers', version=1)").as_deref(),
+            Some("customers")
+        );
         assert_eq!(ref_name("source('raw', 'orders')"), None);
         assert_eq!(ref_name("ref('')"), None);
     }
@@ -1202,7 +1214,11 @@ mod tests {
                 path.steps[0].condition,
                 "main.customers.id = main.orders.customer_id"
             );
-            assert!(path.sql.ends_with("-- inferred (R1)"), "{}", path.sql);
+            assert!(
+                path.sql.contains("JOIN main.orders /* inferred (R1) */ ON"),
+                "{}",
+                path.sql
+            );
             let orders = store.resolve_table(Some("shop"), "main.orders").unwrap();
             let described = store.describe_table(&orders).unwrap();
             assert_eq!(described.relations[0].to, "main.customers.id");
@@ -1214,6 +1230,42 @@ mod tests {
             store.review_relation(1, true).unwrap();
             assert!(!join(&store, "main.customers", "main.orders").steps[0].inferred);
         }
+    }
+
+    #[test]
+    fn a_relation_that_repeats_a_foreign_key_adds_no_second_path() {
+        let project = read_project(&fixture("acme_shop")).unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.add_source("shop", "sqlite", b"sealed").unwrap();
+        let generation = store.source("shop").unwrap().unwrap().sync_generation;
+        let snapshot = Snapshot {
+            tables: vec![
+                table("main", "customers", &["id", "email"]),
+                table("main", "orders", &["id", "customer_id"]),
+            ],
+            foreign_keys: vec![crate::model::ForeignKey {
+                name: "orders_customer".into(),
+                from_schema: "main".into(),
+                from_table: "orders".into(),
+                from_columns: vec!["customer_id".into()],
+                to_schema: "main".into(),
+                to_table: "customers".into(),
+                to_columns: vec!["id".into()],
+            }],
+        };
+        store.apply_snapshot(id, generation, &snapshot).unwrap();
+        assert_eq!(
+            import(&mut store, "shop", &project, None)
+                .unwrap()
+                .relations_added,
+            1
+        );
+        let (keys, _) = store.join_keys(id).unwrap();
+        let paths =
+            crate::joinpath::find_paths_marked(&keys, &[false], "main.customers", "main.orders", 3);
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].steps[0].foreign_key, "orders_customer");
+        assert!(!paths[0].steps[0].inferred);
     }
 
     #[test]

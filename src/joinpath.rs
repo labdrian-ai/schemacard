@@ -176,10 +176,14 @@ fn build_path(
                 .collect::<Vec<_>>()
                 .join(" AND ");
             let is_inferred = inferred.get(edge.fk).copied().unwrap_or(false);
-            sql.push_str(&format!("\nJOIN {b} ON {condition}"));
-            if is_inferred {
-                sql.push_str(&format!("  -- inferred ({})", fk.name));
-            }
+            // A block comment, so SQL appended to the line or joined into
+            // one line is never commented out.
+            let mark = if is_inferred {
+                format!("/* inferred ({}) */ ", fk.name)
+            } else {
+                String::new()
+            };
+            sql.push_str(&format!("\nJOIN {b} {mark}ON {condition}"));
             JoinStep {
                 from: a.clone(),
                 to: b.clone(),
@@ -311,9 +315,9 @@ mod tests {
         assert!(!paths[0].steps[0].inferred);
         assert!(paths[0].steps[1].inferred);
         assert!(
-            paths[0]
-                .sql
-                .ends_with("JOIN s.refunds ON s.orders.id = s.refunds.order_id  -- inferred (R4)"),
+            paths[0].sql.ends_with(
+                "JOIN s.refunds /* inferred (R4) */ ON s.orders.id = s.refunds.order_id"
+            ),
             "{}",
             paths[0].sql
         );

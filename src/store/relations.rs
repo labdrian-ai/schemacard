@@ -59,6 +59,38 @@ pub enum RelationWrite {
     Known,
 }
 
+type Ends = (String, String, Vec<String>, String, String, Vec<String>);
+
+fn ends(key: &ForeignKey) -> Ends {
+    (
+        key.from_schema.clone(),
+        key.from_table.clone(),
+        key.from_columns.clone(),
+        key.to_schema.clone(),
+        key.to_table.clone(),
+        key.to_columns.clone(),
+    )
+}
+
+fn reversed(key: &ForeignKey) -> Ends {
+    (
+        key.to_schema.clone(),
+        key.to_table.clone(),
+        key.to_columns.clone(),
+        key.from_schema.clone(),
+        key.from_table.clone(),
+        key.from_columns.clone(),
+    )
+}
+
+/// Both columns of a relation still exist in the catalog.
+const PRESENT: &str = "EXISTS (SELECT 1 FROM objects o WHERE o.source_id = r.source_id
+        AND o.kind = 'column' AND o.dropped_at IS NULL AND o.schema_name = r.from_schema
+        AND o.table_name = r.from_table AND o.column_name = r.from_column)
+    AND EXISTS (SELECT 1 FROM objects o WHERE o.source_id = r.source_id
+        AND o.kind = 'column' AND o.dropped_at IS NULL AND o.schema_name = r.to_schema
+        AND o.table_name = r.to_table AND o.column_name = r.to_column)";
+
 impl Store {
     /// Records an inferred relation between two columns of one source,
     /// unless it is already stored.
@@ -109,15 +141,9 @@ impl Store {
     pub fn relation_keys(&self, source_id: i64) -> Result<Vec<(ForeignKey, bool)>> {
         collect(
             &self.conn,
-            "SELECT id, from_schema, from_table, from_column, to_schema, to_table, to_column, status
-             FROM relations r WHERE source_id = ?1 AND status <> 'discarded'
-               AND EXISTS (SELECT 1 FROM objects o WHERE o.source_id = r.source_id
-                   AND o.kind = 'column' AND o.dropped_at IS NULL AND o.schema_name = r.from_schema
-                   AND o.table_name = r.from_table AND o.column_name = r.from_column)
-               AND EXISTS (SELECT 1 FROM objects o WHERE o.source_id = r.source_id
-                   AND o.kind = 'column' AND o.dropped_at IS NULL AND o.schema_name = r.to_schema
-                   AND o.table_name = r.to_table AND o.column_name = r.to_column)
-             ORDER BY id",
+            &format!("SELECT id, from_schema, from_table, from_column, to_schema, to_table, to_column, status
+             FROM relations r WHERE source_id = ?1 AND status <> 'discarded' AND {PRESENT}
+             ORDER BY id"),
             [source_id],
             |r| {
                 Ok((
@@ -143,24 +169,33 @@ impl Store {
         let mut keys = self.foreign_keys(source_id)?;
         let mut inferred = vec![false; keys.len()];
         for (key, only_inferred) in self.relation_keys(source_id)? {
+            // A relation that repeats a foreign key or an earlier relation,
+            // in either direction, would only add a copy of the same path.
+            let same = |k: &ForeignKey| ends(k) == ends(&key) || ends(k) == reversed(&key);
+            if keys.iter().any(same) {
+                continue;
+            }
             keys.push(key);
             inferred.push(only_inferred);
         }
         Ok((keys, inferred))
     }
 
-    /// Relations of a table, either side, leaving discarded ones out.
+    /// Relations of a table, either side, leaving out discarded ones and
+    /// ones whose columns were dropped, as join paths do.
     pub fn relations_of(&self, table: &ObjectRow) -> Result<Vec<RelationView>> {
         self.relations_where(
-            "r.source_id = ?1 AND r.status <> 'discarded'
-             AND ((r.from_schema = ?2 AND r.from_table = ?3) OR (r.to_schema = ?2 AND r.to_table = ?3))",
+            &format!(
+                "r.source_id = ?1 AND r.status <> 'discarded' AND {PRESENT}
+                 AND ((r.from_schema = ?2 AND r.from_table = ?3) OR (r.to_schema = ?2 AND r.to_table = ?3))"
+            ),
             params![table.source_id, table.schema, table.table],
         )
     }
 
-    /// Relations waiting for review, oldest first.
+    /// Relations waiting for review whose columns exist, oldest first.
     pub fn pending_relations(&self) -> Result<Vec<RelationView>> {
-        self.relations_where("r.status = 'inferred'", params![])
+        self.relations_where(&format!("r.status = 'inferred' AND {PRESENT}"), params![])
     }
 
     fn relations_where(
@@ -193,26 +228,28 @@ impl Store {
         )
     }
 
-    /// Confirms or discards a relation.
+    /// Confirms or discards an inferred relation. A review is final, as for
+    /// links: a reviewed relation is refused.
     pub fn review_relation(&mut self, id: i64, approve: bool) -> Result<()> {
         let now = now(&self.conn)?;
+        let wanted = if approve { "confirmed" } else { "discarded" };
+        // One statement: only an inferred relation changes.
+        let changed = self.conn.execute(
+            "UPDATE relations SET status = ?2, reviewed_at = ?3 WHERE id = ?1 AND status = 'inferred'",
+            params![id, wanted, now],
+        )?;
+        if changed == 1 {
+            return Ok(());
+        }
         let status: Option<String> = self
             .conn
             .query_row("SELECT status FROM relations WHERE id = ?1", [id], |r| {
                 r.get(0)
             })
             .optional()?;
-        let Some(status) = status else {
-            bail!("no relation with id R{id}");
-        };
-        let wanted = if approve { "confirmed" } else { "discarded" };
-        if status == wanted {
-            bail!("relation R{id} is already {status}");
+        match status {
+            None => bail!("no relation with id R{id}"),
+            Some(status) => bail!("relation R{id} is already {status}"),
         }
-        self.conn.execute(
-            "UPDATE relations SET status = ?2, reviewed_at = ?3 WHERE id = ?1",
-            params![id, wanted, now],
-        )?;
-        Ok(())
     }
 }
