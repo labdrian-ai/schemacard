@@ -23,4 +23,4 @@ Delivery: commit directly to main, one commit per unit.
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | CLI output written through one fallible writer; a broken pipe ends the command quietly with status 0 | The integration test above | none | Pending |
+| U1 | CLI output written through one fallible writer; a broken pipe ends the command quietly with status 0; clippy `print_stdout` denied crate-wide | The integration test above | none | Done |

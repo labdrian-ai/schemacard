@@ -4,6 +4,10 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Fixed
+
+- A command whose output is cut short, such as `schemacard describe orders | head -1`, now exits quietly with status 0 instead of panicking on the broken pipe.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

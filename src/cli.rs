@@ -14,6 +14,15 @@ use crate::store::Store;
 use crate::sync::lock;
 use crate::{config, drivers, joinpath, mcp};
 
+/// Writes one line to stdout and returns its error to the caller, unlike
+/// `println!`, which panics when the reader closed the pipe (`| head`).
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        writeln!(std::io::stdout().lock(), $($arg)*)?;
+    }};
+}
+
 #[derive(Parser)]
 #[command(
     name = "schemacard",
@@ -217,11 +226,22 @@ pub fn main() -> ExitCode {
     };
     match runtime.block_on(run(cli)) {
         Ok(()) => ExitCode::SUCCESS,
+        // The reader of our output went away, as `| head` does: what it
+        // wanted was printed, so stop quietly.
+        Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e:#}");
             ExitCode::FAILURE
         }
     }
+}
+
+fn is_broken_pipe(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+    })
 }
 
 struct Paths {
@@ -286,7 +306,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Init => {
             paths.store()?;
             paths.cipher_or_create()?;
-            println!(
+            outln!(
                 "store: {}\nkey:   {}",
                 paths.db.display(),
                 paths.key()?.display()
@@ -311,10 +331,10 @@ async fn run(cli: Cli) -> Result<()> {
             }
             let hits = store.search(&text, source.as_deref(), limit.into())?;
             if hits.is_empty() {
-                println!("no match");
+                outln!("no match");
             }
             for hit in hits {
-                println!(
+                outln!(
                     "{:<7} {}\n        {}",
                     hit.kind,
                     hit.reference,
@@ -331,9 +351,9 @@ async fn run(cli: Cli) -> Result<()> {
             let object = store.resolve_table(source.as_deref(), &table)?;
             let description = store.describe_table(&object)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&description)?);
+                outln!("{}", serde_json::to_string_pretty(&description)?);
             } else {
-                print_table(&description);
+                print_table(&description)?;
             }
         }
         Command::Join {
@@ -353,14 +373,14 @@ async fn run(cli: Cli) -> Result<()> {
                 max_paths.into(),
             );
             if found.is_empty() {
-                println!(
+                outln!(
                     "no join path between {} and {}",
                     from.reference(),
                     to.reference()
                 );
             }
             for (i, path) in found.iter().enumerate() {
-                println!("-- path {} ({} hops)\n{}\n", i + 1, path.hops, path.sql);
+                outln!("-- path {} ({} hops)\n{}\n", i + 1, path.hops, path.sql);
             }
         }
         Command::Annotate {
@@ -371,7 +391,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mut store = paths.store()?;
             let object = resolve_target(&store, &target)?;
             store.set_description(object.id, &text, &author_or_user(author))?;
-            println!("described {}", object.reference());
+            outln!("described {}", object.reference());
         }
         Command::Note {
             target,
@@ -381,7 +401,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mut store = paths.store()?;
             let object = resolve_target(&store, &target)?;
             store.add_note(object.id, &text, &author_or_user(author))?;
-            println!("noted {}", object.reference());
+            outln!("noted {}", object.reference());
         }
         Command::Glossary(GlossaryCommand::Add {
             term,
@@ -400,20 +420,22 @@ async fn run(cli: Cli) -> Result<()> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             store.glossary_upsert(&term, &definition, &author_or_user(author), &ids)?;
-            println!("saved term {term}");
+            outln!("saved term {term}");
         }
         Command::Glossary(GlossaryCommand::Show { term }) => {
             let entries = paths.store()?.glossary_lookup(&term, 10)?;
             if entries.is_empty() {
-                println!("no term matches {term:?}");
+                outln!("no term matches {term:?}");
             }
             for entry in entries {
-                println!(
+                outln!(
                     "{} ({})\n  {}",
-                    entry.term, entry.match_kind, entry.definition
+                    entry.term,
+                    entry.match_kind,
+                    entry.definition
                 );
                 for link in entry.linked_objects {
-                    println!("  -> {link}");
+                    outln!("  -> {link}");
                 }
             }
         }
@@ -473,7 +495,7 @@ fn source(paths: &Paths, cmd: SourceCommand) -> Result<()> {
             };
             let sealed = cipher.seal(&name, dsn.as_bytes())?;
             store.add_source(&name, driver.name(), &sealed)?;
-            println!(
+            outln!(
                 "added source {name} ({}); run: schemacard sync {name}",
                 driver.name()
             );
@@ -481,12 +503,12 @@ fn source(paths: &Paths, cmd: SourceCommand) -> Result<()> {
         SourceCommand::List => {
             let sources = paths.store()?.sources()?;
             if sources.is_empty() {
-                println!(
+                outln!(
                     "no sources; add one with: schemacard source add <name> --driver sqlite --dsn <path>"
                 );
             }
             for s in sources {
-                println!(
+                outln!(
                     "{:<16} {:<9} tables={} views={} columns={} fks={} dropped={} last_sync={}",
                     s.name,
                     s.driver,
@@ -503,7 +525,7 @@ fn source(paths: &Paths, cmd: SourceCommand) -> Result<()> {
             if !paths.store()?.remove_source(&name)? {
                 bail!("no source named {name}");
             }
-            println!("removed source {name}");
+            outln!("removed source {name}");
         }
     }
     Ok(())
@@ -522,9 +544,15 @@ async fn sync(paths: &Paths, name: Option<String>) -> Result<()> {
     let mut failed = 0;
     for name in names {
         match crate::sync::sync_source(&store, &cipher, &name).await {
-            Ok(r) => println!(
+            Ok(r) => outln!(
                 "synced {name}: {} tables, {} views, {} columns, {} foreign keys ({} new, {} restored, {} dropped)",
-                r.tables, r.views, r.columns, r.foreign_keys, r.added, r.restored, r.dropped
+                r.tables,
+                r.views,
+                r.columns,
+                r.foreign_keys,
+                r.added,
+                r.restored,
+                r.dropped
             ),
             Err(e) => {
                 failed += 1;
@@ -544,22 +572,26 @@ fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
         ReviewCommand::List => {
             let proposals = store.pending_proposals()?;
             if proposals.is_empty() {
-                println!("nothing to review");
+                outln!("nothing to review");
             }
             for p in proposals {
-                println!(
+                outln!(
                     "#{} {} (by {}, {})\n    {}",
-                    p.id, p.reference, p.author, p.created_at, p.text
+                    p.id,
+                    p.reference,
+                    p.author,
+                    p.created_at,
+                    p.text
                 );
             }
         }
         ReviewCommand::Approve { id } => {
             store.review(id, true)?;
-            println!("approved #{id}");
+            outln!("approved #{id}");
         }
         ReviewCommand::Reject { id } => {
             store.review(id, false)?;
-            println!("rejected #{id}");
+            outln!("rejected #{id}");
         }
     }
     Ok(())
@@ -683,16 +715,16 @@ fn read_secret_line(input: &mut impl BufRead) -> Result<String> {
     Ok(line)
 }
 
-fn print_table(d: &crate::store::TableDescription) {
+fn print_table(d: &crate::store::TableDescription) -> Result<()> {
     let flag = if d.dropped { " [dropped]" } else { "" };
-    println!("{} ({}){flag}", d.reference, d.kind);
+    outln!("{} ({}){flag}", d.reference, d.kind);
     if let Some(rows) = d.row_estimate {
-        println!("~{rows} rows");
+        outln!("~{rows} rows");
     }
     if let Some(desc) = &d.description {
-        println!("{}", desc.text);
+        outln!("{}", desc.text);
     }
-    println!();
+    outln!();
     for c in &d.columns {
         let mut tags = Vec::new();
         if c.primary_key {
@@ -707,13 +739,13 @@ fn print_table(d: &crate::store::TableDescription) {
         if c.dropped {
             tags.push("dropped".to_string());
         }
-        println!("  {:<24} {:<18} {}", c.name, c.data_type, tags.join(", "));
+        outln!("  {:<24} {:<18} {}", c.name, c.data_type, tags.join(", "));
         if let Some(desc) = &c.description {
-            println!("  {:<24} {desc}", "");
+            outln!("  {:<24} {desc}", "");
         }
     }
     for fk in &d.foreign_keys_out {
-        println!(
+        outln!(
             "  -> {} ({}) references {} ({})",
             fk.from,
             fk.from_columns.join(", "),
@@ -722,7 +754,7 @@ fn print_table(d: &crate::store::TableDescription) {
         );
     }
     for fk in &d.foreign_keys_in {
-        println!(
+        outln!(
             "  <- {} ({}) references this ({})",
             fk.from,
             fk.from_columns.join(", "),
@@ -730,11 +762,11 @@ fn print_table(d: &crate::store::TableDescription) {
         );
     }
     for n in &d.notes {
-        println!("  note on {} by {}: {}", n.reference, n.author, n.text);
+        outln!("  note on {} by {}: {}", n.reference, n.author, n.text);
     }
     for q in &d.sample_queries {
         let verified = if q.verified { "verified" } else { "unverified" };
-        println!(
+        outln!(
             "  query \"{}\" ({verified}, by {}):\n    {}",
             q.title,
             q.author,
@@ -742,14 +774,15 @@ fn print_table(d: &crate::store::TableDescription) {
         );
     }
     if !d.glossary_terms.is_empty() {
-        println!("  glossary: {}", d.glossary_terms.join(", "));
+        outln!("  glossary: {}", d.glossary_terms.join(", "));
     }
     if !d.pending_proposals.is_empty() {
-        println!(
+        outln!(
             "  {} proposal(s) waiting: schemacard review list",
             d.pending_proposals.len()
         );
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -204,3 +204,31 @@ fn an_exposed_bind_without_a_token_is_refused() {
     assert!(!out.status.success());
     assert!(stderr(&out).contains("refusing"), "{}", stderr(&out));
 }
+
+/// `schemacard describe ... | head` must stop quietly: stdout is a pipe whose
+/// reader is already gone, so the first write fails with a broken pipe.
+#[test]
+fn a_closed_output_pipe_ends_the_command_quietly() {
+    let ws = Workspace::new();
+    ws.ok(&["init"], None);
+    ws.add_shop();
+    for args in [
+        &["describe", "orders"][..],
+        &["search", "customer"][..],
+        &["source", "list"][..],
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_schemacard"))
+            .args(args)
+            .env("SCHEMACARD_DB", ws.path("data/schemacard.db"))
+            .env("SCHEMACARD_KEY_FILE", ws.path("cfg/key"))
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(stderr(&out).is_empty(), "{args:?}: {}", stderr(&out));
+        assert!(out.status.success(), "{args:?}: {:?}", out.status);
+    }
+}

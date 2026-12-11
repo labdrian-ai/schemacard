@@ -4,6 +4,10 @@
 //! meaning people add in its own SQLite store, and serves that catalog to AI
 //! agents over MCP.
 
+// `println!` panics when stdout is a closed pipe (`| head`); write through
+// the CLI's `outln!`, which returns the error instead.
+#![deny(clippy::print_stdout)]
+
 pub mod cli;
 pub mod config;
 pub mod crypto;
