@@ -2,5 +2,6 @@
 *.local.md
 .atl/
 *.db
+!/examples/acme.db
 *.db-wal
 *.db-shm

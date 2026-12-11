@@ -10,23 +10,63 @@ One binary, one SQLite file of its own, MIT licensed.
 
 Agents that write SQL or answer data questions fail on the same things people do: which table holds what, how two tables join, what "active customer" means here, and which column is a trap. That knowledge usually lives in a few heads. schemacard keeps it next to the schema, lets agents read it, and lets them propose additions that a person approves.
 
-## Quickstart
+## Quickstart in 2 minutes
+
+The repository ships a small demo database, [`examples/acme.db`](examples/acme.db): a fictional acme shop with customers, products, orders and order items, built from [`examples/acme.sql`](examples/acme.sql).
+
+**1. Catalog the demo database.**
 
 ```sh
-cargo install --git https://github.com/labdrian-ai/schemacard   # or: cargo build --release
+git clone https://github.com/labdrian-ai/schemacard && cd schemacard   # or download examples/acme.db alone
 
-schemacard init                                  # store + key file
-schemacard source add shop --driver sqlite --dsn ./acme-shop.db
-echo 'host=db.internal user=catalog_ro password=… dbname=shop' \
-  | schemacard source add warehouse --driver postgres --dsn -    # '-' reads the DSN from stdin
-schemacard sync                                  # introspect every source
+schemacard init                                              # store + key file
+schemacard source add shop --driver sqlite --dsn examples/acme.db
+schemacard sync                                              # shop: 4 tables, 1 views, 21 columns, 3 foreign keys
 schemacard search customer
 schemacard describe shop:main.orders
-schemacard join shop:main.customers shop:main.products
-schemacard annotate shop:main.orders "One row per completed checkout"
+schemacard join shop:main.customers shop:main.products       # the FK path, with its JOIN clauses
+schemacard annotate shop:main.orders "One row per checkout; status moves pending -> paid -> shipped"
 schemacard glossary add "Basket size" "Average items per order" --link shop:main.order_items
-schemacard review list                           # proposals written by agents
-schemacard serve --stdio                         # or: schemacard serve --http :8080
+```
+
+**2. Give it to your agent over stdio.**
+
+Claude Code:
+
+```sh
+claude mcp add schemacard -- schemacard serve --stdio
+```
+
+Cursor, in `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
+
+```json
+{
+  "mcpServers": {
+    "schemacard": {
+      "command": "schemacard",
+      "args": ["serve", "--stdio"]
+    }
+  }
+}
+```
+
+Then ask the agent: *"Using schemacard, how do I get each customer's total spend?"* The agent can search the catalog, describe `orders` with your description, and ask `find_join_path` how `customers` reaches `order_items`.
+
+**3. Or serve it over HTTP** for several agents or a remote client:
+
+```sh
+SCHEMACARD_HTTP_TOKEN=change-me schemacard serve --http :8080   # endpoint: http://127.0.0.1:8080/mcp
+claude mcp add --transport http schemacard http://127.0.0.1:8080/mcp --header "Authorization: Bearer change-me"
+```
+
+In Cursor, use `"url": "http://127.0.0.1:8080/mcp"` and `"headers": { "Authorization": "Bearer change-me" }` instead of `command` and `args`.
+
+A PostgreSQL source is added the same way; pass its connection string on stdin so it stays out of shell history:
+
+```sh
+echo 'host=db.internal user=catalog_ro password=… dbname=shop' \
+  | schemacard source add warehouse --driver postgres --dsn -
+schemacard review list                                       # descriptions proposed by agents
 ```
 
 Objects are referenced as `table`, `schema.table`, `table.column` or `schema.table.column`, optionally prefixed with `source:` (`shop:main.orders`). A name that exists in two sources needs the prefix or `--source`; a reference that could name a table or a column is reported as ambiguous. References have at most 8 dot-separated parts.
