@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "53dbeb1d26a5c267f6a11e4c96060706630c7c8f",
+    "head": "d130e69779bfc7669337df25779826923c8910fe",
+    "diff_sha256": "a55491a5dad3a782da945cad7baf98cc256f099106d7eaa876cb5b7e04faaff0",
+    "paths": [
+      ".github/workflows/release.yml",
+      "Dockerfile",
+      "README.md",
+      "docs/quickstart.cast",
+      "docs/quickstart.gif",
+      "scripts/changelog-section.sh",
+      "scripts/demo-quickstart.sh",
+      "scripts/image-smoke.sh"
+    ]
+  },
+  "rows": [
+    "recall",
+    "readability",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "53dbeb1d26a5c267f6a11e4c96060706630c7c8f",
+      "head": "d130e69779bfc7669337df25779826923c8910fe",
+      "diff_sha256": "a55491a5dad3a782da945cad7baf98cc256f099106d7eaa876cb5b7e04faaff0"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/release.yml",
+        "Dockerfile",
+        "README.md",
+        "docs/quickstart.cast",
+        "docs/quickstart.gif",
+        "scripts/changelog-section.sh",
+        "scripts/demo-quickstart.sh",
+        "scripts/image-smoke.sh"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "scripts/demo-quickstart.sh:560-566",
+        "severity": "WARNING",
+        "claim": "run() echoes the command as 'schemacard %s' with \"$*\", which drops the argument quoting. The recording (docs/quickstart.cast and the GIF in the README) shows commands that differ from the ones that ran. One example is `schemacard annotate shop:main.orders One row per checkout; status moves pending -> paid -> shipped`. If a reader copies that line into a shell, the shell splits it at ';' and the '>' in '->' redirects output, so it creates files named 'paid' and 'shipped' and annotates only 'One row per checkout'. Another is `glossary add Basket size Average items per order`, which passes different arguments than the run did. README.md:86-87 shows the correct quoted forms, so the recording and the text quickstart disagree.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "scripts/demo-quickstart.sh:561 printf '... schemacard %s\\n' \"$*\"",
+          "docs/quickstart.cast:492 and :495 show the unquoted commands",
+          "README.md:86-87 shows the quoted commands"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "README.md:418-422",
+        "severity": "WARNING",
+        "claim": "The install section tells users to run `brew install labdrian-ai/tap/schemacard`. Under spec U6 the tap repository labdrian-ai/homebrew-tap and its formula are created only after the v0.2.0 tag is published. Decision release-v0-2-5 also allows 'document and skip' if the tap gets complicated. This README ships inside every release archive (release.yml copies README.md into the archive) and sits at the tagged commit, so until U6 finishes, or for good if U6 skips the tap, the documented brew command fails. Nothing in this range creates the tap or tests it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "docs/playbook/works/release-v0-2/spec.md:53 (U6 creates the tap after tagging)",
+          "docs/playbook/works/release-v0-2/decisions.md:11 ('If this becomes complicated, document and skip')",
+          ".github/workflows/release.yml:112 copies README.md into each archive"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".github/workflows/release.yml:15-17",
+        "severity": "SUGGESTION",
+        "claim": "The header comment refers to 'env PUBLISH below', but the workflow defines no PUBLISH env; the env block holds only CARGO_TERM_COLOR. The comment explains the safety-critical publish gate by pointing at something that does not exist. A maintainer may then look for or add a PUBLISH variable and expect it to gate the write jobs, when the only gate is the condition repeated in each job's if:.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/release.yml:26-27 env holds only CARGO_TERM_COLOR"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "scripts/image-smoke.sh:613-638",
+        "severity": "SUGGESTION",
+        "claim": "The image declares VOLUME /data. The two containers started with `docker run -d` (no --rm) each get an anonymous volume, and `docker rm` without -v leaves those volumes behind. The same happens in fail(), which uses `docker rm -f`. On CI runners the leak does not matter because they are ephemeral, but each local run of the documented script leaves two orphan volumes.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Dockerfile:42 VOLUME [\"/data\"]",
+          "scripts/image-smoke.sh:618 and :638 use docker rm without -v"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "scripts/demo-quickstart.sh:549",
+        "severity": "SUGGESTION",
+        "claim": "The documented recording command uses `--rows 30`, but the committed docs/quickstart.cast header records rows 32. The cast was not made with the command the script documents, so running that command does not reproduce the committed recording's geometry.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "docs/quickstart.cast:1 \"term\":{\"cols\":100,\"rows\":32}"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full text diff /tmp/claude-1000/s/053095730511/scratchpad/cum.diff (all 8 paths)",
+      "Read Dockerfile and .github/workflows/ci.yml in the worktree at head (actions pinned to major tags the same way as ci.yml; rust-version 1.89 matches the README)",
+      "Checked src/mcp.rs:348-434 (DEFAULT_ALLOWED_HOSTS includes ::1; graceful shutdown is ctrl_c only, which supports STOPSIGNAL SIGINT) and src/cli.rs:171-184 and :619 (the 'refusing to serve' text the smoke test matches)",
+      "Checked Cargo.toml version 0.2.0 and the CHANGELOG.md 0.2.0 section and link layout against how changelog-section.sh parses it",
+      "Checked README.md:86-87 quickstart quoting against the cast",
+      "Checked spec.md and decisions.md release-v0-2-5 and -7 for the Homebrew tap timing",
+      "docs/quickstart.gif: viewed the first frame only (the image reader shows a single frame); the GIF frames were not checked against the cast",
+      "Verified the publish gating: every write job has `if: github.event_name == 'push' && github.ref_type == 'tag'`; the image job is dispatch-only and read-only; the order is draft, then image tags, then the public release",
+      "Nothing was run: no workflow, script, shellcheck or docker command"
+    ]
+  }
+}

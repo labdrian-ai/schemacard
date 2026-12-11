@@ -1,0 +1,15 @@
+{
+  "kind": "sweeper",
+  "base": "3f7f1444430388a4545b11f79a8ec517e2e93de2",
+  "head": "d130e69779bfc7669337df25779826923c8910fe",
+  "diff_sha256": "0fb357ccd18263c5a9ec3fc9720ce993371f3a3c4cda1b098183c11d695992a2",
+  "sweep": "d130e69779bf-1.sweep.json",
+  "commit": null,
+  "candidates": [
+    {
+      "candidate": "T1 name: --rm",
+      "disposition": "live",
+      "evidence": "`--rm` is a docker CLI flag, not a name the project declares. I ran `rg -n -e '--rm'` over CONTRIBUTING.md, Dockerfile, README.md, scripts and .github. Dockerfile:4-8 and README.md:49-55 hold the usage examples for `docker run --rm ... init|sync|serve`, which the diff did not touch. CONTRIBUTING.md:18 has `docker run -d --rm` for the Postgres container. scripts/image-smoke.sh:20 and :22 still use `docker run --rm` for the `--version` and `id -u` checks. Only the long-running smoke container moved to `docker run -d --name`, then `docker wait` and `docker rm` (image-smoke.sh:28-33, 40-53), and that use of `--rm` is gone. No prose names the old `timeout 30 docker run --rm --name` form: `rg` for `--name`, `docker wait|rm` and `smoke` outside odd/ and target/ found nothing stale. I ran no tests or lint, because nothing was changed."
+    }
+  ]
+}

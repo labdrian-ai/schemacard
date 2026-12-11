@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "3c6f8e86bad5ef4499e06edd6ef6ce20eb9289a9",
+    "head": "3f7f1444430388a4545b11f79a8ec517e2e93de2",
+    "diff_sha256": "9bc5f1b270be79c5f6a4de4e39bb992155d532d55d69603bd0be64cb647972ee",
+    "paths": [
+      ".github/workflows/release.yml",
+      "scripts/image-smoke.sh"
+    ]
+  },
+  "rows": [
+    "recall",
+    "readability",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "3c6f8e86bad5ef4499e06edd6ef6ce20eb9289a9",
+      "head": "3f7f1444430388a4545b11f79a8ec517e2e93de2",
+      "diff_sha256": "9bc5f1b270be79c5f6a4de4e39bb992155d532d55d69603bd0be64cb647972ee"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/release.yml",
+        "scripts/image-smoke.sh"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "scripts/image-smoke.sh:25-29",
+        "severity": "WARNING",
+        "claim": "`timeout 30 docker run ...` does not bound the regression it is there for. timeout sends SIGTERM to the docker CLI. An attached `docker run` (sig-proxy is on by default) passes that SIGTERM on to the container and keeps waiting instead of exiting. Inside the container, schemacard is PID 1 and installs a handler only for SIGINT (tokio::signal::ctrl_c, src/mcp.rs:429), so it ignores SIGTERM, as the Dockerfile comment at lines 44-45 says. timeout has no -k, so no SIGKILL follows. An image that serves without a token would therefore keep the step running until the job's timeout-minutes: 60, not 30 seconds. If the CLI were killed some other way, the container (--rm, --name $name) would keep running, and the next `docker run -d --name \"$name\"` would fail on a name conflict and exit through set -e without the fail() message. The job-level timeout does stop the endless hang, but the comment's 30-second promise is false. Fix: run detached and use `timeout 30 docker wait`, or pass --sig-proxy=false with `timeout -k`, and remove the container in both cases.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "scripts/image-smoke.sh:25-29",
+          "Dockerfile:44-46",
+          "src/mcp.rs:429"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "scripts/image-smoke.sh:30-33",
+        "severity": "WARNING",
+        "claim": "The refusal check matches `*\"without a token\"*`. That text is in both the refusal (src/cli.rs:619, \"refusing to serve {addr} without a token\") and the --insecure-no-auth warning (src/cli.rs:623, \"serving on {addr} without a token: anyone who can reach it...\"). Suppose a regression makes the default command start insecure, and the timeout works (after F1 is fixed): the log carries the warning, the exit status is non-zero (124), and the check passes an image that serves with no auth. Match \"refusing to serve\" instead.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "scripts/image-smoke.sh:30-33",
+          "src/cli.rs:617-624"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".github/workflows/release.yml:221-228",
+        "severity": "WARNING",
+        "claim": "`docker inspect -f '{{index .RepoDigests 0}}'` assumes the first RepoDigest belongs to the ghcr reference just pushed. The same local image also carries the tag schemacard:smoke. Docker 29 uses the containerd image store by default, and that store fills RepoDigests from every tag's name and target digest, so entry 0 could be docker.io/library/schemacard@sha256:... Then image-tag's case guard at lines 296-299 rejects it. That happens only after both VERSION-arch tags are pushed and the draft release exists, so the release fails partway. The guard stops a wrong digest from being published; this risk is about a failed release, not a wrong one. No run shows which store the runners use, because the workflow has not run yet. Fix: pick the entry with the \"$image@\" prefix, or read the digest from the `docker push` output or `docker buildx imagetools inspect`. Also with the containerd store, a load from build-push-action v7 can include a provenance attestation, so the pushed digest may be an index rather than a single manifest. imagetools create should accept that, but no run has confirmed it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/release.yml:224-228",
+          ".github/workflows/release.yml:292-301"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": ".github/workflows/release.yml:178-183",
+        "severity": "SUGGESTION",
+        "claim": "The pushed image is now the tested one: the same local image is tagged, pushed and resolved to a digest in one job, which answers the second-build finding. The cost is a new mutable public tag per architecture (VERSION-amd64, VERSION-arm64) next to the owner-specified VERSION and latest. Every run of image-push rebuilds and overwrites it. If the whole workflow is re-run after the release is published, image-push repoints VERSION-arch to a fresh build. release-draft then fails at `gh release create`, because the release exists and is not a draft. From then on VERSION-arch and VERSION point to different builds. Neither the comment nor the spec says that these tags exist or can drift.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/release.yml:223-225",
+          ".github/workflows/release.yml:256-261"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/053095730511/scratchpad/fix4.diff",
+      "Read /home/labdrian/schemacard-worktrees/review-3f7f14444303/.github/workflows/release.yml whole: every job holding contents: write or packages: write (image-push, release-draft, image-tag, release-publish) is gated on github.event_name == 'push' && github.ref_type == 'tag'; workflow_dispatch runs only the image job, which has no write permission and does not log in",
+      "Artifact handoff checked: upload path digests/* gives artifact files amd64 and arm64; download with pattern digest-* and merge-multiple: true puts them in digests/; image-tag reads exactly amd64 and arm64, and $(cat) strips the trailing newline",
+      "image-smoke.sh: `if out=$(...)` suspends set -e for the command substitution, and out stays set after the if; `code=$(curl ...) || true` gives 000 on connection failure, and the loop is bounded at about 10 x (5 s + 1 s)",
+      "Read Dockerfile lines 36-53 (STOPSIGNAL SIGINT, PID 1 ignores SIGTERM, CMD with no --insecure-no-auth)",
+      "Read src/cli.rs lines 605-629 (the refusal and the insecure warning both contain 'without a token')",
+      "Grep in src for signal handling: only tokio::signal::ctrl_c at src/mcp.rs:429",
+      "Not run: no command was executed (review is read-only)"
+    ]
+  }
+}

@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "a52438d59a0ccf7a8fec57c04522ddf232205655",
+    "head": "911bd010e41c7c92449b1eabe5905e72eacd902f",
+    "diff_sha256": "84ad1f68603554118ff44e1bee0976ea322d8db3f754ae98ef85f3365c45b81f",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "CHANGELOG.md",
+      "README.md"
+    ]
+  },
+  "rows": [
+    "recall",
+    "readability",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "a52438d59a0ccf7a8fec57c04522ddf232205655",
+      "head": "911bd010e41c7c92449b1eabe5905e72eacd902f",
+      "diff_sha256": "84ad1f68603554118ff44e1bee0976ea322d8db3f754ae98ef85f3365c45b81f"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "CHANGELOG.md",
+        "README.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "CHANGELOG.md:25",
+        "severity": "WARNING",
+        "claim": "The new CHANGELOG line says that on Unix the key mode 'must be at most 0600, or 0640 when root owns it'. The code checks a different rule. load_key masks with allowed = 0o700 (non-root) or 0o740 (root) and refuses only bits outside that mask. So 0700 is accepted for any owner, and 0740 or 0700 when root owns the key. Neither fits 'at most 0600/0640'. The unit test a_key_other_users_can_read_is_refused asserts that 0o700 is accepted. Concrete failure: a user who reads the changelog would expect a 0700 key to be refused, or would conclude that schemacard is stricter than libpq, but it is accepted. This fails the criterion that the statements match the code. A more accurate wording: 'no group or other permission bits, except group read when root owns it'. The same imprecision is in the load_key doc comment at src/drivers/postgres_tls.rs:503-504, which this diff did not change.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff CHANGELOG.md hunk @@ -22,7 +22,7 @@ added line",
+          "src/drivers/postgres_tls.rs:514-516 (allowed = if uid==0 {0o740} else {0o700}; mode & 0o777 & !allowed != 0 => bail)",
+          "src/drivers/postgres_tls.rs:904 (0o700 asserted accepted)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".github/workflows/ci.yml:47-54",
+        "severity": "SUGGESTION",
+        "claim": "The new msrv job runs only on ubuntu-latest. At toolchain 1.89 it compiles only the unix cfg paths. The #[cfg(not(unix))] code in src/crypto.rs:128 and :162, which goes into the Windows binaries this release ships, is never checked at the declared rust-version 1.89. If that code uses an API stabilised after 1.89, the rust-version claim is false for Windows source builds and CI stays green. Cheapest fix: add a windows-latest leg to the msrv job, or add a target to the 1.89 toolchain and run cargo check --target x86_64-pc-windows-msvc. Existing jobs are not weakened: check and tls are unchanged, the action tags (@v4, @1.89, @v2) follow the style of the file, and --locked is valid because Cargo.lock is committed.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/ci.yml:48-54",
+          "src/crypto.rs:128",
+          "src/crypto.rs:162"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/053095730511/scratchpad/fix1.diff",
+      "Read /home/labdrian/schemacard-worktrees/review-911bd010e41c/.github/workflows/ci.yml in full: the msrv job is added, and the check and tls jobs are unchanged",
+      "Cargo.toml: rust-version = \"1.89\", edition 2024; Cargo.lock is present, so --locked is valid",
+      "src/drivers/postgres_tls.rs:503-521 load_key: is_file check on all platforms; the mode check is #[cfg(unix)] only with mask 0o700/0o740 by uid. So the README and CHANGELOG claim that the check is Unix-only and Windows checks only regular-file is correct",
+      "src/drivers/postgres_tls.rs:879-920 tests: the permission test is unix-only, 0o700 is accepted, and 0o640 is accepted only for root",
+      "Searched *.rs for cfg(windows)/cfg(not(unix))/target_os: matches only at src/crypto.rs:128 and :162",
+      "Risk 3,5 (contracts others consume, and delivery/environment): no secret, path-escape or exec/net import is introduced; the workflow keeps permissions: contents: read",
+      "Nothing was run (reviewer is read-only)"
+    ]
+  }
+}

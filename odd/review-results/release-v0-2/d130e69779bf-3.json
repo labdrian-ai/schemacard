@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "3f7f1444430388a4545b11f79a8ec517e2e93de2",
+    "head": "d130e69779bfc7669337df25779826923c8910fe",
+    "diff_sha256": "0fb357ccd18263c5a9ec3fc9720ce993371f3a3c4cda1b098183c11d695992a2",
+    "paths": [
+      ".github/workflows/release.yml",
+      "scripts/image-smoke.sh"
+    ]
+  },
+  "rows": [
+    "recall",
+    "readability",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "3f7f1444430388a4545b11f79a8ec517e2e93de2",
+      "head": "d130e69779bfc7669337df25779826923c8910fe",
+      "diff_sha256": "0fb357ccd18263c5a9ec3fc9720ce993371f3a3c4cda1b098183c11d695992a2"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/release.yml",
+        "scripts/image-smoke.sh"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "scripts/image-smoke.sh:29-30",
+        "severity": "SUGGESTION",
+        "claim": "Any non-zero exit from `timeout 30 docker wait` is reported as 'still running after 30 seconds'. That includes timeout's 124 and also a docker wait failure such as a daemon or API error, or a container that is already gone. A CI failure caused by the daemon would then be misread as an image that serves without a token. Reporting the exit code, and saying 'still running' only for 124, would keep the cause visible.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "scripts/image-smoke.sh:29-30"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read /tmp/claude-1000/s/053095730511/scratchpad/fix5.diff (the candidate diff named in the prompt)",
+      "Read /home/labdrian/schemacard-worktrees/review-d130e69779bf/scripts/image-smoke.sh in full",
+      "Read /home/labdrian/schemacard-worktrees/review-d130e69779bf/.github/workflows/release.yml lines 170-318 (image-push, release-draft, image-tag)",
+      "Grep of the worktree for 'refusing to serve|without a token|insecure-no-auth': src/cli.rs:619 prints the refusal 'refusing to serve {addr} without a token...'; the --insecure-no-auth warning at src/cli.rs:623 reads 'serving on {addr} without a token...' and does not contain 'refusing to serve', so the new match tells the two apart",
+      "Checked that the digest-file format written by image-push (first ghcr.io/labdrian-ai/schemacard@sha256: line) matches what image-tag accepts at release.yml:301-304 ('$image@sha256:'*). If no line matches, grep -m1 exits non-zero as the last command of the pipeline, so `set -eu` fails the step before the upload, and if-no-files-found: error also guards this",
+      "Checked that docker wait on a container that has already exited returns its code, so there is no race between `docker run -d` and `docker wait`. On a timeout, fail() runs `docker rm -f`, so no container is left behind",
+      "Considered and did not report: the image name ghcr.io/labdrian-ai/schemacard is written out in three places (release.yml:225, 232, 294). A drift between them fails loudly, so it is style only",
+      "Nothing was run (reviewer contract: no execution). shellcheck and the docker evidence come from the parent and were not reproduced"
+    ]
+  }
+}

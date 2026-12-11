@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "911bd010e41c7c92449b1eabe5905e72eacd902f",
+    "head": "b1eb97202c785e4dd352b712d95c00dff6b0887b",
+    "diff_sha256": "164911d70fd1d1e7ed529f86f6b30df53814cd62ea5e9d5e4ee1eaae8476f743",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "CHANGELOG.md",
+      "README.md",
+      "src/drivers/postgres_tls.rs"
+    ]
+  },
+  "rows": [
+    "recall",
+    "readability",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "911bd010e41c7c92449b1eabe5905e72eacd902f",
+      "head": "b1eb97202c785e4dd352b712d95c00dff6b0887b",
+      "diff_sha256": "164911d70fd1d1e7ed529f86f6b30df53814cd62ea5e9d5e4ee1eaae8476f743"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "CHANGELOG.md",
+        "README.md",
+        "src/drivers/postgres_tls.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "docs/playbook/works/postgres-tls/decisions.md:16",
+        "severity": "SUGGESTION",
+        "claim": "Decision postgres-tls-11 still says the key mode must be 'at most 0600 (owner bits only), or 0640 when root owns it'. This fix round corrected the same wording in CHANGELOG.md, README.md and the load_key doc comment, but not here. The wiki now disagrees with the code (load_key accepts 0700 and 0400; for a root-owned key it allows group read only) and with the corrected docs, so a later reader of the decision record could 'fix' the code or docs back to the wrong rule.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "docs/playbook/works/postgres-tls/decisions.md:16",
+          "src/drivers/postgres_tls.rs:515-516"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/053095730511/scratchpad/fix2.diff (4 files).",
+      "Read load_key at src/drivers/postgres_tls.rs:503-522: allowed = 0o740 if uid==0 else 0o700, and it refuses mode & 0o777 & !allowed. This is the same as 'no group or other bits, except group read when root owns it', so the new CHANGELOG line 25, README line 125 and the doc comment at lines 503-505 match the code. The Windows branch checks only is_file, which matches the 'Windows checks only that it is a regular file' wording.",
+      "Read the test a_key_other_users_can_read_is_refused (src/drivers/postgres_tls.rs:880-909). It already asserts that 0700, 0600 and 0400 are accepted, that 0640 is accepted only when root owns the key, and that 0644, 0604, 0640, 0610, 0660 and 0601 are refused. The documented rule is pinned by an existing test.",
+      "Read the whole of .github/workflows/ci.yml at head. The msrv job is now a fail-fast:false matrix over ubuntu-latest and windows-latest with dtolnay/rust-toolchain@1.89 and 'cargo check --locked --all-targets'. The check (fmt/clippy/test/release on pg 13 and 17) and tls jobs are unchanged, and workflow permissions stay contents: read.",
+      "Grepped the worktree for unix-only APIs. Each std::os::unix use in src/crypto.rs, src/store.rs and src/drivers/postgres_tls.rs (including the tests at lines 880 and 973) is behind #[cfg(unix)], and crypto.rs has #[cfg(not(unix))] counterparts. Compiling the Windows paths with --all-targets is therefore meaningful; whether the Windows build passes was not run.",
+      "Grepped *.md for other statements of the key mode rule and found the stale wording in docs/playbook/works/postgres-tls/decisions.md:16 (F1).",
+      "Not run: cargo, the CI workflow, or any test. This is a static review only."
+    ]
+  }
+}

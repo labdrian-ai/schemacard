@@ -1,0 +1,26 @@
+{
+  "kind": "sweep",
+  "base": "3f7f1444430388a4545b11f79a8ec517e2e93de2",
+  "head": "d130e69779bfc7669337df25779826923c8910fe",
+  "diff_sha256": "0fb357ccd18263c5a9ec3fc9720ce993371f3a3c4cda1b098183c11d695992a2",
+  "outcome": "fired",
+  "t1": {
+    "deleted_or_renamed": [],
+    "removed_names": [
+      {
+        "name": "--rm",
+        "hits": [
+          "CONTRIBUTING.md",
+          "Dockerfile",
+          "README.md"
+        ]
+      }
+    ]
+  },
+  "t2": [],
+  "t3": [],
+  "t4": {
+    "leftovers": [],
+    "orphaned_fixtures": []
+  }
+}

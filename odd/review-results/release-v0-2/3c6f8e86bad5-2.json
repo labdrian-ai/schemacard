@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "a2596897eba1b5d7a6a4b26aa922b134c18f07de",
+    "head": "3c6f8e86bad5ef4499e06edd6ef6ce20eb9289a9",
+    "diff_sha256": "83b9e9ee4e89a440153a211aaaa1da1db4dc070cc5d7af6444e5b0b4fb6b5f98",
+    "paths": [
+      ".github/workflows/release.yml",
+      "Dockerfile",
+      "README.md"
+    ]
+  },
+  "rows": [
+    "recall",
+    "readability",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "a2596897eba1b5d7a6a4b26aa922b134c18f07de",
+      "head": "3c6f8e86bad5ef4499e06edd6ef6ce20eb9289a9",
+      "diff_sha256": "83b9e9ee4e89a440153a211aaaa1da1db4dc070cc5d7af6444e5b0b4fb6b5f98"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/release.yml",
+        "Dockerfile",
+        "README.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".github/workflows/release.yml:245-250",
+        "severity": "WARNING",
+        "claim": "The image that gets published is not the image that was smoke-tested. The image job (lines 165-170) builds with load: true, tests the result and throws it away. Later, image-push runs a second, uncached build from scratch and pushes that one. The Dockerfile uses floating base tags (rust:1-alpine, alpine:3) and an unpinned 'apk add', so the second build can pull different base layers or packages than the tested one. A regression that appears only in the second build (for example a new alpine:3 or a new Rust toolchain published between the two jobs) is pushed to ghcr.io without having been tested. Possible fixes: push the tested build by digest, or export it as an artifact and push that.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/release.yml:165-170 (smoke build, load only)",
+          ".github/workflows/release.yml:245-250 (separate rebuild with push=true)",
+          "Dockerfile:15,24,30 (floating base tags, unpinned apk)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".github/workflows/release.yml:171-190",
+        "severity": "WARNING",
+        "claim": "The smoke step has no time limit: no timeout-minutes on the job and no curl --max-time. If a regression makes the default command start serving without a token, 'if docker run --rm schemacard:smoke' (line 177) runs the server in the foreground and never returns. The step then blocks until GitHub's 360-minute job timeout, instead of reaching the '::error::the image served HTTP with no token' branch. A server that accepts the TCP connection but never answers also hangs curl at line 184. Either way the run still ends in failure, so nothing is published, but the failure takes up to 6 hours and the intended error message never prints.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/release.yml:177-179",
+          ".github/workflows/release.yml:184"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".github/workflows/release.yml:177-179",
+        "severity": "SUGGESTION",
+        "claim": "The 'refuses to serve with no token' check passes on any non-zero exit: a crash, a bad argument, a missing binary, or a docker error. It does not check that the refusal message ('refusing to serve 0.0.0.0:8080 without a token') appears. So it cannot tell the intended refusal apart from an image that is broken in some other way.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/release.yml:177-179"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": ".github/workflows/release.yml:189-190",
+        "severity": "SUGGESTION",
+        "claim": "The smoke test never asserts the STOPSIGNAL SIGINT fix added in Dockerfile:46. 'docker stop -t 5' exits 0 even when the container ignores the signal and is SIGKILLed after 5 s. If STOPSIGNAL is removed or the server's shutdown handling changes, the test still passes. A check of the container's exit code (docker inspect .State.ExitCode == 0) or of the elapsed stop time would catch that.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Dockerfile:44-46",
+          ".github/workflows/release.yml:189"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": ".github/workflows/release.yml:192-193",
+        "severity": "WARNING",
+        "claim": "The comment 'The release stays a draft until the image is tagged, so a failure leaves nothing public' is wrong for one failure path. image-tag runs before release-publish and pushes :VERSION and, for a final release, :latest to ghcr.io. If release-publish then fails (API error, token, rate limit), the GitHub release is still a draft, but :latest has already moved publicly to the new image. Before that, image-push has also pushed digests to the package, and those are pullable by digest if the package is public. The order matches the owner's decision (image before the public release), but the comment describes a guarantee the job graph does not give.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/release.yml:263-300 (image-tag pushes version and latest)",
+          ".github/workflows/release.yml:302-321 (release-publish runs after)"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": ".github/workflows/release.yml:212-216",
+        "severity": "SUGGESTION",
+        "claim": "Any draft release found for the tag is deleted, including one the owner prepared by hand (for example with edited notes). The workflow has no way to tell its own leftover draft apart from someone else's. Separately, draft releases do not reserve a tag name, so if several drafts share the name, 'gh release view' picks one and deletes only that one. Published releases are correctly left alone, because isDraft must be true before the delete runs.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/release.yml:214-215"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/053095730511/scratchpad/fix3.diff",
+      "Read .github/workflows/release.yml at head in full",
+      "Read Dockerfile at head in full",
+      "Grepped src for DEFAULT_ALLOWED_HOSTS and allowed-host handling (src/mcp.rs:349 is ['localhost','127.0.0.1','::1'], which matches the new CMD and README)",
+      "Checked that every job holding a write token (release-draft, image-push, image-tag, release-publish) is gated on github.event_name == 'push' && github.ref_type == 'tag', and that a plain if: implies success(), so a failed upstream job skips everything downstream",
+      "Checked the job order: release-draft needs [version, checksums, image]; image-push needs release-draft; image-tag needs image-push; release-publish needs image-tag",
+      "Checked expression and shell injection: ref_name, repository, version and prerelease reach run scripts through env variables; matrix values are static",
+      "Checked the shell semantics of the curl loop: '|| true' keeps code=000 under set -e, and a false left side of '[ ] && break' does not end the script under set -e",
+      "Did not run the workflow, actionlint, docker, or any command; all checks are from reading the files"
+    ]
+  }
+}

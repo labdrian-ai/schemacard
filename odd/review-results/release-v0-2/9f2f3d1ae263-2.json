@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "2a344d45898cc4d58b89ba02c35d6dd7f3e94005",
+    "head": "9f2f3d1ae2630dc84218fedb357c8d43760ac3c6",
+    "diff_sha256": "0f84ce900534a0045aa2de351486c2a213a9828b180daff8817d4d67b122a418",
+    "paths": [
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml"
+    ]
+  },
+  "rows": [
+    "recall",
+    "readability",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "2a344d45898cc4d58b89ba02c35d6dd7f3e94005",
+      "head": "9f2f3d1ae2630dc84218fedb357c8d43760ac3c6",
+      "diff_sha256": "0f84ce900534a0045aa2de351486c2a213a9828b180daff8817d4d67b122a418"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "Cargo.toml"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "CHANGELOG.md:33-45",
+        "severity": "WARNING",
+        "claim": "The 0.1.0 section links to https://github.com/labdrian-ai/schemacard/releases/tag/v0.1.0, and the 0.2.0 link compares v0.1.0...v0.2.0. Both need a v0.1.0 tag. The project's own records say v0.1.0 is tagged only when the owner asks, and that v0.1.0 'exists only as source'. No record shows that the owner asked. If no v0.1.0 tag exists, both links return 404, and so does the compare link in the GitHub release notes, which decision release-v0-2-2 builds from this CHANGELOG. The 0.1.0 date (2026-12-11, the same as 0.2.0) also looks unconfirmed. I could not check git tags because I may not run commands.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "docs/playbook/technology.md:17 'tag v0.1.0 only when the owner asks'",
+          "docs/playbook/works/schemacard-v0-1/decisions.md:18",
+          "docs/playbook/works/release-v0-2/spec.md:11 'v0.1.0 exists only as source'",
+          "CHANGELOG.md:44-45"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "CHANGELOG.md:31",
+        "severity": "WARNING",
+        "claim": "The Security entry says without any condition that 'A client key must be a regular file that no other user can read.' In load_key (src/drivers/postgres_tls.rs:511-518) the permission check is compiled only under #[cfg(unix)]. On Windows, only the regular-file check runs. This same release adds windows x86_64 binaries (CHANGELOG.md:18). Windows users of the new binaries get a security guarantee that the code does not enforce for them.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:511-518 #[cfg(unix)] around the mode check",
+          "CHANGELOG.md:18 windows x86_64 binaries",
+          "CHANGELOG.md:31"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "CHANGELOG.md:31",
+        "severity": "SUGGESTION",
+        "claim": "The phrase 'no other user can read' is stronger than the rule the code applies. load_key accepts 0640 when root owns the file (allowed = 0o740 for uid 0), so members of the file's group can read the key. The README states this exception ('0600, or 0640 owned by root'). The CHANGELOG leaves it out, so it misstates the rule.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:514 'let allowed = if meta.uid() == 0 { 0o740 } else { 0o700 };'",
+          "README.md:85"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "CHANGELOG.md:18-21",
+        "severity": "SUGGESTION",
+        "claim": "The 0.2.0 Added list states as delivered the binaries for five targets, the ghcr image (amd64 and arm64) and the Homebrew tap. Decisions allow some of these to change: release-v0-2-5 says to 'document and skip' the tap if it becomes complicated, release-v0-2-4 makes multi-arch 'if feasible', and release-v0-2-10 lets aarch64 fall back to glibc. If any fallback is taken, the CHANGELOG is wrong unless it is edited before the tag. Nothing ties these lines to the units that deliver the items.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "docs/playbook/works/release-v0-2/decisions.md:10-11,15"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "Cargo.toml:5",
+        "severity": "SUGGESTION",
+        "claim": "rust-version = \"1.89\" is now a contract for crates.io and `cargo install` users, but nothing checks it. CI (.github/workflows/ci.yml:38,55) uses only dtolnay/rust-toolchain@stable. A later Cargo.lock or dependency update could need a newer rustc and still pass CI, so the declared MSRV would become false. The parent ran `cargo +1.89 check` only once for this commit.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/ci.yml:38,55 toolchain@stable only",
+          "Cargo.toml:5"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/053095730511/scratchpad/u1.diff",
+      "Read Cargo.toml at head: include list, metadata, dependencies",
+      "Checked that no include_str!/include_bytes!/build.rs exists, so including only /src/**/*.rs is enough to build; tests/ are excluded on purpose",
+      "Checked the CHANGELOG TLS claims against src/drivers/postgres_tls.rs resolve() (sslmode values, sslrootcert file or system, verify-full default when sslrootcert is given, prefer default) and against postgres.rs (prefer handshake failure is an error): they match",
+      "Checked the key file rule against load_key in src/drivers/postgres_tls.rs:503-521",
+      "Checked the MCP tool names against the fn names in src/mcp.rs:151-266: they match all eight listed",
+      "Checked the 0.2.0 CHANGELOG claims against README.md TLS section lines 43-85",
+      "Read docs/playbook/works/release-v0-2/decisions.md and spec.md; grepped docs for the v0.1.0 tag policy",
+      "Grepped .github/workflows for MSRV checks",
+      "The Cargo.lock change is only the schemacard version bump; env!(CARGO_PKG_VERSION) in src/mcp.rs:293 now reports 0.2.0 to MCP clients, as intended",
+      "Not run: git tag listing, cargo commands (I am not allowed to run them)"
+    ]
+  }
+}

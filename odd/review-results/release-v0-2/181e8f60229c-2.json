@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "53dbeb1d26a5c267f6a11e4c96060706630c7c8f",
+    "head": "181e8f60229cc2057905c4492ba081cd1badcede",
+    "diff_sha256": "831fa2fdc08076cde6e1e9dfc7e92d530f26896f0df220f1db8de4703a14b1be",
+    "paths": [
+      ".github/workflows/release.yml",
+      "scripts/changelog-section.sh"
+    ]
+  },
+  "rows": [
+    "recall",
+    "readability",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "53dbeb1d26a5c267f6a11e4c96060706630c7c8f",
+      "head": "181e8f60229cc2057905c4492ba081cd1badcede",
+      "diff_sha256": "831fa2fdc08076cde6e1e9dfc7e92d530f26896f0df220f1db8de4703a14b1be"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/release.yml",
+        "scripts/changelog-section.sh"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".github/workflows/release.yml:136-147",
+        "severity": "CRITICAL",
+        "claim": "Every publish step is gated on `github.ref_type == 'tag'` and never on `github.event_name == 'push'`. From the Actions UI or the API, workflow_dispatch can run on a tag ref, and then github.ref_type is 'tag'. A dispatch run started on a tag such as v0.2.0 therefore logs in to ghcr, builds with push=true, runs `gh release create` with a contents:write token, and runs image-publish, which moves `:<version>` and `:latest`. This breaks the owner criterion that workflow_dispatch builds the artifacts WITHOUT publishing (release-v0-2-2). A realistic way to hit it: under release-v0-2-8, after a failed tag run the owner dispatches on the tag to validate before re-creating it, and that run publishes. The release step fails if a release for the tag already exists, but the image tags are still overwritten whenever the release step succeeds. Fix: gate the login, push, digest, upload, publish and image-publish steps on `github.event_name == 'push' && github.ref_type == 'tag'`, or fail the version job when a dispatch run is on a tag.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff release.yml:136 `if: github.ref_type != 'tag'` (dry-run artifact)",
+          "diff release.yml:143 `if: github.ref_type == 'tag'` (Publish the release)",
+          "diff release.yml:169,179,181,188 (login, push=${{ github.ref_type == 'tag' }}, digest kept and uploaded)",
+          "diff release.yml:196 image-publish `if: github.ref_type == 'tag'`",
+          "diff release.yml:12-15 trigger includes workflow_dispatch with no ref restriction",
+          "decisions.md release-v0-2-2 'workflow_dispatch that builds the artifacts WITHOUT publishing'"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".github/workflows/release.yml:142-147",
+        "severity": "WARNING",
+        "claim": "A failure can leave a release half-published, and re-running does not recover it. `gh release create` without --draft makes the release public first and uploads the assets afterwards, so if an upload fails the public release has only some of the five archives and SHA256SUMS. Re-running the failed job then fails with 'release already exists', so someone has to delete the release by hand. Separately, image-publish runs after the release is public, so if it fails (for example ghcr login or imagetools) the release exists with no image. Decision release-v0-2-8 expects a 'draft/failed' release state that can be deleted while 'nothing was published yet'. Creating the release as a draft and publishing it (`gh release edit --draft=false`) only after the image is tagged would match that.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff release.yml:147 `gh release create \"$TAG\" --verify-tag ... dist/*` (no --draft)",
+          "diff release.yml:195 image-publish `needs: [version, image, release]`",
+          "decisions.md release-v0-2-8"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".github/workflows/release.yml:115-117",
+        "severity": "SUGGESTION",
+        "claim": "The release job is granted contents:write and the image matrix job packages:write on every workflow_dispatch run, even though those runs never publish. The comment 'Only to create the release and upload its assets, and only on a tag' is misleading, because job permissions cannot be conditional. In dispatch runs on any branch, actions that read github.token by default (actions/checkout persists it in .git/config, and docker/build-push-action has a github-token input) receive a write-scoped token. Least privilege would put publishing in separate jobs gated on the tag push and keep the build and dry-run jobs read-only.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff release.yml:115-117 contents: write with its comment",
+          "diff release.yml:162-164 packages: write on the image matrix job, which also runs on workflow_dispatch"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": ".github/workflows/release.yml:224",
+        "severity": "SUGGESTION",
+        "claim": "Every tag push moves `:latest`, whatever the version. A pre-release tag (v0.3.0-rc.1, if Cargo.toml carries the same version) or a patch on an older line (v0.1.1 pushed after v0.2.0) re-points latest to a non-latest image. The GitHub release is also created without --prerelease for such tags. The rule ('latest only for the highest non-prerelease version') is not stated anywhere.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff release.yml:224 `-t \"$image:$VERSION\" -t \"$image:latest\"` unconditional"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": ".github/workflows/release.yml:152-192",
+        "severity": "SUGGESTION",
+        "claim": "On a tag, the image matrix job pushes per-arch manifests by digest to ghcr.io/labdrian-ai/schemacard in parallel with the binary builds, and does not depend on build or release. If a binary build fails, the release and image-publish are skipped, but untagged image versions are already in ghcr (and the push creates the package on the first release). Nothing is tagged, so this is invisible clutter rather than a visible half-publish. Making `image` depend on `build`, or accepting it explicitly, would close the gap.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff release.yml:153 image `needs: version` only",
+          "diff release.yml:179 push-by-digest=true,push=${{ github.ref_type == 'tag' }}"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/053095730511/scratchpad/u3.diff (release.yml and changelog-section.sh, both new files).",
+      "Read worktree Dockerfile, .github/workflows/ci.yml, Cargo.toml (version line 3, rustls/aws_lc_rs, rusqlite bundled), CHANGELOG.md headings and link references, spec.md U3/U4 lines, decisions.md release-v0-2-2/-4/-8/-10/-11.",
+      "Script injection: every ${{ }} value used in run steps goes through env (REF_NAME, REF_TYPE, TARGET, VERSION, RUN, DIGEST, TAG). Only static matrix.target is inlined into `cargo build --target` and job names. No injectable context found.",
+      "Artifact names: bin-<target> (5 unique), digest-<arch> (2 unique), release-dry-run. The download patterns bin-* and digest-* cannot match each other or release-dry-run, so no collision.",
+      "SHA256SUMS: `sha256sum -- *.tar.gz *.zip` covers the 4 tar.gz and 1 zip, and the line count of 5 is right. gh release create attaches the 5 archives plus SHA256SUMS. Asset names are schemacard-v<version>-<target>.{tar.gz,zip}.",
+      "Tag/version guard: on ref_type tag it requires REF_NAME == v<Cargo version>, and changelog-section.sh fails when the CHANGELOG has no section for that version. Release needs build (fail-fast false), so any failed target skips the release.",
+      "changelog-section.sh: matching with index() is literal, and the trailing ']' stops '0.2' from matching '0.2.0'. The section ends at the next '## [' heading or at a link reference. Blank edge lines are trimmed. A missing file or empty section exits non-zero under set -e. No defect found.",
+      "Nothing was run (no actionlint, shellcheck or workflow execution); all findings come from static reading."
+    ]
+  }
+}

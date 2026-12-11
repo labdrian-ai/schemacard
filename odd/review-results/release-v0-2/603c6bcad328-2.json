@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "53dbeb1d26a5c267f6a11e4c96060706630c7c8f",
+    "head": "603c6bcad3283243c6a0f8f9a8e054c352294f80",
+    "diff_sha256": "0565ff687be0f6d5d41cb0a1b16add2156f744b72cc29d64222d35d56eea21b0",
+    "paths": [
+      ".github/workflows/release.yml",
+      "Dockerfile",
+      "scripts/changelog-section.sh",
+      "scripts/image-smoke.sh"
+    ]
+  },
+  "rows": [
+    "recall",
+    "readability",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "53dbeb1d26a5c267f6a11e4c96060706630c7c8f",
+      "head": "603c6bcad3283243c6a0f8f9a8e054c352294f80",
+      "diff_sha256": "0565ff687be0f6d5d41cb0a1b16add2156f744b72cc29d64222d35d56eea21b0"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/release.yml",
+        "Dockerfile",
+        "scripts/changelog-section.sh",
+        "scripts/image-smoke.sh"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".github/workflows/release.yml:220-234",
+        "severity": "WARNING",
+        "claim": "The first push to ghcr.io/labdrian-ai/schemacard creates a new container package. Its visibility comes from the GHCR default or the org's package-creation setting, which is private unless configured otherwise, and the workflow never checks or sets it. A tag run can then go green and make the GitHub release public while anonymous `docker pull ghcr.io/labdrian-ai/schemacard:<version>` fails with 'unauthorized'. Nothing in the workflow checks the published image from outside (for example an unauthenticated `docker buildx imagetools inspect` after logout), so this delivery failure would only show up during manual U6 verification. Evidence is inferential: it rests on GHCR's documented default and was not observed in a run.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      },
+      {
+        "id": "F2",
+        "location": ".github/workflows/release.yml:139",
+        "severity": "SUGGESTION",
+        "claim": "`test \"$(wc -l < SHA256SUMS)\" -eq 5` is an unexplained constant that copies the build matrix size, and `set -- amd64 arm64` at line 298 likewise copies the image matrix. Both fail closed: adding or removing a target breaks every release run with no message linking the failure to the matrix, and someone maintaining the matrix will not find the coupling. A comment naming the matrix, or deriving the count from it, would make this clear.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/053095730511/scratchpad/ci.diff (release.yml, Dockerfile, changelog-section.sh, image-smoke.sh).",
+      "Publish gating: every write-token job (image-push, release-draft, image-tag, release-publish) is conditioned on github.event_name == 'push' && github.ref_type == 'tag', and workflow-level permissions are contents: read. The dispatch-only image job (event_name != 'push') holds no write token and does not push. The dispatch-on-tag publish path is closed.",
+      "Version job: on push it checks the tag against Cargo.toml (version = \"0.2.0\" on line 3, the first `^version = ` line) and fails when the CHANGELOG section is missing. CHANGELOG.md has a [0.2.0] section and reference links, which changelog-section.sh stops at.",
+      "Dockerfile: STOPSIGNAL SIGINT matches the only signal handler, tokio::signal::ctrl_c in src/mcp.rs:429. The CMD allowed-host list matches DEFAULT_ALLOWED_HOSTS ['localhost','127.0.0.1','::1'] in src/mcp.rs:349, so the comment 'same Host headers as the binary's default' is accurate. 'refusing to serve' matches the bail! in src/cli.rs:619, and the insecure warning text differs.",
+      "image-smoke.sh: every fail() path removes the container with -v; docker wait is bounded by timeout 30, and its non-timeout errors are reported separately; the curl loop is bounded (10 tries x max 5 s). A failure under set -e at docker run (port conflict) or docker stop would leave a named container behind on an ephemeral runner. That impact is negligible and is not reported.",
+      "Action pins (actions/checkout@v4, dtolnay/rust-toolchain, Swatinem/rust-cache@v2) match ci.yml. I did not check that the docker/* major tags (setup-buildx-action@v4, build-push-action@v7, login-action@v4) exist; the parent says the dispatch run will validate them.",
+      "Spec U3/U4 (Risk 2,5) and decisions release-v0-2-2/-4/-5/-10/-11 compared against the workflow: matrix, archive contents, the zip on Windows, SHA256SUMS, notes from the CHANGELOG, per-arch native image builds joined by digest, and latest only for final releases all match.",
+      "Carried SUGGESTIONs (floating base tags, a hand-made draft being replaced, mutable VERSION-arch tags) are not repeated because I found no new impact. No commands were run (review is read-only)."
+    ]
+  }
+}

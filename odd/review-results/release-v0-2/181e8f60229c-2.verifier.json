@@ -1,0 +1,39 @@
+{
+  "verdicts": [
+    {
+      "id": "F1",
+      "result": "reproduced",
+      "command": "head: rg -n \"ref_type|event_name|workflow_dispatch|^on:|^  push:|tags:\" /home/labdrian/schemacard-worktrees/review-181e8f60229c/.github/workflows/release.yml (worktree HEAD=181e8f60229cc2057905c4492ba081cd1badcede); base: git -C /home/labdrian/schemacard-worktrees/review-181e8f60229c cat-file -e 53dbeb1d26a5c267f6a11e4c96060706630c7c8f:.github/workflows/release.yml",
+      "output": "head: 6:on: / 7:  push: / 8:    tags: [\"v*\"] / 9:  workflow_dispatch: (no inputs and no ref restriction) / 130: if: github.ref_type != 'tag' (dry-run artifact) / 137: if: github.ref_type == 'tag' (Publish the release, gh release create) / 163: if: github.ref_type == 'tag' (docker/login-action) / 173: push=${{ github.ref_type == 'tag' }} (build-push outputs) / 175 and 182: if: github.ref_type == 'tag' (keep and upload digest) / 190: if: github.ref_type == 'tag' (image-publish job). The pattern event_name matched no line, so no publish step or job checks github.event_name. The file has the property the claim needs. That a workflow_dispatch run can be started on a tag ref, which sets github.ref_type to 'tag', is documented GitHub Actions behaviour; it was not run here. Line numbers differ from the stored location (136-147), which uses diff numbering. base: fatal: path '.github/workflows/release.yml' exists on disk, but not in '53dbeb1d26a5c267f6a11e4c96060706630c7c8f' (exit 128), so the file is new in this commit.",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F2",
+      "result": "reproduced",
+      "command": "head: rg -n \"gh release create|--draft|needs: \\[version, image, release\\]\" /home/labdrian/schemacard-worktrees/review-181e8f60229c/.github/workflows/release.yml; base: git -C /home/labdrian/schemacard-worktrees/review-181e8f60229c cat-file -e 53dbeb1d26a5c267f6a11e4c96060706630c7c8f:.github/workflows/release.yml",
+      "output": "head: 141: run: gh release create \"$TAG\" --verify-tag --title \"schemacard $TAG\" --notes-file notes.md dist/* ; 189: needs: [version, image, release] (image-publish). The pattern --draft matched no line, so the release is created as public, its assets are uploaded in the same command, and image-publish runs after it. The static property is shown. The failure behaviour (gh creating the release before uploading assets, and a re-run failing with 'release already exists') is gh/GitHub runtime behaviour and was not run here. base: fatal: path '.github/workflows/release.yml' exists on disk, but not in '53dbeb1d...' (exit 128).",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F3",
+      "result": "reproduced",
+      "command": "head: rg -n -B2 \"contents: write|packages: write\" /home/labdrian/schemacard-worktrees/review-181e8f60229c/.github/workflows/release.yml, plus the on: lines from F1 (6-9); base: git -C /home/labdrian/schemacard-worktrees/review-181e8f60229c cat-file -e 53dbeb1d26a5c267f6a11e4c96060706630c7c8f:.github/workflows/release.yml",
+      "output": "head: 109-110: permissions: # Only to create the release and upload its assets, and only on a tag. / 111: contents: write (release job, which has no job-level if) ; 156-158: permissions: contents: read, packages: write (image matrix job, no job-level if) ; 192-194: packages: write (image-publish). The on: block includes workflow_dispatch (line 9), so the release and image jobs get write scopes on dispatch runs, and the comment at line 110 says 'only on a tag'. Job-level permissions cannot depend on a condition (documented GitHub behaviour, not run here). base: fatal: path not in '53dbeb1d...' (exit 128).",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F4",
+      "result": "reproduced",
+      "command": "head: rg -n \"latest|prerelease\" /home/labdrian/schemacard-worktrees/review-181e8f60229c/.github/workflows/release.yml; base: git -C /home/labdrian/schemacard-worktrees/review-181e8f60229c cat-file -e 53dbeb1d26a5c267f6a11e4c96060706630c7c8f:.github/workflows/release.yml",
+      "output": "head: 207: - name: Tag the version and latest ; 218: docker buildx imagetools create -t \"$image:$VERSION\" -t \"$image:latest\" $refs (unconditional inside image-publish, which is gated only on ref_type == 'tag' at 190). The other hits are only runs-on ubuntu-latest/windows-latest (19, 53, 108, 191). The pattern prerelease matched no line, so gh release create has no --prerelease and nothing checks the version before it moves :latest. Line 218 differs from the stored location 224, which uses diff numbering. base: fatal: path not in '53dbeb1d...' (exit 128).",
+      "base_result": "not-reproduced"
+    },
+    {
+      "id": "F5",
+      "result": "reproduced",
+      "command": "head: rg -n \"^  image:|needs: version|push-by-digest\" /home/labdrian/schemacard-worktrees/review-181e8f60229c/.github/workflows/release.yml; base: git -C /home/labdrian/schemacard-worktrees/review-181e8f60229c cat-file -e 53dbeb1d26a5c267f6a11e4c96060706630c7c8f:.github/workflows/release.yml",
+      "output": "head: 146: image: / 147: needs: version (image depends only on version, not on build or release; line 41 'needs: version' is the build job) / 173: outputs: type=image,name=ghcr.io/labdrian-ai/schemacard,push-by-digest=true,name-canonical=true,push=${{ github.ref_type == 'tag' }}. On a tag the per-arch digests are pushed while the build jobs run in parallel, and nothing makes that push wait for the builds to succeed. That untagged versions then stay in ghcr when a build fails is registry runtime behaviour and was not run here. base: fatal: path not in '53dbeb1d...' (exit 128).",
+      "base_result": "not-reproduced"
+    }
+  ]
+}

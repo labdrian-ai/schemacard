@@ -45,9 +45,9 @@ None new: the work uses the skills listed in [skills.md](../../skills.md) and `p
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | Crate metadata, `include`, `rust-version`, version 0.2.0; `CHANGELOG.md` | `cargo package --list`, `cargo publish --dry-run`, the checks | 3,5 | Pending |
-| U2 | `examples/acme.sql` and `examples/acme.db`; README quickstart in 2 minutes with Claude Code, Cursor and HTTP | The quickstart run by hand on `examples/acme.db` | none | Pending |
-| U3 | `.github/workflows/release.yml`: build matrix, archives, `SHA256SUMS`, release from the CHANGELOG on a tag | A `workflow_dispatch` run that builds all five archives | 2,5 | Pending |
-| U4 | `Dockerfile`, `.dockerignore`, and the multi-arch image job in `release.yml` | A local build, `--version` and `serve --http`; the `workflow_dispatch` run builds both architectures | 2,5 | Pending |
-| U5 | README install section and badges; the quickstart recording or transcript under `docs/` | Reading against the release workflow and the files | none | Pending |
+| U1 | Crate metadata, `include`, `rust-version`, version 0.2.0; `CHANGELOG.md`; an `msrv` CI job | `cargo package --list`, `cargo publish --dry-run`, `cargo +1.89 check`, the checks | 3,5 | Done |
+| U2 | `examples/acme.sql` and `examples/acme.db`; README quickstart in 2 minutes with Claude Code, Cursor and HTTP | The quickstart run by hand on `examples/acme.db` | none | Done |
+| U3 | `.github/workflows/release.yml`: build matrix, archives, `SHA256SUMS`, a draft release from the CHANGELOG made public last, only on a tag push | A `workflow_dispatch` run that builds all five archives and publishes nothing | 2,5 | Built; dispatch run pending |
+| U4 | `Dockerfile`, `.dockerignore`, `scripts/image-smoke.sh`, and the multi-arch image jobs in `release.yml` (the smoke-tested image is the one pushed) | A local build and `scripts/image-smoke.sh`; the `workflow_dispatch` run builds and smoke-tests both architectures | 2,5 | Built; dispatch run pending |
+| U5 | README install section and badges; the quickstart recording (`docs/quickstart.cast`, `docs/quickstart.gif`) | Reading against the release workflow and the files | none | Done |
 | U6 | Tag `v0.2.0`, watch the release, verify assets, the image and the quickstart; create the tap and its formula from the real `SHA256SUMS` | The checks above, against the published release | 5 | Pending |

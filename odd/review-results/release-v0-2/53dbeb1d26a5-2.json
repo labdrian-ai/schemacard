@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "b1eb97202c785e4dd352b712d95c00dff6b0887b",
+    "head": "53dbeb1d26a5c267f6a11e4c96060706630c7c8f",
+    "diff_sha256": "3f4830998f14f371c7f78b2c437c60fbf37c38132d2395268e8cf5a8277eb87b",
+    "paths": [
+      ".dockerignore",
+      "Dockerfile"
+    ]
+  },
+  "rows": [
+    "recall",
+    "readability",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "b1eb97202c785e4dd352b712d95c00dff6b0887b",
+      "head": "53dbeb1d26a5c267f6a11e4c96060706630c7c8f",
+      "diff_sha256": "3f4830998f14f371c7f78b2c437c60fbf37c38132d2395268e8cf5a8277eb87b"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Dockerfile",
+        ".dockerignore"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "Dockerfile:43-47",
+        "severity": "WARNING",
+        "claim": "The exec-form ENTRYPOINT runs schemacard as PID 1 with no init and no STOPSIGNAL. serve_http only waits on tokio::signal::ctrl_c (SIGINT) (src/mcp.rs:427-431), and src/ has no other signal handler. The kernel drops a signal sent to a namespace's init process unless that process has a handler for it. So `docker stop`, or a Kubernetes pod termination, sends SIGTERM, which is ignored. The container then hangs for the whole grace period (10 s by default in Docker, 30 s in Kubernetes) and is SIGKILLed without the graceful shutdown or cancellation of the CancellationToken. The bare binary never runs as PID 1, so this container setup is what triggers it. SQLite commits are atomic, so data loss is not shown. The impact is slow stops and no graceful drain. Fix: add `STOPSIGNAL SIGINT`, or handle SIGTERM in serve_http, or document `--init`.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "Dockerfile:43 ENTRYPOINT [\"schemacard\"] with no STOPSIGNAL",
+          "src/mcp.rs:427-431 with_graceful_shutdown awaits only tokio::signal::ctrl_c()",
+          "Grep for signal|SIGTERM|ctrl_c in src/ finds only src/mcp.rs:429"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "Dockerfile:47",
+        "severity": "SUGGESTION",
+        "claim": "The default CMD hard-codes `--allowed-host localhost --allowed-host 127.0.0.1`. That repeats mcp::DEFAULT_ALLOWED_HOSTS but leaves out `::1`, so the image quietly accepts fewer Host values than the binary's own default: a client that reaches a published port at http://[::1]:PORT gets refused. The explicit list also suppresses the non-loopback Host warning at src/cli.rs:576-581. The comment at Dockerfile:44-46 says to 'add --allowed-host for other names', but any argument after the image name replaces the whole CMD, so users must retype the full serve command. Either drop the explicit hosts or keep them in sync with DEFAULT_ALLOWED_HOSTS, and say that overriding the CMD replaces all of it.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:349 DEFAULT_ALLOWED_HOSTS = [\"localhost\", \"127.0.0.1\", \"::1\"]",
+          "src/mcp.rs:363-370 an explicit list replaces the defaults",
+          "src/cli.rs:576 the warning only fires when allowed_hosts is empty"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "Dockerfile:8-9",
+        "severity": "SUGGESTION",
+        "claim": "The usage example passes the HTTP token with `-e SCHEMACARD_HTTP_TOKEN=change-me`. The CLI deliberately keeps the token off the command line (src/cli.rs:178-180), but a token set with -e is visible in `docker inspect` and in the container config, and the literal `change-me` invites copy-paste into a real deployment. The example should show `--token-file` on a mounted secret, which the CMD comment at lines 44-46 already mentions, or a generated value.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Dockerfile:8-9 example uses -e SCHEMACARD_HTTP_TOKEN=change-me",
+          "src/cli.rs:178-180 the token is kept out of the process list"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "Dockerfile:29-34",
+        "severity": "SUGGESTION",
+        "claim": "/data is chmod 0700 and owned by uid 10001. A bind mount (`-v $PWD/data:/data`) owned by the host user, or a `--user`/runAsUser override such as an OpenShift arbitrary UID or a Kubernetes fsGroup that depends on group access, leaves the process unable to create /data/key or the store, so `init` fails with permission denied. Only the named-volume flow, whose first use copies the image's ownership, is documented. Document the uid 10001 requirement for bind mounts, or say that bind mounts are not supported.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Dockerfile:30-34 adduser -u 10001, chown schemacard:schemacard /data, chmod 0700 /data"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "Dockerfile:14",
+        "severity": "SUGGESTION",
+        "claim": "Both base images use floating tags (`rust:1-alpine`, `alpine:3`) with no digest pin. A tag rebuild changes the published image without any change in the repository: a new Alpine minor, a new toolchain, or a different CA bundle. This is a reproducibility and supply-chain gap for a release image that holds the key that decrypts the stored DSNs (Risk 2, 5).",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Dockerfile:14 FROM rust:1-alpine AS build",
+          "Dockerfile:23 FROM alpine:3"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "Dockerfile:1-47",
+        "severity": "SUGGESTION",
+        "claim": "Nothing automated checks the image's security properties: the non-root USER, the 0700 /data, the refusal to serve on 0.0.0.0 without a token, and the Host check. The only check that runs during the build is `--version` in the build stage (line 21). A later edit that drops USER or changes the CMD to `--insecure-no-auth` would pass every check in this diff. The parent evidence for these properties comes from a manual run. A smoke step in the image job (run `id`, a serve without a token that must exit non-zero, a 401 without the bearer token) would catch such a regression.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "Dockerfile:21 only `./target/release/schemacard --version` runs at build time"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/053095730511/scratchpad/u4.diff (Dockerfile and .dockerignore, both new)",
+      "Read /home/labdrian/schemacard-worktrees/review-53dbeb1d26a5/Cargo.toml: no build script, include_str or extra targets that .dockerignore would exclude; readme field is not needed by cargo build",
+      "Read docs/playbook/works/release-v0-2/spec.md U4 and decisions release-v0-2-4 and release-v0-2-11: the Dockerfile meets multi-stage, non-root, /data volume, entrypoint schemacard, and ca-certificates",
+      "Read src/cli.rs:150-190 and 568-641 (serve, token sources, check_exposure: a non-loopback bind without a token is refused, so the default CMD fails closed)",
+      "Read src/mcp.rs:340-434 (DEFAULT_ALLOWED_HOSTS, the allowed-hosts override, serve_http shutdown on ctrl_c only)",
+      "Grep of src/ for signal handlers and for the SCHEMACARD_DB, SCHEMACARD_KEY_FILE and HOME env uses (src/config.rs)",
+      "Not run: docker build or docker run; no commands were executed (review is read-only)"
+    ]
+  }
+}
