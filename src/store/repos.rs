@@ -1,0 +1,385 @@
+//! Registered code repositories and their study state.
+
+use anyhow::{Result, bail};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+
+use super::{Store, collect};
+use crate::repos::Provider;
+
+pub(super) const MIGRATION_2: &str = r#"
+-- A code repository. The token is sealed like a connection string; the
+-- rest is what `repo test`, `repo check`, a clone and a study recorded.
+CREATE TABLE repos (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    provider TEXT NOT NULL CHECK (provider IN ('github', 'bitbucket', 'git')),
+    url TEXT NOT NULL,
+    username TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    token_sealed BLOB,
+    created_at TEXT NOT NULL,
+    docs_path TEXT,
+    last_test_result TEXT,
+    last_test_at TEXT,
+    head_commit TEXT,
+    checked_at TEXT,
+    last_check_error TEXT,
+    studied_commit TEXT,
+    studied_at TEXT,
+    clone_path TEXT,
+    clone_commit TEXT,
+    clone_url TEXT,
+    clone_branch TEXT,
+    cloned_at TEXT,
+    clone_used_at TEXT,
+    UNIQUE (url, branch)
+);
+"#;
+
+/// What `repo add` stores.
+pub struct NewRepo<'a> {
+    pub name: &'a str,
+    pub provider: Provider,
+    pub url: &'a str,
+    pub username: &'a str,
+    pub branch: &'a str,
+    pub token_sealed: Option<&'a [u8]>,
+}
+
+/// A repository as stored, with its sealed token. Never serialized.
+#[derive(Debug, Clone)]
+pub struct RepoRecord {
+    pub id: i64,
+    pub name: String,
+    pub provider: Provider,
+    pub url: String,
+    pub username: String,
+    pub branch: String,
+    pub token_sealed: Option<Vec<u8>>,
+    pub docs_path: Option<String>,
+    pub head_commit: Option<String>,
+    pub studied_commit: Option<String>,
+    pub clone: Option<CloneRecord>,
+}
+
+/// The clone a repository has on disk, and what it was made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneRecord {
+    pub path: String,
+    pub commit: String,
+    pub url: String,
+    pub branch: String,
+    pub cloned_at: String,
+}
+
+/// A repository as shown to people and agents: no token, only whether one
+/// is stored.
+#[derive(Debug, Clone, Serialize)]
+pub struct RepoSummary {
+    pub name: String,
+    pub provider: Provider,
+    pub url: String,
+    pub branch: String,
+    pub has_token: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub docs_path: Option<String>,
+    pub needs_study: bool,
+    pub studied_commit: Option<String>,
+    pub studied_at: Option<String>,
+    pub head_commit: Option<String>,
+    pub checked_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_check_error: Option<String>,
+    pub last_test_result: Option<String>,
+    pub last_test_at: Option<String>,
+    pub cloned: bool,
+    pub clone_commit: Option<String>,
+    pub cloned_at: Option<String>,
+}
+
+/// Never studied, or the branch moved since: a head that is not known yet
+/// does not count as a move.
+pub fn needs_study(studied: Option<&str>, head: Option<&str>) -> bool {
+    match (studied, head) {
+        (None, _) => true,
+        (Some(studied), Some(head)) => studied != head,
+        (Some(_), None) => false,
+    }
+}
+
+const RECORD_COLUMNS: &str = "id, name, provider, url, username, branch, token_sealed, docs_path,
+    head_commit, studied_commit, clone_path, clone_commit, clone_url, clone_branch, cloned_at";
+
+fn record(r: &rusqlite::Row<'_>) -> rusqlite::Result<RepoRecord> {
+    let provider: String = r.get(2)?;
+    let clone_path: Option<String> = r.get(10)?;
+    let clone = match clone_path {
+        Some(path) => Some(CloneRecord {
+            path,
+            commit: r.get(11)?,
+            url: r.get(12)?,
+            branch: r.get(13)?,
+            cloned_at: r.get(14)?,
+        }),
+        None => None,
+    };
+    Ok(RepoRecord {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        provider: Provider::parse(&provider).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, e.into())
+        })?,
+        url: r.get(3)?,
+        username: r.get(4)?,
+        branch: r.get(5)?,
+        token_sealed: r.get(6)?,
+        docs_path: r.get(7)?,
+        head_commit: r.get(8)?,
+        studied_commit: r.get(9)?,
+        clone,
+    })
+}
+
+impl Store {
+    /// Registers a repository. Its name, and its URL with its branch, must
+    /// be new.
+    pub fn add_repo(&mut self, repo: &NewRepo<'_>) -> Result<i64> {
+        super::validate_source_name(repo.name)?;
+        crate::repos::check_branch(repo.branch)?;
+        let now = self.now()?;
+        let tx = self.conn.transaction()?;
+        let name_taken = tx
+            .query_row("SELECT 1 FROM repos WHERE name = ?1", [repo.name], |_| {
+                Ok(())
+            })
+            .optional()?
+            .is_some();
+        if name_taken {
+            bail!("a repository named {} already exists", repo.name);
+        }
+        let same: Option<String> = tx
+            .query_row(
+                "SELECT name FROM repos WHERE url = ?1 AND branch = ?2",
+                params![repo.url, repo.branch],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(other) = same {
+            bail!(
+                "repository {other} already follows {} on branch {}",
+                repo.url,
+                repo.branch
+            );
+        }
+        tx.execute(
+            "INSERT INTO repos (name, provider, url, username, branch, token_sealed, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                repo.name,
+                repo.provider.as_str(),
+                repo.url,
+                repo.username,
+                repo.branch,
+                repo.token_sealed,
+                now
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn repo(&self, name: &str) -> Result<Option<RepoRecord>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {RECORD_COLUMNS} FROM repos WHERE name = ?1"),
+                [name],
+                record,
+            )
+            .optional()?)
+    }
+
+    /// The repository, or an error that names it.
+    pub fn require_repo(&self, name: &str) -> Result<RepoRecord> {
+        self.repo(name)?
+            .ok_or_else(|| anyhow::anyhow!("no repository named {name}"))
+    }
+
+    pub fn repo_records(&self) -> Result<Vec<RepoRecord>> {
+        collect(
+            &self.conn,
+            &format!("SELECT {RECORD_COLUMNS} FROM repos ORDER BY name"),
+            [],
+            record,
+        )
+    }
+
+    /// Every repository with its study state, by name.
+    pub fn repos(&self) -> Result<Vec<RepoSummary>> {
+        collect(
+            &self.conn,
+            "SELECT name, provider, url, branch, token_sealed IS NOT NULL, docs_path,
+                    studied_commit, studied_at, head_commit, checked_at, last_check_error,
+                    last_test_result, last_test_at, clone_path IS NOT NULL, clone_commit, cloned_at
+             FROM repos ORDER BY name",
+            [],
+            |r| {
+                let provider: String = r.get(1)?;
+                let studied: Option<String> = r.get(6)?;
+                let head: Option<String> = r.get(8)?;
+                Ok(RepoSummary {
+                    name: r.get(0)?,
+                    provider: Provider::parse(&provider).unwrap_or(Provider::Git),
+                    url: r.get(2)?,
+                    branch: r.get(3)?,
+                    has_token: r.get(4)?,
+                    docs_path: r.get(5)?,
+                    needs_study: needs_study(studied.as_deref(), head.as_deref()),
+                    studied_commit: studied,
+                    studied_at: r.get(7)?,
+                    head_commit: head,
+                    checked_at: r.get(9)?,
+                    last_check_error: r.get(10)?,
+                    last_test_result: r.get(11)?,
+                    last_test_at: r.get(12)?,
+                    cloned: r.get(13)?,
+                    clone_commit: r.get(14)?,
+                    cloned_at: r.get(15)?,
+                })
+            },
+        )
+    }
+
+    /// Removes a repository. Returns false if absent. Its clone on disk is
+    /// the caller's to remove.
+    pub fn remove_repo(&mut self, name: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM repos WHERE name = ?1", [name])?
+            > 0)
+    }
+
+    /// One secret already sealed in the store, with the context it was
+    /// sealed under, so a new secret is sealed only with the same key.
+    pub fn any_sealed_secret(&self) -> Result<Option<(String, Vec<u8>)>> {
+        let source: Option<(String, Vec<u8>)> = self
+            .conn
+            .query_row(
+                "SELECT name, dsn_sealed FROM sources ORDER BY id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if source.is_some() {
+            return Ok(source);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT name, token_sealed FROM repos WHERE token_sealed IS NOT NULL
+                 ORDER BY id LIMIT 1",
+                [],
+                |r| {
+                    Ok((
+                        crate::repos::token_context(&r.get::<_, String>(0)?),
+                        r.get(1)?,
+                    ))
+                },
+            )
+            .optional()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo<'a>(name: &'a str, url: &'a str, branch: &'a str) -> NewRepo<'a> {
+        NewRepo {
+            name,
+            provider: Provider::Github,
+            url,
+            username: "x-access-token",
+            branch,
+            token_sealed: Some(b"sealed"),
+        }
+    }
+
+    #[test]
+    fn a_repository_is_unique_by_name_and_by_url_with_branch() {
+        let mut store = Store::open_in_memory().unwrap();
+        let url = "https://github.com/acme/shop.git";
+        store.add_repo(&repo("shop", url, "main")).unwrap();
+        assert!(store.add_repo(&repo("shop", url, "dev")).is_err());
+        let err = store
+            .add_repo(&repo("shop2", url, "main"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("shop"), "{err}");
+        store.add_repo(&repo("shop-dev", url, "dev")).unwrap();
+        assert!(store.add_repo(&repo("bad", url, "-x")).is_err());
+        assert!(store.add_repo(&repo("bad name", url, "x")).is_err());
+
+        let all = store.repos().unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all[0].has_token && all[0].needs_study && !all[0].cloned);
+        let json = serde_json::to_string(&all).unwrap();
+        assert!(!json.contains("sealed"), "{json}");
+
+        assert!(store.remove_repo("shop").unwrap());
+        assert!(!store.remove_repo("shop").unwrap());
+        assert!(store.repo("shop").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_sealed_token_counts_as_a_secret_of_the_store() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert!(store.any_sealed_secret().unwrap().is_none());
+        let mut public = repo("pub", "https://github.com/acme/pub.git", "main");
+        public.token_sealed = None;
+        store.add_repo(&public).unwrap();
+        assert!(store.any_sealed_secret().unwrap().is_none());
+        store
+            .add_repo(&repo("shop", "https://github.com/acme/shop.git", "main"))
+            .unwrap();
+        let (context, sealed) = store.any_sealed_secret().unwrap().unwrap();
+        assert_eq!(
+            (context.as_str(), sealed.as_slice()),
+            ("repo:shop", &b"sealed"[..])
+        );
+    }
+
+    #[test]
+    fn needs_study_until_studied_at_the_head() {
+        assert!(needs_study(None, None));
+        assert!(needs_study(None, Some("a")));
+        assert!(!needs_study(Some("a"), Some("a")));
+        assert!(needs_study(Some("a"), Some("b")));
+        assert!(!needs_study(Some("a"), None));
+    }
+
+    #[test]
+    fn a_version_1_store_gains_the_repository_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(&format!(
+                "BEGIN; {} PRAGMA user_version = 1; COMMIT;",
+                super::super::MIGRATION_1
+            ))
+            .unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        store
+            .add_repo(&repo("shop", "https://github.com/acme/shop.git", "main"))
+            .unwrap();
+        let version: i64 = store
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, super::super::SCHEMA_VERSION);
+    }
+}

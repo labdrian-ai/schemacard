@@ -22,6 +22,8 @@ macro_rules! outln {
     };
 }
 
+mod repo;
+
 /// The reader of stdout went away, as `| head` does. Only stdout writes
 /// raise it, so a broken pipe anywhere else (such as an MCP transport)
 /// stays an ordinary error.
@@ -69,6 +71,9 @@ enum Command {
     /// Register, list or remove source databases
     #[command(subcommand)]
     Source(SourceCommand),
+    /// Register, check and study code repositories (GitHub, Bitbucket, Git over HTTPS)
+    #[command(subcommand)]
+    Repo(repo::RepoCommand),
     /// Introspect one source, or every source, and update the catalog
     Sync {
         /// Source to sync; all when omitted
@@ -304,6 +309,32 @@ impl Paths {
         Ok(cipher)
     }
 
+    /// The key of the secrets already sealed in the store (connection
+    /// strings and repository tokens), checked against one of them; `None`
+    /// when there is none yet. A new secret must use it, or the store would
+    /// be split between two keys.
+    fn key_of_sealed_secrets(&self, store: &Store) -> Result<Option<Cipher>> {
+        let Some((context, sealed)) = store.any_sealed_secret()? else {
+            return Ok(None);
+        };
+        let cipher = self.existing_cipher()?;
+        cipher.open(&context, &sealed).map_err(|_| {
+            anyhow!(
+                "this key did not seal the secrets already in the store; pass the key they were added with"
+            )
+        })?;
+        Ok(Some(cipher))
+    }
+
+    /// The key for a new secret: the store's key when it holds secrets,
+    /// else the key file, created when missing.
+    fn cipher_for_new_secret(&self, sealed_with: Option<Cipher>) -> Result<Cipher> {
+        match sealed_with {
+            Some(cipher) => Ok(cipher),
+            None => self.cipher_or_create(),
+        }
+    }
+
     /// The existing key. For commands that only decrypt: a missing key file
     /// is an error, never a new unrelated key.
     fn existing_cipher(&self) -> Result<Cipher> {
@@ -331,6 +362,7 @@ async fn run(cli: Cli) -> Result<()> {
             );
         }
         Command::Source(cmd) => source(&paths, cmd)?,
+        Command::Repo(cmd) => repo::run(&paths, cmd).await?,
         Command::Sync { name } => sync(&paths, name).await?,
         Command::Search {
             query,
@@ -475,31 +507,13 @@ fn source(paths: &Paths, cmd: SourceCommand) -> Result<()> {
             if store.source(&name)?.is_some() {
                 bail!("a source named {name} already exists");
             }
-            // Sources already sealed need the key that sealed them: it must
-            // exist and open one of them, or the store would be split
-            // between two keys.
-            let existing = match store.source_names()?.first() {
-                Some(first) => store.source(first)?,
-                None => None,
-            };
-            let sealed_with = match &existing {
-                Some(record) => {
-                    let cipher = paths.existing_cipher()?;
-                    cipher.open(&record.name, &record.dsn_sealed).map_err(|_| {
-                        anyhow!(
-                            "this key did not seal the sources already in the store; pass the key they were added with"
-                        )
-                    })?;
-                    Some(cipher)
-                }
-                None => None,
-            };
+            let sealed_with = paths.key_of_sealed_secrets(&store)?;
             let dsn = if dsn == "-" {
                 let stdin = std::io::stdin();
                 if std::io::IsTerminal::is_terminal(&stdin) {
                     eprintln!("connection string (shown as you type; prefer piping it in):");
                 }
-                read_secret_line(&mut stdin.lock())?
+                read_secret_line(&mut stdin.lock(), "connection string")?
             } else {
                 dsn
             };
@@ -507,10 +521,7 @@ fn source(paths: &Paths, cmd: SourceCommand) -> Result<()> {
                 bail!("the connection string is empty");
             }
             let dsn = driver.normalize_dsn(&dsn)?;
-            let cipher = match sealed_with {
-                Some(cipher) => cipher,
-                None => paths.cipher_or_create()?,
-            };
+            let cipher = paths.cipher_for_new_secret(sealed_with)?;
             let sealed = cipher.seal(&name, dsn.as_bytes())?;
             store.add_source(&name, driver.name(), &sealed)?;
             outln!(
@@ -723,12 +734,12 @@ fn pick_author(author: Option<String>, user: Option<String>) -> String {
 }
 
 /// Reads one line holding a secret; an empty line is an error.
-fn read_secret_line(input: &mut impl BufRead) -> Result<String> {
+fn read_secret_line(input: &mut impl BufRead, what: &str) -> Result<String> {
     let mut line = String::new();
     input.read_line(&mut line)?;
     let line = line.trim_end_matches(['\r', '\n']).to_string();
     if line.is_empty() {
-        bail!("no connection string on stdin");
+        bail!("no {what} on stdin");
     }
     Ok(line)
 }
@@ -896,9 +907,12 @@ mod tests {
     #[test]
     fn secrets_are_read_from_one_line() {
         let mut input = std::io::Cursor::new("host=db password=x\nignored\n");
-        assert_eq!(read_secret_line(&mut input).unwrap(), "host=db password=x");
-        assert!(read_secret_line(&mut std::io::Cursor::new("\n")).is_err());
-        assert!(read_secret_line(&mut std::io::Cursor::new("")).is_err());
+        assert_eq!(
+            read_secret_line(&mut input, "secret").unwrap(),
+            "host=db password=x"
+        );
+        assert!(read_secret_line(&mut std::io::Cursor::new("\n"), "secret").is_err());
+        assert!(read_secret_line(&mut std::io::Cursor::new(""), "secret").is_err());
     }
 
     #[test]

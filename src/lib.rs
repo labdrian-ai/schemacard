@@ -15,5 +15,6 @@ pub mod drivers;
 pub mod joinpath;
 pub mod mcp;
 pub mod model;
+pub mod repos;
 pub mod store;
 pub mod sync;

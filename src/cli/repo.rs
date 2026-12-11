@@ -1,0 +1,168 @@
+//! `schemacard repo`: code repositories.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand};
+
+use super::{Paths, read_secret_line, write_stdout_line};
+use crate::repos::{self, Location};
+use crate::store::NewRepo;
+
+#[derive(Subcommand)]
+pub(super) enum RepoCommand {
+    /// Register a repository; its token is encrypted before it is stored
+    Add {
+        name: String,
+        #[command(flatten)]
+        host: Host,
+        /// Branch to follow
+        #[arg(long)]
+        branch: String,
+        /// Git user name for the token (--url only; GitHub and Bitbucket set their own)
+        #[arg(long, conflicts_with_all = ["github", "bitbucket"])]
+        username: Option<String>,
+        /// File holding a read-only token, or '-' to read it from stdin. There is
+        /// no flag taking the token itself, so it stays out of the process list.
+        #[arg(long, value_name = "PATH")]
+        token_file: Option<PathBuf>,
+    },
+    /// List repositories with their study state (tokens are never shown)
+    List,
+    /// Remove a repository and its clone
+    Remove { name: String },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub(super) struct Host {
+    /// A GitHub repository
+    #[arg(long, value_name = "OWNER/REPO")]
+    github: Option<String>,
+    /// A Bitbucket Cloud repository
+    #[arg(long, value_name = "WORKSPACE/REPO")]
+    bitbucket: Option<String>,
+    /// Any Git repository over HTTPS, with no credentials in the URL
+    #[arg(long, value_name = "URL")]
+    url: Option<String>,
+}
+
+pub(super) async fn run(paths: &Paths, cmd: RepoCommand) -> Result<()> {
+    match cmd {
+        RepoCommand::Add {
+            name,
+            host,
+            branch,
+            username,
+            token_file,
+        } => add(paths, &name, host, &branch, username, token_file),
+        RepoCommand::List => {
+            let all = paths.store()?.repos()?;
+            if all.is_empty() {
+                outln!(
+                    "no repositories; add one with: schemacard repo add <name> --github OWNER/REPO --branch main"
+                );
+            }
+            for r in all {
+                outln!(
+                    "{:<16} {:<9} {} @ {} token={} needs_study={} studied={} head={} cloned={}",
+                    r.name,
+                    r.provider.as_str(),
+                    r.url,
+                    r.branch,
+                    if r.has_token { "yes" } else { "no" },
+                    r.needs_study,
+                    short(r.studied_commit.as_deref()),
+                    short(r.head_commit.as_deref()),
+                    r.cloned
+                );
+            }
+            Ok(())
+        }
+        RepoCommand::Remove { name } => {
+            if !paths.store()?.remove_repo(&name)? {
+                bail!("no repository named {name}");
+            }
+            outln!("removed repository {name}");
+            Ok(())
+        }
+    }
+}
+
+fn add(
+    paths: &Paths,
+    name: &str,
+    host: Host,
+    branch: &str,
+    username: Option<String>,
+    token_file: Option<PathBuf>,
+) -> Result<()> {
+    // Everything that can fail without the token is checked before it is read.
+    crate::store::validate_source_name(name)?;
+    repos::check_branch(branch)?;
+    let location = match (host.github, host.bitbucket, host.url) {
+        (Some(path), _, _) => Location::github(&path)?,
+        (_, Some(path), _) => Location::bitbucket(&path)?,
+        (_, _, Some(url)) => Location::generic(&url, username.as_deref())?,
+        _ => bail!("give --github, --bitbucket or --url"),
+    };
+    let mut store = paths.store()?;
+    if store.repo(name)?.is_some() {
+        bail!("a repository named {name} already exists");
+    }
+    let sealed = match token_file {
+        None => None,
+        Some(path) => {
+            if location.username.is_empty() {
+                bail!("a token needs --username");
+            }
+            let sealed_with = paths.key_of_sealed_secrets(&store)?;
+            let token = read_token(&path)?;
+            let cipher = paths.cipher_for_new_secret(sealed_with)?;
+            Some(cipher.seal(&repos::token_context(name), token.as_bytes())?)
+        }
+    };
+    store.add_repo(&NewRepo {
+        name,
+        provider: location.provider,
+        url: &location.url,
+        username: &location.username,
+        branch,
+        token_sealed: sealed.as_deref(),
+    })?;
+    outln!(
+        "added repository {name} ({} @ {branch}); run: schemacard repo test {name}",
+        location.url
+    );
+    Ok(())
+}
+
+/// Reads a token from a file, or from stdin for `-`. Blank is an error.
+fn read_token(path: &std::path::Path) -> Result<String> {
+    let raw = if path.as_os_str() == "-" {
+        let stdin = std::io::stdin();
+        if std::io::IsTerminal::is_terminal(&stdin) {
+            eprintln!("token (shown as you type; prefer piping it in):");
+        }
+        read_secret_line(&mut stdin.lock(), "token")?
+    } else {
+        crate::crypto::warn_if_readable_by_others(path, "token file");
+        std::fs::read_to_string(path)
+            .with_context(|| format!("reading token file {}", path.display()))?
+    };
+    let token = raw.trim();
+    if token.is_empty() {
+        bail!("the token is empty");
+    }
+    if token.chars().any(char::is_control) {
+        bail!("the token holds control characters");
+    }
+    Ok(token.to_string())
+}
+
+fn short(commit: Option<&str>) -> &str {
+    match commit {
+        Some(c) => &c[..c.len().min(12)],
+        None => "-",
+    }
+}

@@ -14,7 +14,12 @@ use serde::Serialize;
 
 use crate::model::{ForeignKey, Snapshot};
 
-const SCHEMA_VERSION: i64 = 1;
+mod repos;
+pub use repos::{NewRepo, RepoRecord, RepoSummary};
+
+/// Migrations in order; the store's `user_version` counts those applied.
+const MIGRATIONS: &[&str] = &[MIGRATION_1, repos::MIGRATION_2];
+const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE sources (
@@ -335,10 +340,13 @@ impl Store {
         if version > SCHEMA_VERSION {
             bail!("store was created by a newer schemacard (schema {version})");
         }
-        if version < 1 {
-            conn.execute_batch(&format!(
-                "BEGIN; {MIGRATION_1} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-            ))?;
+        for (target, migration) in MIGRATIONS.iter().enumerate() {
+            let target = target as i64 + 1;
+            if version < target {
+                conn.execute_batch(&format!(
+                    "BEGIN; {migration} PRAGMA user_version = {target}; COMMIT;"
+                ))?;
+            }
         }
         Ok(Self { conn })
     }
