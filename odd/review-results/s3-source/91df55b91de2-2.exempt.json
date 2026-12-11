@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "86d30c31c721b4bd0a20fcf47271ff028fc91d99",
+    "head": "91df55b91de2c366c38cf14f86a2d1ff5b5cdcf4",
+    "diff_sha256": "4fb1beb5a4f33492bf29b1a463e86aca79fe349a0fdeb0763988b3d928872c4c",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/s3-source/spec.md",
+      "odd/review-results/s3-source/86d30c31c721-1.sweep.json",
+      "odd/review-results/s3-source/86d30c31c721-2.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 86d30c3 91df55b",
+        "result": "pass",
+        "output": "docs/playbook/README.md\ndocs/playbook/works/s3-source/spec.md\nodd/review-results/s3-source/86d30c31c721-1.sweep.json\nodd/review-results/s3-source/86d30c31c721-2.exempt.json (all under docs/ or odd/review-results/s3-source/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 91df55b --format=%B -s",
+        "result": "pass",
+        "output": "docs: close the s3-source work ... Risk: none (line present; no Co-Authored-By or AI attribution)"
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook (cwd /home/labdrian/schemacard)",
+        "result": "pass",
+        "output": "check-wiki passed: 79 decisions (exit 0)"
+      },
+      {
+        "command": "git show 91df55b:<file> > scratchpad copy; python3 -I -m json.tool <copy> > /dev/null, for odd/review-results/s3-source/86d30c31c721-1.sweep.json and odd/review-results/s3-source/86d30c31c721-2.exempt.json",
+        "result": "pass",
+        "output": "86d30c31c721-1.sweep.json exit=0; 86d30c31c721-2.exempt.json exit=0 (contents taken from commit 91df55b)"
+      }
+    ]
+  }
+}
