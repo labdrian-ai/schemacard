@@ -122,7 +122,7 @@ What differs from libpq, on purpose:
 - With `require`, `verify-ca` or `verify-full`, TLS needs the server's name: a `hostaddr` needs a host name at the same position in `host`, and a socket directory alone is refused (libpq would connect to it without TLS). `sslnegotiation=direct` is refused with `prefer`.
 - `verify-full` checks the host name against the certificate's subject alternative names only; a name only in the Common Name is not accepted.
 - `PGSSLMODE` and the other libpq environment variables are not read, and `sslpassword`, `sslcrl`, `sslcrldir`, `sslsni`, `sslcertmode`, `ssl_min_protocol_version`, `ssl_max_protocol_version`, `sslcompression` and `requiressl` are refused.
-- A client key must be a regular file that other users cannot read, as in libpq (`0600`, or `0640` owned by root). The mode is checked on Unix only; on Windows, keep the key in a folder only you can open.
+- A client key must be a regular file that other users cannot read, as in libpq: no group or other permission bits, except group read when root owns it (`0600`, or `0640` owned by root). The mode is checked on Unix only; on Windows, keep the key in a folder only you can open.
 - A failed connection names the mode and, for a TLS handshake failure, the reason (such as an unknown issuer or the names the certificate is valid for); it never prints the password, a certificate path or a key.
 
 ## Connect an agent

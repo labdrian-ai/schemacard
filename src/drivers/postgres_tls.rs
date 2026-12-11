@@ -501,7 +501,8 @@ fn load_certificates(option: &str, path: &Path) -> Result<Vec<CertificateDer<'st
 }
 
 /// Reads the client's private key. Like libpq, it must be a regular file
-/// that no other user can read: at most 0600, or 0640 when root owns it.
+/// that no other user can read: no group or other permission bits (so 0600
+/// or 0700), except group read when root owns it (0640).
 fn load_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
     let meta =
         std::fs::metadata(path).map_err(|_| anyhow!("cannot read sslkey: not a readable file"))?;

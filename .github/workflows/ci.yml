@@ -45,8 +45,13 @@ jobs:
       - run: cargo build --release
 
   # Keeps the rust-version declared in Cargo.toml true.
+  # Windows too: it compiles the non-Unix code paths.
   msrv:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.89
