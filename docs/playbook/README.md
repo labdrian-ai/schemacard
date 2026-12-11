@@ -7,7 +7,9 @@ Owner: Adrian Labrador.
 
 ## Open work
 
-None. [schemacard-v0-1](works/schemacard-v0-1/spec.md), the first release, v0.1, is closed: built, reviewed and green on main (2026-12-11). Not tagged.
+- [postgres-tls](works/postgres-tls/spec.md): TLS for PostgreSQL connections. Next: U1, the project CLAUDE.md line.
+
+[schemacard-v0-1](works/schemacard-v0-1/spec.md), the first release, is closed (2026-12-11).
 
 ## Pages
 
@@ -15,3 +17,4 @@ None. [schemacard-v0-1](works/schemacard-v0-1/spec.md), the first release, v0.1,
 - [technology.md](technology.md): the stack, delivery and versioning.
 - [skills.md](skills.md): the skills this project uses.
 - [works/schemacard-v0-1/spec.md](works/schemacard-v0-1/spec.md) and [decisions.md](works/schemacard-v0-1/decisions.md): the v0.1 work.
+- [works/postgres-tls/spec.md](works/postgres-tls/spec.md) and [decisions.md](works/postgres-tls/decisions.md): TLS for PostgreSQL connections.
