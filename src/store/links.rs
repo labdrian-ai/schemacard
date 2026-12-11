@@ -154,7 +154,7 @@ pub enum LinkWrite {
 
 /// Lowercase, single spaces: two texts that differ only in case or
 /// spacing are the same text.
-fn normalize(text: &str) -> String {
+pub(super) fn normalize(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -187,14 +187,14 @@ fn check_text(text: &str, what: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
-enum Owner {
+pub(super) enum Owner {
     Link(i64),
     Description(i64),
 }
 
 /// Adds the evidence in `state`, skipping a citation the owner already has
 /// in that state, so citing the same line again adds nothing.
-fn insert_evidence(
+pub(super) fn insert_evidence(
     tx: &Transaction<'_>,
     owner: Owner,
     evidence: &[NewEvidence],

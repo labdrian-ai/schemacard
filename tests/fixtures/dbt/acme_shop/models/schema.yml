@@ -1,0 +1,34 @@
+version: 2
+
+models:
+  - name: customers
+    description: People who bought from the acme shop.
+    columns:
+      - name: id
+        description: Customer number.
+        data_tests:
+          - unique
+          - not_null
+      - name: email
+        description: Where receipts are sent.
+
+  - name: orders
+    description: One row per checkout.
+    columns:
+      - name: id
+        description: Order number.
+      - name: customer_id
+        description: The customer who placed the order.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('customers')
+                field: id
+      - name: legacy_code
+        description: A column the database no longer has.
+
+  - name: products
+    description: What the shop sells.
+
+  - name: refunds
+    description: Money given back.

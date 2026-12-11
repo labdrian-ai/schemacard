@@ -29,6 +29,8 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-native-certs = "0.8"
 rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
+# dbt schema.yml files, deserialize only; its default budget bounds the parse.
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tokio-postgres = "0.7"

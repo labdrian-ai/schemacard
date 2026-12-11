@@ -11,6 +11,7 @@
 pub mod cli;
 pub mod config;
 pub mod crypto;
+pub mod dbt;
 pub mod drivers;
 pub mod joinpath;
 pub mod mcp;

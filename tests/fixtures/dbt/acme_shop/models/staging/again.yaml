@@ -1,0 +1,5 @@
+version: 2
+
+models:
+  - name: Orders
+    description: A second description of the same model, which is reported and not read.

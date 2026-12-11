@@ -14,8 +14,10 @@ use serde::Serialize;
 
 use crate::model::{ForeignKey, Snapshot};
 
+mod dbt;
 mod links;
 mod repos;
+pub use dbt::ImportWrite;
 pub use links::{EvidenceView, LinkView, LinkWrite, MAX_EVIDENCE, NewEvidence};
 pub use repos::{CloneRecord, NewRepo, RepoRecord, RepoSummary, needs_study as repos_needs_study};
 

@@ -137,6 +137,9 @@ enum Command {
     /// Review descriptions proposed by agents
     #[command(subcommand)]
     Review(ReviewCommand),
+    /// Import descriptions from a dbt project
+    #[command(subcommand)]
+    Dbt(DbtCommand),
     /// Serve the MCP tools to agents
     Serve(ServeArgs),
 }
@@ -194,6 +197,25 @@ enum ReviewCommand {
     Approve { id: String },
     /// Reject a proposal or discard a link (L<id>)
     Reject { id: String },
+}
+
+#[derive(Subcommand)]
+enum DbtCommand {
+    /// Propose a dbt project's model and column descriptions for a source's tables
+    Import {
+        /// The source whose tables the models describe
+        #[arg(long)]
+        source: String,
+        /// The dbt project folder (target/manifest.json is read when present)
+        #[arg(long)]
+        path: PathBuf,
+        /// Schema of the models, for YAML input, which names none
+        #[arg(long)]
+        schema: Option<String>,
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// A review id: `12` or `#12` for a description proposal, `L3` for a link.
@@ -641,8 +663,55 @@ async fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Review(cmd) => review(&paths, cmd)?,
+        Command::Dbt(DbtCommand::Import {
+            source,
+            path,
+            schema,
+            json,
+        }) => {
+            let project = crate::dbt::read_project(&path)?;
+            let mut store = paths.store()?;
+            let report = crate::dbt::import(&mut store, &source, &project, schema.as_deref())?;
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_dbt_report(&report)?;
+            }
+        }
         Command::Serve(args) => serve(&paths, args).await?,
     }
+    Ok(())
+}
+
+fn print_dbt_report(report: &crate::dbt::ImportReport) -> Result<()> {
+    let input = match report.input {
+        crate::dbt::Input::Manifest => crate::dbt::MANIFEST,
+        crate::dbt::Input::Yaml => "the project's YAML files",
+    };
+    outln!("read {input}");
+    for m in &report.matched {
+        outln!("matched   {} -> {}", shown(&m.node), shown(&m.reference));
+    }
+    for u in &report.unmatched {
+        match &u.column {
+            Some(column) => outln!(
+                "unmatched {} column {}: {}",
+                shown(&u.node),
+                shown(column),
+                shown(&u.reason)
+            ),
+            None => outln!("unmatched {}: {}", shown(&u.node), shown(&u.reason)),
+        }
+    }
+    for s in &report.skipped_files {
+        outln!("skipped   {}: {}", shown(&s.path), shown(&s.reason));
+    }
+    outln!(
+        "proposed {}, already known {}, confirmed kept {}; review them with `schemacard review list`",
+        report.proposed,
+        report.already_known,
+        report.confirmed_kept
+    );
     Ok(())
 }
 

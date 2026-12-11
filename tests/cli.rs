@@ -44,6 +44,42 @@ fn a_shop_goes_from_source_to_annotated_catalog() {
 }
 
 #[test]
+fn dbt_import_proposes_descriptions_for_review() {
+    let ws = Workspace::new();
+    ws.add_shop();
+    let project = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dbt/acme_shop");
+    let out = ws.ok(
+        &["dbt", "import", "--source", "shop", "--path", project],
+        None,
+    );
+    assert!(
+        out.contains("matched   model.orders -> shop:main.orders"),
+        "{out}"
+    );
+    assert!(
+        out.contains("unmatched model.refunds: no table refunds in source shop"),
+        "{out}"
+    );
+    assert!(out.contains("skipped   models/staging/broken.yml"), "{out}");
+    let pending = ws.ok(&["review", "list"], None);
+    assert!(
+        pending.contains("People who bought from the acme shop."),
+        "{pending}"
+    );
+    assert!(pending.contains("dbt"), "{pending}");
+
+    let again = ws.ok(
+        &[
+            "dbt", "import", "--source", "shop", "--path", project, "--json",
+        ],
+        None,
+    );
+    let report: serde_json::Value = serde_json::from_str(&again).unwrap();
+    assert_eq!(report["proposed"], 0, "{again}");
+    assert_eq!(report["input"], "yaml");
+}
+
+#[test]
 fn review_takes_proposal_and_link_ids() {
     let ws = Workspace::new();
     ws.add_shop();

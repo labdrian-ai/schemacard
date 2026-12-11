@@ -1,0 +1,8 @@
+name: acme_shop
+version: "1.0.0"
+profile: acme_shop
+
+# A map of settings, not a list of models: the importer leaves it alone.
+models:
+  acme_shop:
+    +materialized: table

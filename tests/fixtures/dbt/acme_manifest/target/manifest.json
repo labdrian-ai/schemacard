@@ -1,0 +1,57 @@
+{
+  "metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json"},
+  "nodes": {
+    "model.acme_shop.stg_orders": {
+      "resource_type": "model",
+      "unique_id": "model.acme_shop.stg_orders",
+      "name": "stg_orders",
+      "alias": "orders",
+      "schema": "main",
+      "database": "acme",
+      "description": "Checkouts, cleaned.",
+      "original_file_path": "models/staging/stg_orders.sql",
+      "patch_path": "acme_shop://models/staging/schema.yml",
+      "columns": {
+        "total_cents": {"name": "total_cents", "description": "Order total in cents."},
+        "id": {"name": "id", "description": ""}
+      }
+    },
+    "model.acme_shop.customers": {
+      "resource_type": "model",
+      "unique_id": "model.acme_shop.customers",
+      "name": "customers",
+      "alias": "customers",
+      "schema": "main",
+      "database": "acme",
+      "description": "People who bought from the acme shop.",
+      "columns": {}
+    },
+    "model.acme_shop.products": {
+      "resource_type": "model",
+      "unique_id": "model.acme_shop.products",
+      "name": "products",
+      "alias": null,
+      "schema": "marts",
+      "database": "acme",
+      "description": "What the shop sells.",
+      "columns": {}
+    },
+    "test.acme_shop.relationships_orders_customer_id__id__ref_customers_.c0ffee": {
+      "resource_type": "test",
+      "unique_id": "test.acme_shop.relationships_orders_customer_id__id__ref_customers_.c0ffee",
+      "name": "relationships_orders_customer_id__id__ref_customers_",
+      "description": "",
+      "attached_node": "model.acme_shop.stg_orders",
+      "column_name": "customer_id",
+      "test_metadata": {
+        "name": "relationships",
+        "kwargs": {
+          "column_name": "customer_id",
+          "to": "ref('customers')",
+          "field": "id",
+          "model": "{{ get_where_subquery(ref('stg_orders')) }}"
+        }
+      }
+    }
+  }
+}
