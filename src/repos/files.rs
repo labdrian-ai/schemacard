@@ -77,6 +77,51 @@ pub fn resolve(root: &Path, relative: &str) -> Result<Inside> {
     })
 }
 
+/// A docs folder as stored: relative, `/`-separated, without `.`, `..`,
+/// `.git` or a leading `/`; `.` is the repository root.
+pub fn docs_folder(text: &str) -> Result<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        bail!("give the docs folder, relative to the repository root ('.' for the root)");
+    }
+    if trimmed.contains(['\0', '\\']) || trimmed.chars().any(char::is_control) {
+        bail!("invalid docs folder {text:?}");
+    }
+    if trimmed.len() > 1024 {
+        bail!("the docs folder path is longer than 1024 bytes");
+    }
+    let mut parts = Vec::new();
+    for component in Path::new(trimmed).components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                let part = part.to_str().context("the path is not UTF-8")?;
+                if is_git(part) {
+                    bail!("the .git folder cannot be the docs folder");
+                }
+                parts.push(part);
+            }
+            _ => bail!("the docs folder must be relative to the repository root, without '..'"),
+        }
+    }
+    Ok(if parts.is_empty() {
+        ".".into()
+    } else {
+        parts.join("/")
+    })
+}
+
+/// The docs folder of the clone at `root`, on disk: it must exist, be a
+/// folder and stay inside the clone.
+pub fn docs_root(root: &Path, docs: &str) -> Result<PathBuf> {
+    let folder = resolve(root, if docs == "." { "" } else { docs })
+        .map_err(|e| anyhow::anyhow!("the docs folder {docs}: {e}"))?;
+    if !folder.real.is_dir() {
+        bail!("the docs folder {docs} is not a folder on the branch");
+    }
+    Ok(folder.real)
+}
+
 #[derive(Debug, Serialize)]
 pub struct Entry {
     pub path: String,

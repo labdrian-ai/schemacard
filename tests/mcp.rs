@@ -89,6 +89,7 @@ async fn tools_are_listed_with_their_names() {
             "link_code",
             "list_ci_runs",
             "list_databases",
+            "list_docs",
             "list_issues",
             "list_pull_requests",
             "list_repo_folder",
@@ -96,12 +97,14 @@ async fn tools_are_listed_with_their_names() {
             "mark_repo_studied",
             "propose_description",
             "read_ci_run",
+            "read_doc",
             "read_issue",
             "read_pull_request",
             "read_repo_file",
             "record_note",
             "search_catalog",
-            "search_repo_code"
+            "search_repo_code",
+            "set_docs_folder"
         ]
     );
 }
@@ -356,6 +359,46 @@ async fn repository_tools_clone_read_search_and_mark_studied() {
     assert_eq!(marked["studied_commit"], commit);
     let (_, listed) = call(&client, "list_repos", json!({})).await;
     assert_eq!(listed[0]["studied_commit"], commit);
+
+    // The docs folder: refused until set, set only when it exists on the
+    // branch, and read only inside.
+    let (err, text) = call(&client, "list_docs", json!({"repo": "models"})).await;
+    assert!(err);
+    assert!(text.as_str().unwrap().contains("set_docs_folder"), "{text}");
+    let (err, _) = call(
+        &client,
+        "set_docs_folder",
+        json!({"repo": "models", "folder": "handbook"}),
+    )
+    .await;
+    assert!(err);
+    let (err, set) = call(
+        &client,
+        "set_docs_folder",
+        json!({"repo": "models", "folder": "models"}),
+    )
+    .await;
+    assert!(!err, "{set}");
+    assert_eq!(set["docs_folder"], "models");
+    let (err, docs) = call(&client, "list_docs", json!({"repo": "models"})).await;
+    assert!(!err, "{docs}");
+    assert_eq!(docs["entries"][0]["path"], "orders.sql");
+    let (err, doc) = call(
+        &client,
+        "read_doc",
+        json!({"repo": "models", "path": "orders.sql"}),
+    )
+    .await;
+    assert!(!err, "{doc}");
+    assert_eq!(doc["commit"], commit);
+    assert!(doc["text"].as_str().unwrap().starts_with("select id"));
+    let (err, _) = call(
+        &client,
+        "read_doc",
+        json!({"repo": "models", "path": "../README.md"}),
+    )
+    .await;
+    assert!(err, "a doc read never leaves the docs folder");
 
     // Links: evidence is required, and a code line must exist in the clone.
     let link = |evidence: Value| {

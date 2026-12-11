@@ -9,7 +9,7 @@ Owner: Adrian Labrador.
 
 Phase 2 of the growth roadmap, in this order:
 
-- [forge-apis](works/forge-apis/spec.md): read-only pull requests, issues, CI runs and docs folders. Next: U2.
+- [forge-apis](works/forge-apis/spec.md): read-only pull requests, issues, CI runs and docs folders. Next: U3.
 - [dbt-import](works/dbt-import/spec.md): descriptions and join hints from dbt projects. Next: U1.
 
 Closed: [schemacard-v0-1](works/schemacard-v0-1/spec.md), the first release (2026-12-11); [postgres-tls](works/postgres-tls/spec.md), TLS for PostgreSQL connections (2026-12-11); [release-v0-2](works/release-v0-2/spec.md), v0.2.0 with prebuilt binaries, an image, a Homebrew tap and a demo (2026-12-11); [fix-broken-pipe](works/fix-broken-pipe/spec.md), a quiet exit when the output pipe closes (2026-12-11); [repo-sources](works/repo-sources/spec.md), code repositories, code study over MCP and evidence-backed links (2026-12-11).

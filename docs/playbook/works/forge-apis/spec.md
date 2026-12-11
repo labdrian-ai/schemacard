@@ -41,5 +41,5 @@ None new.
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
 | U1 | Forge client (GitHub, Bitbucket) and the six MCP tools | Mock-server tests | 2,3 | Done |
-| U2 | Docs folder: `repo docs` and `set_docs_folder`, `list_docs`, `read_doc` | Tests against a bare repository | 1,2,3 | Pending |
+| U2 | Docs folder: `repo docs` and `set_docs_folder`, `list_docs`, `read_doc` | Tests against a bare repository | 1,2,3 | Done |
 | U3 | README (token permissions, tools, limits) and CHANGELOG | Reading | none | Pending |

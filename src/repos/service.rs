@@ -17,6 +17,18 @@ use crate::sync::lock;
 
 /// A clone not used for this long is removed.
 pub const CLONE_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Docs are read from a clone at most this old.
+pub const DOCS_MAX_AGE: Duration = Duration::from_secs(5 * 60);
+
+/// A repository's docs folder after it was set or cleared.
+#[derive(Debug, Serialize)]
+pub struct DocsFolder {
+    pub repo: String,
+    pub docs_folder: Option<String>,
+    /// The commit the folder was checked at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
 
 /// The repositories of one store, with the key that opens their tokens.
 pub struct Repos {
@@ -279,6 +291,50 @@ impl Repos {
             .clone
             .ok_or_else(|| anyhow!("the clone of {name} was removed meanwhile"))?;
         Ok(CloneInfo::from(&repo.name, &clone, true))
+    }
+
+    /// Sets the docs folder after checking, on a fresh clone of the
+    /// branch, that it is a folder there; `None` clears it.
+    pub async fn set_docs(&self, name: &str, folder: Option<&str>) -> Result<DocsFolder> {
+        let Some(folder) = folder else {
+            let repo = self.record(name)?;
+            lock(&self.store)?.set_docs_path(repo.id, None)?;
+            return Ok(DocsFolder {
+                repo: repo.name,
+                docs_folder: None,
+                commit: None,
+            });
+        };
+        let folder = super::files::docs_folder(folder)?;
+        self.clone_repo(name, None).await?;
+        let (repo, clone) = self.current_clone(name)?;
+        let root = PathBuf::from(&clone.path);
+        let checked = folder.clone();
+        tokio::task::spawn_blocking(move || super::files::docs_root(&root, &checked)).await??;
+        lock(&self.store)?.set_docs_path(repo.id, Some(&folder))?;
+        Ok(DocsFolder {
+            repo: repo.name,
+            docs_folder: Some(folder),
+            commit: Some(clone.commit),
+        })
+    }
+
+    /// The docs folder of a clone at most `DOCS_MAX_AGE` old, cloning
+    /// again when it is older, with the clone's commit.
+    pub async fn docs(&self, name: &str) -> Result<(String, String, PathBuf)> {
+        let repo = self.record(name)?;
+        let Some(folder) = repo.docs_path else {
+            bail!(
+                "repository {} has no docs folder; set one with set_docs_folder or `schemacard repo docs`",
+                repo.name
+            );
+        };
+        self.clone_repo(name, Some(DOCS_MAX_AGE)).await?;
+        let (repo, clone) = self.current_clone(name)?;
+        let root = PathBuf::from(&clone.path);
+        let docs =
+            tokio::task::spawn_blocking(move || super::files::docs_root(&root, &folder)).await??;
+        Ok((repo.name, clone.commit, docs))
     }
 
     /// The repository's clone, when its folder exists and it was made from
@@ -901,6 +957,59 @@ mod tests {
         };
         assert!(refresh.await.unwrap().is_err());
         assert!(!reuse.await.unwrap().unwrap().fresh);
+    }
+
+    /// A docs folder is saved only when it is a folder on the branch, is
+    /// read only inside, and a link in it that leads out is refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_docs_folder_is_checked_on_the_branch_and_reads_stay_inside() {
+        use crate::repos::git::tests::sync_git;
+        let repo = fixture(&[
+            ("README.md", "acme\n"),
+            ("docs/orders.md", "orders are append-only\n"),
+            ("docs/guide/customers.md", "customers have one email\n"),
+        ]);
+        let work = repo.dir.path().join("work");
+        std::os::unix::fs::symlink("../README.md", work.join("docs/escape.md")).unwrap();
+        sync_git(&work, &["add", "-A"]);
+        sync_git(&work, &["commit", "-q", "-m", "link"]);
+        let bare = repo.dir.path().join("shop.git");
+        sync_git(&work, &["push", "-q", bare.to_str().unwrap(), "main"]);
+        let repos = repos_for(&repo.url, repo.dir.path());
+
+        let err = repos.docs("shop").await.unwrap_err().to_string();
+        assert!(err.contains("no docs folder"), "{err}");
+        for bad in ["../docs", "/docs", "docs/../..", ".git", "", "docs\\x"] {
+            assert!(repos.set_docs("shop", Some(bad)).await.is_err(), "{bad}");
+        }
+        let err = repos.set_docs("shop", Some("missing")).await.unwrap_err();
+        assert!(format!("{err:#}").contains("missing"), "{err:#}");
+        assert!(repos.record("shop").unwrap().docs_path.is_none());
+        let err = repos.set_docs("shop", Some("README.md")).await.unwrap_err();
+        assert!(format!("{err:#}").contains("not a folder"), "{err:#}");
+
+        let set = repos.set_docs("shop", Some("./docs/")).await.unwrap();
+        assert_eq!(set.docs_folder.as_deref(), Some("docs"));
+        let (_, _, docs) = repos.docs("shop").await.unwrap();
+        let listing = crate::repos::files::list_folder(&docs, "").unwrap();
+        let paths: Vec<_> = listing.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["guide", "escape.md", "orders.md"]);
+        let read = crate::repos::files::read_file(&docs, "guide/customers.md").unwrap();
+        assert_eq!(read.text, "customers have one email\n");
+        for outside in ["../README.md", "escape.md", "/etc/passwd"] {
+            assert!(
+                crate::repos::files::read_file(&docs, outside).is_err(),
+                "{outside}"
+            );
+        }
+
+        let root = repos.set_docs("shop", Some(".")).await.unwrap();
+        assert_eq!(root.docs_folder.as_deref(), Some("."));
+        let (_, _, docs) = repos.docs("shop").await.unwrap();
+        assert!(crate::repos::files::read_file(&docs, "README.md").is_ok());
+        repos.set_docs("shop", None).await.unwrap();
+        assert!(repos.record("shop").unwrap().docs_path.is_none());
     }
 
     /// A link with the marker's name is not the marker: the claim is

@@ -296,6 +296,16 @@ impl Store {
         Ok(())
     }
 
+    /// Sets or clears the docs folder, a path already checked against the
+    /// branch.
+    pub fn set_docs_path(&mut self, id: i64, path: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE repos SET docs_path = ?2 WHERE id = ?1",
+            params![id, path],
+        )?;
+        Ok(())
+    }
+
     /// Records the clone now on disk; it counts as just used.
     pub fn record_clone(&mut self, id: i64, clone: &CloneRecord) -> Result<()> {
         let now = self.now()?;

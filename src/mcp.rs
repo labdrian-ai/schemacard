@@ -82,6 +82,34 @@ pub struct RepoSearchParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DocsFolderParams {
+    #[schemars(description = "Repository name, as list_repos gives it")]
+    pub repo: String,
+    #[schemars(
+        description = "The docs folder, relative to the repository root, such as docs ('.' for the root)"
+    )]
+    pub folder: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DocsPathParams {
+    #[schemars(description = "Repository name, as list_repos gives it")]
+    pub repo: String,
+    #[schemars(
+        description = "Path relative to the docs folder; omit or '.' for the folder itself"
+    )]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DocParams {
+    #[schemars(description = "Repository name, as list_repos gives it")]
+    pub repo: String,
+    #[schemars(description = "File path relative to the docs folder")]
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ForgeListParams {
     #[schemars(description = "Repository name, as list_repos gives it (GitHub or Bitbucket)")]
     pub repo: String,
@@ -436,6 +464,58 @@ impl CatalogServer {
         Parameters(p): Parameters<RepoParams>,
     ) -> Result<CallToolResult, ErrorData> {
         self.respond_repo(self.repos().and_then(|r| r.mark_studied(&p.repo)))
+    }
+
+    #[tool(
+        description = "Set a repository's docs folder, the folder where its team keeps documentation: a path relative to the root ('.' for the root). It is checked on a fresh clone of the branch before it is saved.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn set_docs_folder(
+        &self,
+        Parameters(p): Parameters<DocsFolderParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = async { self.repos()?.set_docs(&p.repo, Some(&p.folder)).await };
+        self.respond_repo(result.await)
+    }
+
+    #[tool(
+        description = "List a folder inside a repository's docs folder, with paths relative to the docs folder (at most 1000 entries). Uses a clone at most 5 minutes old, cloning again when it is older.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_docs(
+        &self,
+        Parameters(p): Parameters<DocsPathParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = p.path.unwrap_or_default();
+        let result = async {
+            let (repo, commit, docs) = self.repos()?.docs(&p.repo).await?;
+            let body =
+                tokio::task::spawn_blocking(move || files::list_folder(&docs, &path)).await??;
+            Ok(AtCommit { repo, commit, body })
+        };
+        self.respond_repo(result.await)
+    }
+
+    #[tool(
+        description = "Read a UTF-8 text file inside a repository's docs folder (at most 256 KiB), with the commit it was read at. Paths never leave the docs folder. Uses a clone at most 5 minutes old.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn read_doc(
+        &self,
+        Parameters(p): Parameters<DocParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let path = p.path;
+        let result = async {
+            let (repo, commit, docs) = self.repos()?.docs(&p.repo).await?;
+            let body =
+                tokio::task::spawn_blocking(move || files::read_file(&docs, &path)).await??;
+            Ok(AtCommit { repo, commit, body })
+        };
+        self.respond_repo(result.await)
     }
 
     #[tool(

@@ -46,6 +46,16 @@ pub(super) enum RepoCommand {
     Clone { name: String },
     /// Remove a repository and its clone
     Remove { name: String },
+    /// Set the docs folder agents read (checked on a fresh clone), or clear it
+    Docs {
+        name: String,
+        /// Folder relative to the repository root, such as docs ('.' for the root)
+        #[arg(required_unless_present = "clear")]
+        folder: Option<String>,
+        /// Forget the docs folder
+        #[arg(long, conflicts_with = "folder")]
+        clear: bool,
+    },
 }
 
 impl RepoCommand {
@@ -54,7 +64,11 @@ impl RepoCommand {
     pub(super) fn runs_git(&self) -> bool {
         matches!(
             self,
-            Self::Test { .. } | Self::Check { .. } | Self::Clone { .. } | Self::Remove { .. }
+            Self::Test { .. }
+                | Self::Check { .. }
+                | Self::Clone { .. }
+                | Self::Remove { .. }
+                | Self::Docs { .. }
         )
     }
 }
@@ -188,6 +202,22 @@ pub(super) async fn run(paths: &Paths, cmd: RepoCommand) -> Result<()> {
                         kept.join(", ")
                     );
                 }
+            }
+            Ok(())
+        }
+        RepoCommand::Docs {
+            name,
+            folder,
+            clear,
+        } => {
+            let repos = paths.repos(Arc::new(Mutex::new(paths.store()?)))?;
+            let folder = if clear { None } else { folder };
+            let set = repos.set_docs(&name, folder.as_deref()).await?;
+            match (&set.docs_folder, &set.commit) {
+                (Some(folder), Some(commit)) => {
+                    outln!("{name}: docs folder {folder} (checked at {commit})")
+                }
+                _ => outln!("{name}: no docs folder"),
             }
             Ok(())
         }
