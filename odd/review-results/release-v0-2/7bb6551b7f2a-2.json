@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "6069dc003e5e564e31dfc42c4c249b28521bcdb4",
+    "head": "7bb6551b7f2ac052e5401e558185dec6d929e00d",
+    "diff_sha256": "f890f168908ef31dfc66279fd3aa7757202500b32a359a634f03641adfd703e9",
+    "paths": [
+      ".github/workflows/release.yml",
+      "docs/playbook/works/release-v0-2/spec.md"
+    ]
+  },
+  "rows": [
+    "recall",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "6069dc003e5e564e31dfc42c4c249b28521bcdb4",
+      "head": "7bb6551b7f2ac052e5401e558185dec6d929e00d",
+      "diff_sha256": "f890f168908ef31dfc66279fd3aa7757202500b32a359a634f03641adfd703e9"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/release.yml",
+        "docs/playbook/works/release-v0-2/spec.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".github/workflows/release.yml:108",
+        "severity": "SUGGESTION",
+        "claim": "The runner check `test \"$(uname -m)\" = arm64` fails without a message. Under `set -euo pipefail`, an Intel or Rosetta runner makes the step exit 1 with no `::error::` annotation and without printing the machine name. The lipo check two lines later does print `::error::$bin is $archs, not $want`. So the one failure this branch was added to catch (macos-latest moving off Apple silicon) would show up only as a bare exit code, and a reader would have to infer which line failed. Concrete failure mode: the job is red with no annotation that says the runner is not arm64.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "/tmp/claude-1000/s/053095730511/scratchpad/mac2.diff:12",
+          "/home/labdrian/schemacard-worktrees/review-7bb6551b7f2a/.github/workflows/release.yml:89",
+          "/home/labdrian/schemacard-worktrees/review-7bb6551b7f2a/.github/workflows/release.yml:113-115"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".github/workflows/release.yml:105-116",
+        "severity": "WARNING",
+        "claim": "Nothing has run the new apple-darwin branch: no local test, no lint and no CI run so far. The spec line (spec.md:28) now says the Package step checks the runner is Apple silicon and checks each binary's architecture, but the commit itself defers proof to the next workflow_dispatch run. The branch depends on facts about the runner that the change does not check: that `lipo` is on PATH on macos-latest, and that `lipo -archs` prints exactly `arm64` or `x86_64` for a thin Rust binary (not `x86_64h`, and no extra tokens). If either is wrong, both macOS rows fail. Because the build job runs on tag pushes too, a v* tag pushed before a green dispatch run would then stop the release at build. The logic as written is sound: `[ \"$want\" = aarch64 ] && want=arm64` is exempt from set -e, and the command substitution strips lipo's trailing newline. So the risk is that the check is unverified, not a shown defect.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "/tmp/claude-1000/s/053095730511/scratchpad/mac2.diff:9-20",
+          "/tmp/claude-1000/s/053095730511/scratchpad/mac2.diff:33",
+          "/home/labdrian/schemacard-worktrees/review-7bb6551b7f2a/.github/workflows/release.yml:13-16"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full candidate diff /tmp/claude-1000/s/053095730511/scratchpad/mac2.diff (release.yml hunk at lines 102-117 and the spec.md Technology paragraph).",
+      "Read /home/labdrian/schemacard-worktrees/review-7bb6551b7f2a/.github/workflows/release.yml in full. Checked how the new branch behaves under bash `set -euo pipefail`: the `test` exit, the `&&` list exemption, and `${TARGET%%-*}` mapping aarch64-apple-darwin to arm64 and x86_64-apple-darwin to x86_64. Confirmed the matrix rows (both darwin rows on macos-latest; x86_64 run:false) and that the build job runs on both tag push and workflow_dispatch.",
+      "Risk line 5 (delivery/environment): the change adds no secrets, permissions, write tokens, path inputs or network fetches. TARGET comes from the fixed matrix, and the build job keeps contents: read with persist-credentials: false.",
+      "Checked the spec.md rewording against the diff. It no longer states an unproven cause, and its description of the Package step matches the code.",
+      "Nothing was run (reviewer contract: never run)."
+    ]
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "2307a8526185712f84e498ab42c45c9af074332c",
+    "head": "6069dc003e5e564e31dfc42c4c249b28521bcdb4",
+    "diff_sha256": "5ee913ac5cb98925c21e806a02b9ed8d484bf8bdc244d7e377d3b3d9a9d28885",
+    "paths": [
+      ".github/workflows/release.yml",
+      "docs/playbook/works/release-v0-2/spec.md"
+    ]
+  },
+  "rows": [
+    "recall",
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "2307a8526185712f84e498ab42c45c9af074332c",
+      "head": "6069dc003e5e564e31dfc42c4c249b28521bcdb4",
+      "diff_sha256": "5ee913ac5cb98925c21e806a02b9ed8d484bf8bdc244d7e377d3b3d9a9d28885"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/release.yml",
+        "docs/playbook/works/release-v0-2/spec.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".github/workflows/release.yml:63-65",
+        "severity": "WARNING",
+        "claim": "Both macOS rows now use the floating label macos-latest, while the linux rows use pinned labels (ubuntu-24.04, ubuntu-24.04-arm). Decision release-v0-2-10 and the spec assume an Apple silicon runner, but nothing in the workflow checks that, and the image behind the label (macOS version, Xcode/SDK) can change between two tag builds without any commit in this repo. Failure modes: (a) if GitHub moves macos-latest to a newer image, a re-run or later tag silently builds the release with a different toolchain/SDK. (b) If the label ever resolved to an Intel image, the x86_64-apple-darwin row would build natively and pass unnoticed. The aarch64 row would still fail loudly at `\"$bin\" --version`, so the arm64 binary cannot ship untested. GitHub's own label policy is the only trigger shown, so this is a WARNING and not a reachable defect.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "mac.diff hunk @@ -60,9 +60,9 @@: os: macos-14 -> os: macos-latest on both darwin rows",
+          "release.yml:61-62 pinned ubuntu-24.04 / ubuntu-24.04-arm vs release.yml:63,65 macos-latest",
+          "decisions.md:15 release-v0-2-10: macOS x86_64 is cross-built on an Apple silicon runner"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "docs/playbook/works/release-v0-2/spec.md:28",
+        "severity": "WARNING",
+        "claim": "The spec states as fact that run 48843350316 'found macos-14 no longer supported' and that macOS therefore builds on macos-latest. The annotation \"The configuration 'macos-14-arm64-us-default' is not supported\" names a runner configuration and does not say the label was retired. If the cause is account or plan level (for example macOS runners not allowed for this repository or owner), macos-latest resolves to the same kind of arm64 configuration and fails the same way. The fix and the recorded cause would then both be wrong, and the criterion 'macOS x86_64 and aarch64 binaries are built' stays unmet. The spec already marks runner labels as 'recalled, not checked', but this added sentence records an unverified cause. Until the pending dispatch run passes, the cause is unknown.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "mac.diff spec.md hunk @@ -25,7 +25,7 @@ added sentence about run 48843350316",
+          "Prompt context: both macOS jobs cancelled with the 'macos-14-arm64-us-default' annotation; no passing macos-latest run yet"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".github/workflows/release.yml:94-105",
+        "severity": "SUGGESTION",
+        "claim": "The cross-built x86_64-apple-darwin binary (run: false) is never executed and its architecture is never checked; only the linux-musl rows run `file \"$bin\"`. Now that the runner label floats (F1), the Apple silicon and x86_64 cross-build assumptions are only recalled. Cheapest observable assertion: in the Package step, for *apple-darwin targets, run `file \"$bin\"` (or `lipo -archs \"$bin\"`) and fail unless it reports the expected arch (x86_64 or arm64), and optionally check `uname -m` = arm64 on the macOS rows. A wrong-arch or wrong-host build would then fail the dispatch run instead of reaching the draft release.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "worsened",
+        "proof_refs": [
+          "release.yml:94-96 --version only when RUN=true",
+          "release.yml:97-105 arch/linkage check only for *linux-musl",
+          "release.yml:65 x86_64-apple-darwin run: false"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/053095730511/scratchpad/mac.diff (2 files, 3 changed lines)",
+      "Read the full head release.yml in the worktree: matrix rows, Package step, checksums count of 5 archives, publish job conditions (no permission or secret changes in this diff)",
+      "Grep for 'macos' across the worktree: the only workflow references are release.yml:63,65; no other docs pin macos-14 (README/CHANGELOG list targets only)",
+      "Read decisions.md:15 (release-v0-2-10) for the Apple silicon cross-build assumption",
+      "Risk 5 (delivery/environment): no change to tokens, permissions, publish conditions, artifact names or checksum count; the only reachable impact is runner selection, covered by F1-F2",
+      "Nothing was run; whether macos-latest works is not verified here and depends on the pending dispatch run"
+    ]
+  }
+}
