@@ -1,0 +1,6 @@
+/target
+*.local.md
+.atl/
+*.db
+*.db-wal
+*.db-shm
