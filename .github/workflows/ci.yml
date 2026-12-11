@@ -44,6 +44,15 @@ jobs:
       - run: cargo test
       - run: cargo build --release
 
+  # Keeps the rust-version declared in Cargo.toml true.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --all-targets
+
   # The live TLS tests: a throwaway CA and certificates made in the job, and
   # a PostgreSQL 17 server that accepts only TLS over TCP.
   tls:

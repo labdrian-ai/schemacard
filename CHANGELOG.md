@@ -22,7 +22,7 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 ### Security
 
 - Under `sslmode=prefer`, a failed TLS handshake is an error, never a plaintext retry; plaintext is used only when the server answers that it has no TLS. This differs from libpq on purpose.
-- A client key must be a regular file that no other user can read.
+- A client key (`sslkey`) must be a regular file; on Unix its mode must be at most `0600`, or `0640` when root owns it, as libpq asks. Windows checks only that it is a regular file.
 
 ## [0.1.0] - 2026-12-11
 
