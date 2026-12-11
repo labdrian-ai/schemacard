@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f86314f4cfeae700adfe5a743213f8d7260bd0a5",
+    "head": "84879b67cd70d4e1393d5080f35e69dfdf031f3a",
+    "diff_sha256": "0b1043006ef3dffb9d07f4f9e7e077c53a144dc61aa64791fe55a913f4ab9cc1",
+    "paths": [
+      "odd/review-results/postgres-tls/f86314f4cfea-1.sweep.json",
+      "odd/review-results/postgres-tls/f86314f4cfea-2.json",
+      "scripts/pg-tls.sh",
+      "src/drivers/postgres.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f86314f4cfeae700adfe5a743213f8d7260bd0a5",
+      "head": "84879b67cd70d4e1393d5080f35e69dfdf031f3a",
+      "diff_sha256": "0b1043006ef3dffb9d07f4f9e7e077c53a144dc61aa64791fe55a913f4ab9cc1"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "odd/review-results/postgres-tls/f86314f4cfea-1.sweep.json",
+        "odd/review-results/postgres-tls/f86314f4cfea-2.json",
+        "scripts/pg-tls.sh",
+        "src/drivers/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:156-172",
+        "severity": "WARNING",
+        "claim": "The pin does not use the address whose handshake failed. It uses the answer of a second, independent tokio::net::lookup_host call that runs after the TLS attempt. tokio-postgres resolved the name on its own inside connect_host (connect.rs:108-111), and that result is never seen here. When two lookups return different answers, the plaintext retry still reaches an address that was never tried, or one that was tried for a different reason. This happens with weighted or rotating DNS that returns one random record per query, with a TTL expiry between the calls, or with a resolver that returns a subset of the records. Example 1: the first lookup returns [A], A's handshake fails, the second lookup returns [B], and B is pinned. The password then goes in plaintext to B, which was never offered TLS and may have completed it. Example 2: the first lookup returns [A, B]. A completes TLS and then fails authentication, so the credentials were already sent once over TLS. B's handshake fails, so the last error has the TLS kind. The second lookup returns [A], so A receives the credentials a second time, now in plaintext. That is the case answered as previous F1. The doc comment (lines 135-143) and the commit title say the retry is pinned to 'the one address whose handshake failed', and the code does not guarantee that. The base retried every address, so this narrows the gap but does not close it. A fix: resolve once before the TLS attempt and set hostaddr for both attempts. Pinning hostaddr does not change the TLS name. The retry uses NoTls, and host stays as the hostname (connect.rs:64-78). The port, ports.first() or 5432, matches connect.rs:57-62 for a single host.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:159-170 (second lookup_host, pins its own answer)",
+          "src/drivers/postgres.rs:107 (TLS attempt runs with an unpinned config)",
+          "tokio-postgres-0.7.19/src/connect.rs:108-135 (connect_host does its own lookup and returns only the last error)",
+          "tokio-postgres-0.7.19/src/connect.rs:171 (connect_raw authenticates after TLS succeeds)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:166-171",
+        "severity": "WARNING",
+        "claim": "With sslmode=prefer, a host name that resolves to more than one address no longer falls back to plaintext. Common examples are localhost resolving to ::1 and 127.0.0.1, and any host with both A and AAAA records. The base retried in this case. When the TLS handshake fails against such a host, schemacard now returns the TLS error where libpq would connect without TLS. libpq tries plaintext on the same address after a failed SSL attempt. The user sees only 'error performing TLS handshake' with nothing saying the fallback was skipped on purpose. This is a deliberate safety trade-off, but it moves away from S1 (prefer means what libpq means), and neither the spec nor the README records that.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/drivers/postgres.rs:166-171 (more than one resolved address returns false)",
+          "src/drivers/postgres.rs:131 (error returned with no retry)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:447-474",
+        "severity": "SUGGESTION",
+        "claim": "No test covers the new DNS branch: a name with no hostaddr that resolves to exactly one address and is pinned with config.hostaddr. The positive cases use an IP literal or an explicit hostaddr, so lines 159-170 never run in a test. Also, only the require case asserts that a TLS attempt happened (seen == 1 and 'TLS handshake'). The direct, multi-host and Unix-host cases assert only that 'before that' is absent. That would also pass if the connection failed before any handshake, for example after a parse refusal or a refused connection. Asserting seen equal to the number of hosts, plus the TLS error text, would prove that each negative case reached the guard and that the guard alone stopped the retry. Determinism: the oneshot stop is sent only after connect returns, and the server must accept each socket before the client sees an error, so the counts are stable.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:450 (positive cases use only IP-literal or hostaddr forms)",
+          "src/drivers/postgres.rs:466-472 (negative cases check seen only for require)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres.rs:160",
+        "severity": "SUGGESTION",
+        "claim": "The added lookup_host call has no timeout. CONNECT_TIMEOUT applies only to socket connects in tokio-postgres, so a slow resolver adds a second unbounded wait before the retry, on top of the one inside connect. Wrapping the lookup in tokio::time::timeout and treating a timeout as 'no retry' would bound it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:160",
+          "tokio-postgres-0.7.19/src/connect.rs:154-165 (connect_timeout covers connect_socket only)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read docs/playbook/works/postgres-tls/spec.md (S1-S3, units).",
+      "Read src/drivers/postgres.rs at head, lines 1-200 and the tests at 400-520. connect, the retry arm at 107-132, pin_plaintext_retry at 135-173, is_handshake_failure, and the fake-server test at 415-474.",
+      "Read tokio-postgres-0.7.19 connect.rs in full (host and hostaddr pairing, port selection, per-address loop where the last error wins, TLS hostname taken from host and not hostaddr) and connect_tls.rs (every Error::tls site: direct with prefer, server refusing under require, no hostname, handshake errors including I/O during the handshake).",
+      "Read tokio-postgres-rustls-0.14.0 lib.rs (make_tls_connect cannot fail; an invalid ServerName fails inside connect, after the server answers 'S').",
+      "Credentials: the TLS attempt fails before the startup message, so no password is sent on the failed attempt itself. A double send needs another address that authenticated first (F1). Pinning hostaddr leaves the TLS name and the other settings unchanged; the retry sets only ssl_mode=Disable and hostaddr.",
+      "Secrets: the warn log and errors carry only the source text of the TLS error. The plaintext failure goes through refused() with no cause appended. The test asserts 'pw' is absent. No new secret exposure found.",
+      "Hunt: an empty lookup result or a lookup error returns false and keeps the original error; it is not turned into success. Several ports with one host are rejected by tokio-postgres before any TLS attempt. A host with no hostaddr, a Unix host and sslnegotiation=direct are all refused by the guard. The function writes and deletes no paths.",
+      "scripts/pg-tls.sh: only the SHOW ssl message changed (lines 95-96); it now names psql failure as a possible cause, which answers previous F5.",
+      "odd/review-results/postgres-tls/f86314f4cfea-1.sweep.json and f86314f4cfea-2.json read in full. Both are well-formed JSON with the expected members (sweep: kind, base, head, diff_sha256, outcome, t1-t4; review: version, binding, rows, reply).",
+      "Previous F2 (a Unix host with hostaddr) and F3 (test determinism) are answered by the Host::Tcp guard and by the 127.0.0.1 and oneshot changes. Previous F1 is narrowed but not closed (F1 above).",
+      "Nothing was run (no cargo, git or shell); the diff text itself was not available, so this review read the head worktree and the stored previous review."
+    ]
+  }
+}
