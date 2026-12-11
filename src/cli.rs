@@ -1,0 +1,829 @@
+//! The `schemacard` command line.
+
+use std::io::BufRead;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result, anyhow, bail};
+use clap::{Args, Parser, Subcommand};
+
+use crate::crypto::Cipher;
+use crate::store::Store;
+use crate::sync::lock;
+use crate::{config, drivers, joinpath, mcp};
+
+#[derive(Parser)]
+#[command(
+    name = "schemacard",
+    version,
+    about = "A self-hosted knowledge service for your databases, served to AI agents over MCP"
+)]
+struct Cli {
+    /// Catalog store [default: ~/.local/share/schemacard/schemacard.db]
+    #[arg(long, global = true, env = "SCHEMACARD_DB")]
+    db: Option<PathBuf>,
+    /// Key that encrypts connection strings [default: ~/.config/schemacard/key]
+    #[arg(long, global = true, env = "SCHEMACARD_KEY_FILE")]
+    key_file: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create the store and the key file
+    Init,
+    /// Register, list or remove source databases
+    #[command(subcommand)]
+    Source(SourceCommand),
+    /// Introspect one source, or every source, and update the catalog
+    Sync {
+        /// Source to sync; all when omitted
+        name: Option<String>,
+    },
+    /// Full-text search over the catalog
+    Search {
+        /// Words to look for
+        #[arg(required = true)]
+        query: Vec<String>,
+        #[arg(long)]
+        source: Option<String>,
+        /// Maximum hits, 1-100
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..=100))]
+        limit: u16,
+    },
+    /// Show a table or view with its columns, keys and meaning
+    Describe {
+        /// table, schema.table or source:schema.table
+        table: String,
+        #[arg(long)]
+        source: Option<String>,
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
+    /// Shortest join paths between two tables
+    Join {
+        from: String,
+        to: String,
+        #[arg(long)]
+        source: Option<String>,
+        /// Maximum number of equally short paths, 1-10
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
+        max_paths: u8,
+    },
+    /// Set the description of a database, table or column (approved at once)
+    Annotate {
+        #[command(flatten)]
+        target: Target,
+        /// The description
+        text: String,
+        #[arg(long)]
+        author: Option<String>,
+    },
+    /// Attach a note to a database, table or column
+    Note {
+        #[command(flatten)]
+        target: Target,
+        /// The note
+        text: String,
+        #[arg(long)]
+        author: Option<String>,
+    },
+    /// Manage the business glossary
+    #[command(subcommand)]
+    Glossary(GlossaryCommand),
+    /// Review descriptions proposed by agents
+    #[command(subcommand)]
+    Review(ReviewCommand),
+    /// Serve the MCP tools to agents
+    Serve(ServeArgs),
+}
+
+#[derive(Args)]
+struct Target {
+    /// table, schema.table, table.column or source:...; '' with --source for the database
+    target: String,
+    #[arg(long)]
+    source: Option<String>,
+    /// Column of the target table
+    #[arg(long)]
+    column: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum SourceCommand {
+    /// Register a source; its connection string is encrypted before it is stored
+    Add {
+        name: String,
+        #[arg(long, value_parser = drivers::NAMES.to_vec())]
+        driver: String,
+        /// Connection string (a file path for sqlite). Pass '-' to read it from stdin,
+        /// which keeps it out of shell history and the process list.
+        #[arg(long)]
+        dsn: String,
+    },
+    /// List sources (connection strings are never shown)
+    List,
+    /// Remove a source and everything the catalog holds about it
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum GlossaryCommand {
+    /// Add a term, or update its definition
+    Add {
+        term: String,
+        definition: String,
+        /// Object to link, such as shop:main.orders or orders.total_cents (repeatable)
+        #[arg(long = "link")]
+        links: Vec<String>,
+        #[arg(long)]
+        author: Option<String>,
+    },
+    /// Look a term up
+    Show { term: String },
+}
+
+#[derive(Subcommand)]
+enum ReviewCommand {
+    /// List proposals waiting for review
+    List,
+    /// Approve a proposal: it becomes the description
+    Approve { id: i64 },
+    /// Reject a proposal
+    Reject { id: i64 },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct Transport {
+    /// Serve over stdin and stdout
+    #[arg(long)]
+    stdio: bool,
+    /// Serve streamable HTTP at ADDR (such as :8080 or 127.0.0.1:8080); the endpoint is /mcp
+    #[arg(long, value_name = "ADDR")]
+    http: Option<String>,
+}
+
+#[derive(Args)]
+struct ServeArgs {
+    #[command(flatten)]
+    transport: Transport,
+    /// Host header value to accept over HTTP (repeatable) [default: localhost, 127.0.0.1, ::1]
+    #[arg(long = "allowed-host", conflicts_with = "stdio")]
+    allowed_hosts: Vec<String>,
+    /// File holding the token that HTTP clients must send as
+    /// 'Authorization: Bearer <token>'. SCHEMACARD_HTTP_TOKEN works too. There
+    /// is no flag taking the token itself, so it stays out of the process list.
+    #[arg(long, value_name = "PATH", conflicts_with = "stdio")]
+    token_file: Option<PathBuf>,
+    /// Allow serving a non-loopback address with no token. Without it such a
+    /// bind is refused, so a missing secret never opens the catalog.
+    #[arg(long, conflicts_with = "stdio")]
+    insecure_no_auth: bool,
+}
+
+/// Name of the variable that may hold the HTTP token.
+const TOKEN_ENV: &str = "SCHEMACARD_HTTP_TOKEN";
+
+/// Entry point of the binary.
+pub fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let default_level = match &cli.command {
+        Command::Serve(_) => "info",
+        _ => "warn",
+    };
+    let filter = match std::env::var("SCHEMACARD_LOG") {
+        Ok(spec) => tracing_subscriber::EnvFilter::try_new(&spec).unwrap_or_else(|e| {
+            eprintln!("warning: ignoring SCHEMACARD_LOG ({e}); using {default_level}");
+            tracing_subscriber::EnvFilter::new(default_level)
+        }),
+        Err(_) => tracing_subscriber::EnvFilter::new(default_level),
+    };
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .with_env_filter(filter)
+        .init();
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(cli)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+struct Paths {
+    db: PathBuf,
+    /// The --key-file override; the default is resolved only when a command
+    /// needs the key.
+    key_override: Option<PathBuf>,
+}
+
+impl Paths {
+    fn from(cli: &Cli) -> Result<Self> {
+        Ok(Self {
+            db: match &cli.db {
+                Some(p) => p.clone(),
+                None => config::default_store_path()?,
+            },
+            key_override: cli.key_file.clone(),
+        })
+    }
+
+    fn key(&self) -> Result<PathBuf> {
+        match &self.key_override {
+            Some(p) => Ok(p.clone()),
+            None => config::default_key_path(),
+        }
+    }
+
+    fn store(&self) -> Result<Store> {
+        Store::open(&self.db)
+    }
+
+    /// The key, created on first use. For commands that seal new secrets.
+    fn cipher_or_create(&self) -> Result<Cipher> {
+        let key = self.key()?;
+        let (cipher, created) = Cipher::load_or_create(&key)?;
+        if created {
+            eprintln!(
+                "created key file {} (back it up; without it stored connection strings cannot be read)",
+                key.display()
+            );
+        }
+        Ok(cipher)
+    }
+
+    /// The existing key. For commands that only decrypt: a missing key file
+    /// is an error, never a new unrelated key.
+    fn existing_cipher(&self) -> Result<Cipher> {
+        let key = self.key()?;
+        if !key.exists() {
+            bail!(
+                "key file {} not found; pass the key that sealed these sources with --key-file",
+                key.display()
+            );
+        }
+        Cipher::load(&key)
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let paths = Paths::from(&cli)?;
+    match cli.command {
+        Command::Init => {
+            paths.store()?;
+            paths.cipher_or_create()?;
+            println!(
+                "store: {}\nkey:   {}",
+                paths.db.display(),
+                paths.key()?.display()
+            );
+        }
+        Command::Source(cmd) => source(&paths, cmd)?,
+        Command::Sync { name } => sync(&paths, name).await?,
+        Command::Search {
+            query,
+            source,
+            limit,
+        } => {
+            let text = query.join(" ");
+            if text.trim().is_empty() {
+                bail!("give some words to search for");
+            }
+            let store = paths.store()?;
+            if let Some(name) = &source
+                && store.source(name)?.is_none()
+            {
+                bail!("no source named {name}");
+            }
+            let hits = store.search(&text, source.as_deref(), limit.into())?;
+            if hits.is_empty() {
+                println!("no match");
+            }
+            for hit in hits {
+                println!(
+                    "{:<7} {}\n        {}",
+                    hit.kind,
+                    hit.reference,
+                    hit.snippet.replace('\n', " ")
+                );
+            }
+        }
+        Command::Describe {
+            table,
+            source,
+            json,
+        } => {
+            let store = paths.store()?;
+            let object = store.resolve_table(source.as_deref(), &table)?;
+            let description = store.describe_table(&object)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&description)?);
+            } else {
+                print_table(&description);
+            }
+        }
+        Command::Join {
+            from,
+            to,
+            source,
+            max_paths,
+        } => {
+            let store = paths.store()?;
+            let from = store.resolve_table(source.as_deref(), &from)?;
+            let to = store.resolve_table(Some(&from.source), &to)?;
+            let keys = store.foreign_keys(from.source_id)?;
+            let found = joinpath::find_paths(
+                &keys,
+                &from.qualified_table(),
+                &to.qualified_table(),
+                max_paths.into(),
+            );
+            if found.is_empty() {
+                println!(
+                    "no join path between {} and {}",
+                    from.reference(),
+                    to.reference()
+                );
+            }
+            for (i, path) in found.iter().enumerate() {
+                println!("-- path {} ({} hops)\n{}\n", i + 1, path.hops, path.sql);
+            }
+        }
+        Command::Annotate {
+            target,
+            text,
+            author,
+        } => {
+            let mut store = paths.store()?;
+            let object = resolve_target(&store, &target)?;
+            store.set_description(object.id, &text, &author_or_user(author))?;
+            println!("described {}", object.reference());
+        }
+        Command::Note {
+            target,
+            text,
+            author,
+        } => {
+            let mut store = paths.store()?;
+            let object = resolve_target(&store, &target)?;
+            store.add_note(object.id, &text, &author_or_user(author))?;
+            println!("noted {}", object.reference());
+        }
+        Command::Glossary(GlossaryCommand::Add {
+            term,
+            definition,
+            links,
+            author,
+        }) => {
+            let mut store = paths.store()?;
+            let ids = links
+                .iter()
+                .map(|link| {
+                    if link.trim().is_empty() {
+                        bail!("--link must name an object, such as shop:main.orders");
+                    }
+                    store.resolve(None, link).map(|o| o.id)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            store.glossary_upsert(&term, &definition, &author_or_user(author), &ids)?;
+            println!("saved term {term}");
+        }
+        Command::Glossary(GlossaryCommand::Show { term }) => {
+            let entries = paths.store()?.glossary_lookup(&term, 10)?;
+            if entries.is_empty() {
+                println!("no term matches {term:?}");
+            }
+            for entry in entries {
+                println!(
+                    "{} ({})\n  {}",
+                    entry.term, entry.match_kind, entry.definition
+                );
+                for link in entry.linked_objects {
+                    println!("  -> {link}");
+                }
+            }
+        }
+        Command::Review(cmd) => review(&paths, cmd)?,
+        Command::Serve(args) => serve(&paths, args).await?,
+    }
+    Ok(())
+}
+
+fn source(paths: &Paths, cmd: SourceCommand) -> Result<()> {
+    match cmd {
+        SourceCommand::Add { name, driver, dsn } => {
+            let driver =
+                drivers::by_name(&driver).ok_or_else(|| anyhow!("unknown driver {driver}"))?;
+            let dsn = if dsn == "-" {
+                let stdin = std::io::stdin();
+                if std::io::IsTerminal::is_terminal(&stdin) {
+                    eprintln!("connection string (shown as you type; prefer piping it in):");
+                }
+                read_secret_line(&mut stdin.lock())?
+            } else {
+                dsn
+            };
+            let dsn = driver.normalize_dsn(&dsn)?;
+            let cipher = paths.cipher_or_create()?;
+            let sealed = cipher.seal(&name, dsn.as_bytes())?;
+            paths.store()?.add_source(&name, driver.name(), &sealed)?;
+            println!(
+                "added source {name} ({}); run: schemacard sync {name}",
+                driver.name()
+            );
+        }
+        SourceCommand::List => {
+            let sources = paths.store()?.sources()?;
+            if sources.is_empty() {
+                println!(
+                    "no sources; add one with: schemacard source add <name> --driver sqlite --dsn <path>"
+                );
+            }
+            for s in sources {
+                println!(
+                    "{:<16} {:<9} tables={} views={} columns={} fks={} dropped={} last_sync={}",
+                    s.name,
+                    s.driver,
+                    s.tables,
+                    s.views,
+                    s.columns,
+                    s.foreign_keys,
+                    s.dropped_objects,
+                    s.last_synced_at.as_deref().unwrap_or("never")
+                );
+            }
+        }
+        SourceCommand::Remove { name } => {
+            if !paths.store()?.remove_source(&name)? {
+                bail!("no source named {name}");
+            }
+            println!("removed source {name}");
+        }
+    }
+    Ok(())
+}
+
+async fn sync(paths: &Paths, name: Option<String>) -> Result<()> {
+    let store = Arc::new(Mutex::new(paths.store()?));
+    let names = match name {
+        Some(name) => vec![name],
+        None => lock(&store)?.source_names()?,
+    };
+    if names.is_empty() {
+        bail!("no sources to sync");
+    }
+    let cipher = paths.existing_cipher()?;
+    let mut failed = 0;
+    for name in names {
+        match crate::sync::sync_source(&store, &cipher, &name).await {
+            Ok(r) => println!(
+                "synced {name}: {} tables, {} views, {} columns, {} foreign keys ({} new, {} restored, {} dropped)",
+                r.tables, r.views, r.columns, r.foreign_keys, r.added, r.restored, r.dropped
+            ),
+            Err(e) => {
+                failed += 1;
+                eprintln!("error: {e:#}");
+            }
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} source(s) failed to sync");
+    }
+    Ok(())
+}
+
+fn review(paths: &Paths, cmd: ReviewCommand) -> Result<()> {
+    let mut store = paths.store()?;
+    match cmd {
+        ReviewCommand::List => {
+            let proposals = store.pending_proposals()?;
+            if proposals.is_empty() {
+                println!("nothing to review");
+            }
+            for p in proposals {
+                println!(
+                    "#{} {} (by {}, {})\n    {}",
+                    p.id, p.reference, p.author, p.created_at, p.text
+                );
+            }
+        }
+        ReviewCommand::Approve { id } => {
+            store.review(id, true)?;
+            println!("approved #{id}");
+        }
+        ReviewCommand::Reject { id } => {
+            store.review(id, false)?;
+            println!("rejected #{id}");
+        }
+    }
+    Ok(())
+}
+
+async fn serve(paths: &Paths, args: ServeArgs) -> Result<()> {
+    let store = Arc::new(Mutex::new(paths.store()?));
+    if args.transport.stdio {
+        return mcp::serve_stdio(store).await;
+    }
+    let addr = parse_addr(args.transport.http.as_deref().unwrap_or(":8080"))?;
+    let mut allowed_hosts = args.allowed_hosts;
+    if allowed_hosts.is_empty() {
+        allowed_hosts = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+    }
+    let from_file = match &args.token_file {
+        Some(path) => Some(
+            std::fs::read_to_string(path)
+                .with_context(|| format!("reading token file {}", path.display()))?,
+        ),
+        None => None,
+    };
+    let token = http_token(from_file, std::env::var(TOKEN_ENV).ok())?;
+    check_exposure(addr, token.is_some(), args.insecure_no_auth)?;
+    mcp::serve_http(
+        store,
+        mcp::HttpOptions {
+            addr,
+            allowed_hosts,
+            token,
+        },
+    )
+    .await
+}
+
+/// Refuses a non-loopback bind with no token unless the operator opted out
+/// with --insecure-no-auth, and warns when they did.
+fn check_exposure(addr: SocketAddr, has_token: bool, insecure_no_auth: bool) -> Result<()> {
+    if addr.ip().is_loopback() || has_token {
+        return Ok(());
+    }
+    if !insecure_no_auth {
+        bail!(
+            "refusing to serve {addr} without a token: set {TOKEN_ENV} or --token-file, or pass --insecure-no-auth"
+        );
+    }
+    tracing::warn!(
+        "serving on {addr} without a token: anyone who can reach it can read the catalog and write notes"
+    );
+    Ok(())
+}
+
+/// Picks the HTTP token: the token file first, then the environment. A
+/// source that is set but blank is an error, never "no token": an empty
+/// secret from a broken deployment must not open the server.
+fn http_token(from_file: Option<String>, from_env: Option<String>) -> Result<Option<String>> {
+    let (raw, origin) = match (from_file, from_env) {
+        (Some(file), _) => (file, "--token-file"),
+        (None, Some(env)) => (env, TOKEN_ENV),
+        (None, None) => return Ok(None),
+    };
+    let token = raw.trim();
+    if token.is_empty() {
+        bail!("{origin} is set but empty; give a token or unset it");
+    }
+    Ok(Some(token.to_string()))
+}
+
+/// Parses `:8080` (loopback), `host:port` or `[::1]:8080`.
+fn parse_addr(text: &str) -> Result<SocketAddr> {
+    let full = if text.starts_with(':') {
+        format!("127.0.0.1{text}")
+    } else {
+        text.to_string()
+    };
+    full.parse()
+        .with_context(|| format!("cannot read address {text:?}; use :8080 or 127.0.0.1:8080"))
+}
+
+fn resolve_target(store: &Store, target: &Target) -> Result<crate::store::ObjectRow> {
+    let table = (!target.target.is_empty()).then_some(target.target.as_str());
+    store.resolve_target(target.source.as_deref(), table, target.column.as_deref())
+}
+
+fn author_or_user(author: Option<String>) -> String {
+    pick_author(author, std::env::var("USER").ok())
+}
+
+/// The given author, else the login name, else "human"; blanks are skipped.
+fn pick_author(author: Option<String>, user: Option<String>) -> String {
+    author
+        .into_iter()
+        .chain(user)
+        .map(|a| a.trim().to_string())
+        .find(|a| !a.is_empty())
+        .unwrap_or_else(|| "human".into())
+}
+
+/// Reads one line holding a secret; an empty line is an error.
+fn read_secret_line(input: &mut impl BufRead) -> Result<String> {
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    let line = line.trim_end_matches(['\r', '\n']).to_string();
+    if line.is_empty() {
+        bail!("no connection string on stdin");
+    }
+    Ok(line)
+}
+
+fn print_table(d: &crate::store::TableDescription) {
+    let flag = if d.dropped { " [dropped]" } else { "" };
+    println!("{} ({}){flag}", d.reference, d.kind);
+    if let Some(rows) = d.row_estimate {
+        println!("~{rows} rows");
+    }
+    if let Some(desc) = &d.description {
+        println!("{}", desc.text);
+    }
+    println!();
+    for c in &d.columns {
+        let mut tags = Vec::new();
+        if c.primary_key {
+            tags.push("pk".to_string());
+        }
+        if !c.nullable {
+            tags.push("not null".to_string());
+        }
+        if let Some(default) = &c.default {
+            tags.push(format!("default {default}"));
+        }
+        if c.dropped {
+            tags.push("dropped".to_string());
+        }
+        println!("  {:<24} {:<18} {}", c.name, c.data_type, tags.join(", "));
+        if let Some(desc) = &c.description {
+            println!("  {:<24} {desc}", "");
+        }
+    }
+    for fk in &d.foreign_keys_out {
+        println!(
+            "  -> {} ({}) references {} ({})",
+            fk.from,
+            fk.from_columns.join(", "),
+            fk.to,
+            fk.to_columns.join(", ")
+        );
+    }
+    for fk in &d.foreign_keys_in {
+        println!(
+            "  <- {} ({}) references this ({})",
+            fk.from,
+            fk.from_columns.join(", "),
+            fk.to_columns.join(", ")
+        );
+    }
+    for n in &d.notes {
+        println!("  note on {} by {}: {}", n.reference, n.author, n.text);
+    }
+    for q in &d.sample_queries {
+        let verified = if q.verified { "verified" } else { "unverified" };
+        println!(
+            "  query \"{}\" ({verified}, by {}):\n    {}",
+            q.title,
+            q.author,
+            q.sql.replace('\n', "\n    ")
+        );
+    }
+    if !d.glossary_terms.is_empty() {
+        println!("  glossary: {}", d.glossary_terms.join(", "));
+    }
+    if !d.pending_proposals.is_empty() {
+        println!(
+            "  {} proposal(s) waiting: schemacard review list",
+            d.pending_proposals.len()
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_default_to_loopback() {
+        assert_eq!(parse_addr(":8080").unwrap().to_string(), "127.0.0.1:8080");
+        assert_eq!(
+            parse_addr("0.0.0.0:9000").unwrap().to_string(),
+            "0.0.0.0:9000"
+        );
+        assert!(parse_addr("8080").is_err());
+    }
+
+    #[test]
+    fn cli_definition_is_valid() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_blank_token_is_an_error_not_an_open_server() {
+        assert!(http_token(None, Some(String::new())).is_err());
+        assert!(http_token(Some(" \n".into()), None).is_err());
+        assert_eq!(http_token(None, None).unwrap(), None);
+        assert_eq!(
+            http_token(Some("file-token\n".into()), Some("env-token".into())).unwrap(),
+            Some("file-token".into())
+        );
+        assert_eq!(
+            http_token(None, Some("env-token".into())).unwrap(),
+            Some("env-token".into())
+        );
+        let err = http_token(None, Some(String::new()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(TOKEN_ENV));
+    }
+
+    #[test]
+    fn exposed_binds_need_a_token_or_an_explicit_opt_out() {
+        let open = parse_addr("0.0.0.0:8080").unwrap();
+        let local = parse_addr(":8080").unwrap();
+        assert!(check_exposure(open, false, false).is_err());
+        assert!(check_exposure(open, false, true).is_ok());
+        assert!(check_exposure(open, true, false).is_ok());
+        assert!(check_exposure(local, false, false).is_ok());
+    }
+
+    #[test]
+    fn http_only_flags_need_http() {
+        use clap::Parser;
+        for flags in [
+            &["--token-file", "t"][..],
+            &["--allowed-host", "h"][..],
+            &["--insecure-no-auth"][..],
+        ] {
+            let mut args = vec!["schemacard", "serve", "--stdio"];
+            args.extend_from_slice(flags);
+            assert!(Cli::try_parse_from(&args).is_err(), "{flags:?}");
+        }
+        assert!(
+            Cli::try_parse_from([
+                "schemacard",
+                "serve",
+                "--http",
+                ":8080",
+                "--token-file",
+                "t"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_token_is_never_a_command_line_value() {
+        use clap::CommandFactory;
+        let serve = Cli::command().find_subcommand("serve").unwrap().clone();
+        assert!(serve.get_arguments().all(|a| a.get_id() != "token"));
+    }
+
+    #[test]
+    fn limits_outside_their_range_are_refused() {
+        use clap::Parser;
+        assert!(Cli::try_parse_from(["schemacard", "search", "x", "--limit", "0"]).is_err());
+        assert!(Cli::try_parse_from(["schemacard", "search", "x", "--limit", "101"]).is_err());
+        assert!(Cli::try_parse_from(["schemacard", "join", "a", "b", "--max-paths", "0"]).is_err());
+        assert!(Cli::try_parse_from(["schemacard", "search", "x", "--limit", "5"]).is_ok());
+    }
+
+    #[test]
+    fn secrets_are_read_from_one_line() {
+        let mut input = std::io::Cursor::new("host=db password=x\nignored\n");
+        assert_eq!(read_secret_line(&mut input).unwrap(), "host=db password=x");
+        assert!(read_secret_line(&mut std::io::Cursor::new("\n")).is_err());
+        assert!(read_secret_line(&mut std::io::Cursor::new("")).is_err());
+    }
+
+    #[test]
+    fn authors_skip_blank_values() {
+        assert_eq!(pick_author(Some("ada".into()), Some("bob".into())), "ada");
+        assert_eq!(pick_author(Some(" ".into()), Some("bob".into())), "bob");
+        assert_eq!(pick_author(None, Some(String::new())), "human");
+    }
+
+    #[test]
+    fn sync_never_creates_a_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("missing-key");
+        let paths = Paths {
+            db: dir.path().join("store.db"),
+            key_override: Some(key.clone()),
+        };
+        let err = paths.existing_cipher().unwrap_err().to_string();
+        assert!(err.contains("not found"));
+        assert!(!key.exists());
+        paths.cipher_or_create().unwrap();
+        assert!(key.exists());
+        paths.existing_cipher().unwrap();
+    }
+}

@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "634e40ae5a760e6c08a6ffcb7f536f927609776c",
+    "head": "c8f861de3481172ded7fc3bad20fe85a070d0d7f",
+    "diff_sha256": "26d2ba6b58a0635a8d123bba82e3089abbdce6f1a8f31e8ad9fe27159a218a44",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/schemacard-v0-1/spec.md",
+      "odd/review-results/schemacard-v0-1/634e40ae5a76-1.sweep.json",
+      "src/drivers/mod.rs",
+      "src/drivers/postgres.rs",
+      "tests/postgres.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "634e40ae5a760e6c08a6ffcb7f536f927609776c",
+      "head": "c8f861de3481172ded7fc3bad20fe85a070d0d7f",
+      "diff_sha256": "26d2ba6b58a0635a8d123bba82e3089abbdce6f1a8f31e8ad9fe27159a218a44"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/README.md",
+        "docs/playbook/works/schemacard-v0-1/spec.md",
+        "odd/review-results/schemacard-v0-1/634e40ae5a76-1.sweep.json",
+        "src/drivers/mod.rs",
+        "src/drivers/postgres.rs",
+        "tests/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:34-61",
+        "severity": "WARNING",
+        "claim": "S1 is only partly enforced. The public connect_read_only returns a session where read-only is the default and not a hard limit. Both default_transaction_read_only=on and SET SESSION CHARACTERISTICS ... READ ONLY can be undone by a statement on that same session, such as 'BEGIN READ WRITE; INSERT ...' or 'SET default_transaction_read_only = off'. The test at tests/postgres.rs:79-90 only checks plain autocommit statements, so it does not prove S1's 'writes through the driver's session must fail' for a caller of this pub fn. Today's only caller, introspect, runs fixed SQL, so nothing currently reaches this. The gap shows up only if a future caller or MCP path uses the client.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:31-33 doc comment: 'read-only unless a statement explicitly asks otherwise'",
+          "tests/postgres.rs:79-90"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:67-74",
+        "severity": "WARNING",
+        "claim": "A swallowed error. When read_catalog fails and the ROLLBACK then also fails (for example, the connection dropped mid-introspection, which makes both fail), the `?` on ROLLBACK returns the rollback error. The real cause from read_catalog is thrown away, so the user sees a rollback failure instead of the query or connection failure.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:71-73: `let result = read_catalog(client).await; client.batch_execute(\"ROLLBACK\").await?; result`"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:129-171",
+        "severity": "WARNING",
+        "claim": "Partitioned tables produce misleading structure. The tables query includes both the partitioned parent (relkind 'p') and every partition (relkind 'r' with relispartition), so each partition appears as its own table. For a foreign key that references a partitioned table, PostgreSQL 12+ stores extra pg_constraint rows with the same conname, one per referenced partition. The constraints query does not filter on conparentid, so each of those rows becomes a separate ForeignKey edge to a partition. The store has no uniqueness on foreign_keys (src/store.rs:51-61), so the duplicate edges are kept and will feed U4 join paths.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:78-81 relkind IN ('r','p','v','m') with no relispartition filter",
+          "src/drivers/postgres.rs:139-144 no conparentid = 0 filter",
+          "src/store.rs:51-61"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres.rs:103-127",
+        "severity": "WARNING",
+        "claim": "Columns are attached by calling find() for every column row, and find() (src/drivers/postgres.rs:179-183) is a linear scan of all tables. Cost is O(tables x columns) string comparisons. On a large catalog, for example 10k tables and 300k columns, that is billions of comparisons, run while the REPEATABLE READ transaction is still open. A HashMap keyed by (schema, name) would avoid it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:118",
+          "src/drivers/postgres.rs:153",
+          "src/drivers/postgres.rs:179-183"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/drivers/postgres.rs:47-50",
+        "severity": "WARNING",
+        "claim": "No connect_timeout and no statement_timeout are set. An unreachable or filtered host makes sync hang until the OS TCP timeout, often minutes. A slow catalog query has no upper bound at all. Nothing in the change degrades gracefully in these cases.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:36-50: Config built without connect_timeout; no SET statement_timeout"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/drivers/postgres.rs:39-43",
+        "severity": "WARNING",
+        "claim": "The driver always sends the 'options' startup parameter. By default PgBouncer refuses unknown startup parameters ('unsupported startup parameter: options') unless ignore_startup_parameters lists it. A source reached through PgBouncer therefore cannot connect at all, while the SET SESSION CHARACTERISTICS + BEGIN READ ONLY path alone would have worked.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:39-43"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/drivers/postgres.rs:98-99",
+        "severity": "WARNING",
+        "claim": "The -1 'never analyzed' marker only exists from PostgreSQL 14. On PostgreSQL 13 and earlier, a never-analyzed table has reltuples = 0, which passes `estimate >= 0` and is stored as a row estimate of Some(0), even when the table holds rows. That misleads agents. The code comment scopes this to 14+, but nothing refuses or flags older servers.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:98-99"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/drivers/postgres.rs:103-114",
+        "severity": "SUGGESTION",
+        "claim": "For a generated column (attgenerated = 's'), pg_attrdef holds the generation expression. pg_get_expr(d.adbin, d.adrelid) returns it, and the driver reports it as the column's default. That misdescribes the column, and attgenerated is never read. Identity columns show no default.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:106",
+          "src/drivers/postgres.rs:110"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/drivers/postgres.rs:24-28",
+        "severity": "SUGGESTION",
+        "claim": "normalize_dsn accepts the empty string and DSNs with no host, because \"\".parse::<Config>() succeeds. The source gets stored and only fails later, at sync. By contrast, the SQLite driver rejects a missing target when the source is added.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:24-28",
+          "src/drivers/sqlite.rs:33-42"
+        ]
+      },
+      {
+        "id": "F10",
+        "location": "tests/postgres.rs:79-90",
+        "severity": "SUGGESTION",
+        "claim": "The write-refusal assertions only check is_err(). Any failure passes them, such as a permission error, a missing schema or a duplicate key. They should assert SQLSTATE 25006 (read_only_sql_transaction) so the test really proves S1.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/postgres.rs:81-90"
+        ]
+      },
+      {
+        "id": "F11",
+        "location": "tests/postgres.rs:22-96",
+        "severity": "SUGGESTION",
+        "claim": "S2 row estimates are untested for Postgres. The setup runs ANALYZE sc_test.customers, but no assertion checks row_estimate: not the analyzed value, not None for views, and not the -1 to None path. Column nullability for a nullable column is also not asserted.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/postgres.rs:45",
+          "tests/postgres.rs:51-77"
+        ]
+      },
+      {
+        "id": "F12",
+        "location": "tests/postgres.rs:98-117",
+        "severity": "SUGGESTION",
+        "claim": "The bad-credentials test has dead code and fragile paths. config.password() and config.user() at lines 105-106 change a Config that is never used again. get_hosts()[0] panics when the DSN names no host. A Unix-socket DSN falls back to 'localhost' over TCP, which may be refused, and the test then passes vacuously without ever reaching authentication.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/postgres.rs:104-115"
+        ]
+      },
+      {
+        "id": "F13",
+        "location": "tests/postgres.rs:30-31",
+        "severity": "SUGGESTION",
+        "claim": "The test runs DROP SCHEMA IF EXISTS sc_test CASCADE on whatever database SCHEMACARD_TEST_PG_DSN names. If a developer points it at a shared database that already has a schema called sc_test, that schema and everything that depends on it is destroyed without warning.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/postgres.rs:30-31"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/281335529516/scratchpad/reviews/u3.diff (Cargo.lock, Cargo.toml, docs, sweep.json, src/drivers/mod.rs, src/drivers/postgres.rs, tests/postgres.rs)",
+      "Read worktree src/drivers/mod.rs, src/drivers/sqlite.rs, src/sync.rs, src/model.rs, docs/playbook/works/schemacard-v0-1/spec.md",
+      "Grepped and read src/store.rs schema (objects, foreign_keys) and apply_snapshot (lines 455-534) to check how duplicate FKs and estimates are stored",
+      "S3: parse errors are replaced (postgres.rs:25-26, 36-38); connect and query errors carry only tokio_postgres/server messages and never the DSN. No leak found.",
+      "Tests were not run (read-only review)."
+    ]
+  }
+}
