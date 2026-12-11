@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "46d96c6df85a1bb30ffb650394819d47a342b5c2",
+    "head": "72fc6ab0444514a2bb560c54a1e8611941361b42",
+    "diff_sha256": "0bf52a2d4d321a018331f1a59e40e8918a773309e9f85039414e946300bb101b",
+    "paths": [
+      "odd/review-results/schemacard-v0-1/46d96c6df85a-1.sweep.json",
+      "odd/review-results/schemacard-v0-1/8d8a2f8b6b0b-3.json",
+      "src/cli.rs",
+      "src/drivers/postgres.rs",
+      "src/mcp.rs",
+      "src/store.rs",
+      "tests/http.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "46d96c6df85a1bb30ffb650394819d47a342b5c2",
+      "head": "72fc6ab0444514a2bb560c54a1e8611941361b42",
+      "diff_sha256": "0bf52a2d4d321a018331f1a59e40e8918a773309e9f85039414e946300bb101b"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "odd/review-results/schemacard-v0-1/46d96c6df85a-1.sweep.json",
+        "odd/review-results/schemacard-v0-1/8d8a2f8b6b0b-3.json",
+        "src/cli.rs",
+        "src/drivers/postgres.rs",
+        "src/mcp.rs",
+        "src/store.rs",
+        "tests/http.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:150-169",
+        "severity": "WARNING",
+        "claim": "On PostgreSQL 12 and 13, a never-analyzed leaf partition has reltuples 0, not -1. So `bool_and(l.reltuples >= 0)` is always true there, and the guard only works on 14+. When some leaves are analyzed and others were never analyzed (for example a newly attached or freshly loaded partition), the parent gets a partial sum, such as 30 when the unanalyzed leaf holds 1M rows. The total relpages is also above 0, so row_estimate (lines 124-126) returns it as a known estimate. This contradicts the comment at lines 152-153 ('unknown while any leaf is unknown, never a partial sum'). The 0-tuples-on-0-pages check for never-analyzed tables is applied only to the aggregate, never to each leaf. A fix: on versions before 140000, treat a leaf with reltuples = 0 AND relpages = 0 as unknown inside the aggregate.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:157 CASE WHEN bool_and(l.reltuples >= 0) THEN sum(l.reltuples)::bigint END",
+          "src/drivers/postgres.rs:124-125 never_analyzed for <14 is reltuples == 0 && relpages == 0, evaluated on the summed values",
+          "src/drivers/postgres.rs:115-117 doc: before 14 a never-analyzed table shows 0 tuples on 0 pages"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:156-160",
+        "severity": "SUGGESTION",
+        "claim": "A partitioned table with no partitions yet has no leaf rows in pg_partition_tree, because isleaf is false for the partitioned root itself. bool_and over zero rows is NULL, so the row estimate is None ('unknown') even though the table is certain to hold 0 rows. This only lowers the quality of the information, and no test covers it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:157-159 subquery restricted to WHERE t.isleaf",
+          "src/drivers/postgres.rs:178-186 NULL maps to row_estimate None"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:369-411",
+        "severity": "SUGGESTION",
+        "claim": "Only one case of the new partition aggregate is tested: the live test, with a single analyzed leaf on whatever server SCHEMACARD_TEST_PG_DSN names. Nothing checks the rule this commit adds, that one never-analyzed leaf makes the parent's estimate NULL. Nothing covers multi-level partitions either. The <14 behavior (F1) is not covered, and the pure row_estimate unit test (lines 296-301) cannot reach the SQL aggregate. A regression in the CASE/bool_and expression would pass the suite.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:369-378 setup creates one partition and analyzes it",
+          "src/drivers/postgres.rs:407-411 the only assertion on the partitioned estimate"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read src/drivers/postgres.rs: row_estimate 114-127; read_catalog tables query 141-188 (CASE/pg_partition_tree aggregates, Option<i64> decode, and_then into row_estimate); unit tests 296-301; live test 344-419. relpages is never NULL (coalesce, or c.relpages in the ELSE branch); reltuples is NULL only for relkind 'p' with an unknown or empty leaf set, and NULL gives row_estimate None. On 14+ a never-analyzed leaf (-1) makes the whole sum NULL, as intended.",
+      "Read src/store.rs: resolve_as 635-700; resolve_join_target 702-730 (a blank or whitespace source becomes none; a `to` naming an existing source is resolved in that source; otherwise in from.source; a mismatched source fails with 'different sources'); Reading/readings/pick_one 1480-1560 (a mixed table+column pool skips the exact-case and dropped filters, so it is ambiguous); source() 394-408; tests at 1797-1847, including the case-differing schema 'Billing' and the empty-source join.",
+      "Read src/cli.rs:339-359 and src/mcp.rs:183-208: both call resolve_table for from and then resolve_join_target with the same source argument, so S3 parity holds for join.",
+      "Grep of tests/http.rs: Host-with-port cases at 68-79 (localhost:8080, 127.0.0.1:8080 and [::1]:8080 return 200; evil.example:8080 returns 403).",
+      "Read both odd/review-results JSON records in full: each is well-formed JSON (a sweep record, and a version/binding/rows/reply review record); not reviewed as code. Previous findings F1 (mixed-pool silent pick), F2 (<14 partitioned estimate), F4/F5 (join source handling) and F6 (Host with a port) are addressed at head. Previous F3 (partial sum) is fixed on 14+ only; see F1.",
+      "Git diff and the base files were not readable (no git or shell access); dispositions come from the head code, the commit description in the prompt and the earlier review record.",
+      "Not run: cargo fmt, clippy, cargo test, the live PostgreSQL tests and the HTTP tests (read-only review)."
+    ]
+  }
+}

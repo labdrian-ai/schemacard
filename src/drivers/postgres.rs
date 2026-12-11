@@ -150,11 +150,18 @@ async fn read_catalog(client: &Client) -> Result<Snapshot> {
     // Partitions are left out: their root table stands for them. A
     // partitioned table holds no rows itself, so its estimate is the sum of
     // its leaf partitions, on every server version; it is unknown while any
-    // leaf is unknown, never a partial sum.
+    // leaf is unknown (by the same test as `row_estimate`, leaf by leaf),
+    // never a partial sum. With no partitions it holds 0 rows.
+    let leaf_known = if version < 140000 {
+        "l.reltuples > 0 OR l.relpages > 0"
+    } else {
+        "l.reltuples >= 0"
+    };
     let tables_sql = format!(
         "SELECT n.nspname::text, c.relname::text, c.relkind::text,
                 CASE WHEN c.relkind = 'p' THEN
-                     (SELECT CASE WHEN bool_and(l.reltuples >= 0) THEN sum(l.reltuples)::bigint END
+                     (SELECT CASE WHEN coalesce(bool_and({leaf_known}), true)
+                                  THEN coalesce(sum(l.reltuples), 0)::bigint END
                       FROM pg_partition_tree(c.oid) t JOIN pg_class l ON l.oid = t.relid
                       WHERE t.isleaf)
                      ELSE c.reltuples::bigint END,
@@ -349,6 +356,11 @@ mod tests {
         };
         let s = unique_schema("sc_shop");
         let setup = admin(&dsn).await;
+        let version: i32 = setup
+            .query_one("SELECT current_setting('server_version_num')::int", &[])
+            .await
+            .unwrap()
+            .get(0);
         setup
             .batch_execute(&format!(
                 "CREATE SCHEMA {s};
@@ -374,8 +386,18 @@ mod tests {
                  CREATE TABLE {s}.event_notes (id bigint, at date, note text,
                      FOREIGN KEY (id, at) REFERENCES {s}.events_2026 (id, at));
                  CREATE VIEW {s}.big_orders AS SELECT * FROM {s}.orders WHERE total > 100;
+                 CREATE TABLE {s}.visits (id bigint, at date) PARTITION BY RANGE (at);
+                 CREATE TABLE {s}.visits_2026 PARTITION OF {s}.visits
+                     FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+                 CREATE TABLE {s}.visits_2027 PARTITION OF {s}.visits
+                     FOR VALUES FROM ('2027-01-01') TO ('2028-01-01')
+                     WITH (autovacuum_enabled = false);
+                 INSERT INTO {s}.visits SELECT g, '2026-05-01' FROM generate_series(1, 20) g;
+                 INSERT INTO {s}.visits SELECT g, '2027-05-01' FROM generate_series(1, 900) g;
+                 CREATE TABLE {s}.empty_log (id bigint, at date) PARTITION BY RANGE (at);
                  ANALYZE {s}.customers;
-                 ANALYZE {s}.events_2026;"
+                 ANALYZE {s}.events_2026;
+                 ANALYZE {s}.visits_2026;"
             ))
             .await
             .unwrap();
@@ -394,24 +416,35 @@ mod tests {
             [
                 "big_orders",
                 "customers",
+                "empty_log",
                 "event_notes",
                 "events",
                 "order_lines",
-                "orders"
+                "orders",
+                "visits"
             ]
         );
-        assert_eq!(ours[0].kind, TableKind::View);
-        assert_eq!(ours[0].row_estimate, None);
-        assert_eq!(ours[1].row_estimate, Some(50));
-        assert_eq!(ours[3].primary_key, ["id", "at"]);
+        let named = |name: &str| *ours.iter().find(|t| t.name == name).unwrap();
+        assert_eq!(named("big_orders").kind, TableKind::View);
+        assert_eq!(named("big_orders").row_estimate, None);
+        assert_eq!(named("customers").row_estimate, Some(50));
+        assert_eq!(named("events").primary_key, ["id", "at"]);
         assert_eq!(
-            ours[3].row_estimate,
+            named("events").row_estimate,
             Some(30),
             "sum of the analyzed partitions"
         );
-        assert_eq!(ours[4].primary_key, ["order_id", "line_no"]);
+        assert_eq!(
+            named("visits").row_estimate,
+            None,
+            "one partition never analyzed: unknown, not a partial sum"
+        );
+        if version >= 140000 {
+            assert_eq!(named("empty_log").row_estimate, Some(0), "no partitions");
+        }
+        assert_eq!(named("order_lines").primary_key, ["order_id", "line_no"]);
 
-        let orders = ours[5];
+        let orders = named("orders");
         assert_eq!(orders.primary_key, ["id"]);
         assert_eq!(orders.row_estimate, None);
         let total = orders.columns.iter().find(|c| c.name == "total").unwrap();
