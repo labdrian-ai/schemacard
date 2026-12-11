@@ -146,8 +146,9 @@ pub fn split(dsn: &str) -> Result<Split> {
     // first '@' is in the query reads the query as user information), a TLS
     // option stays in the rest unread. It is refused rather than left to the
     // default, which could be weaker than what was written. Keys can be
-    // percent-encoded in a URL, so the decoded rest is searched too.
-    let decoded = percent_decode(&rest).unwrap_or_default();
+    // percent-encoded in a URL, so the decoded rest is searched too; bytes
+    // that are not UTF-8 (a password may hold them) must not hide a key.
+    let decoded = String::from_utf8_lossy(&percent_decode_bytes(&rest)?).into_owned();
     let leftover = ["sslmode", "sslrootcert", "sslcert", "sslkey"]
         .iter()
         .chain(UNSUPPORTED.iter())
@@ -267,6 +268,11 @@ fn split_url(dsn: &str) -> Result<(String, Options)> {
 /// tokio-postgres: an escape that is not `%` and two hex digits stays as
 /// written; a result that is not UTF-8 is an error, as it is there.
 fn percent_decode(s: &str) -> Result<String> {
+    String::from_utf8(percent_decode_bytes(s)?).map_err(|_| invalid())
+}
+
+/// The bytes `percent_decode` would read, before the UTF-8 check.
+fn percent_decode_bytes(s: &str) -> Result<Vec<u8>> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -286,7 +292,7 @@ fn percent_decode(s: &str) -> Result<String> {
             }
         }
     }
-    String::from_utf8(out).map_err(|_| invalid())
+    Ok(out)
 }
 
 /// Splits `key=value key='quoted value'` with tokio-postgres 0.7's own
@@ -881,12 +887,21 @@ mod tests {
             pki.path("client.crt").display(),
             key.display()
         );
-        for mode in [0o644, 0o604, 0o640, 0o610, 0o660, 0o601] {
+        // Group read is allowed only when root owns the key (as when the
+        // tests run as root in a container).
+        use std::os::unix::fs::MetadataExt;
+        let root = std::fs::metadata(&key).unwrap().uid() == 0;
+        let group_read = if root { vec![0o640] } else { vec![] };
+        let refused: Vec<u32> = [0o644, 0o604, 0o640, 0o610, 0o660, 0o601]
+            .into_iter()
+            .filter(|mode| !group_read.contains(mode))
+            .collect();
+        for mode in refused {
             std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
             let message = client_config(&tls(&options)).unwrap_err().to_string();
             assert!(message.contains("other users"), "{mode:o}: {message}");
         }
-        for mode in [0o600, 0o400, 0o700] {
+        for mode in [0o600, 0o400, 0o700].into_iter().chain(group_read) {
             std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
             assert!(client_config(&tls(&options)).is_ok(), "{mode:o}");
         }
@@ -1060,6 +1075,7 @@ mod tests {
             "postgres://db/shop?application_name=a@b&sslmode=require",
             "postgres://db/shop?ssl%6dode=verify-full&application_name=a@b",
             "postgres://db/shop?%73slkey=x&application_name=a@b",
+            "postgres://db/shop?ssl%6dode=verify-full&x=y:%ff@db2",
             "postgresql://u:pa?sslmode=disable@db?sslmode=require",
             // A TLS option inside another value.
             "password='a b sslmode=disable' sslmode=require",

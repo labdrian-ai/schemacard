@@ -14,15 +14,16 @@ struct Server {
 }
 
 fn server() -> Option<Server> {
-    let dir = std::env::var("SCHEMACARD_TEST_PG_TLS_DIR").ok();
-    let port = std::env::var("SCHEMACARD_TEST_PG_TLS_PORT").ok();
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let dir = set("SCHEMACARD_TEST_PG_TLS_DIR");
+    let port = set("SCHEMACARD_TEST_PG_TLS_PORT");
     match (dir, port) {
         (Some(dir), Some(port)) => Some(Server { dir, port }),
-        _ if std::env::var_os("SCHEMACARD_TEST_PG_TLS_REQUIRED").is_some() => {
+        _ if set("SCHEMACARD_TEST_PG_TLS_REQUIRED").is_some_and(|v| v != "0") => {
             panic!("SCHEMACARD_TEST_PG_TLS_DIR and SCHEMACARD_TEST_PG_TLS_PORT must be set")
         }
         _ => {
-            eprintln!("skipped: SCHEMACARD_TEST_PG_TLS_DIR is not set");
+            eprintln!("skipped: SCHEMACARD_TEST_PG_TLS_DIR or _PORT is not set");
             None
         }
     }
@@ -68,10 +69,12 @@ async fn require_and_prefer_encrypt_and_disable_does_not() {
         let dsn = server.dsn("localhost", &format!("sslmode={mode}"));
         server.introspect(&dsn).await.unwrap();
     }
-    // The server refuses plaintext over TCP, so disable really is plaintext.
+    // The same string with disable reaches the server ("db error": the
+    // server answered) and is refused: only the missing TLS differs, and
+    // pg_hba accepts only hostssl, so disable really is plaintext.
     let dsn = server.dsn("localhost", "sslmode=disable");
     let message = server.introspect(&dsn).await.unwrap_err();
-    assert!(message.contains("sslmode=disable"), "{message}");
+    assert!(message.contains("(sslmode=disable): db error"), "{message}");
 }
 
 #[tokio::test]
@@ -88,13 +91,13 @@ async fn verify_full_checks_the_ca_and_the_host_name() {
             .await
             .unwrap();
     }
-    // The certificate names only "localhost".
-    let wrong_host = server.dsn(
-        "127.0.0.1",
-        &format!("sslmode=verify-full sslrootcert={ca}"),
-    );
-    let message = server.introspect(&wrong_host).await.unwrap_err();
-    assert!(message.contains("not valid for name"), "{message}");
+    // The certificate names only "localhost": an IP address, and another
+    // DNS name for the same address, are refused.
+    for host in ["127.0.0.1", "db.example hostaddr=127.0.0.1"] {
+        let wrong_host = server.dsn(host, &format!("sslmode=verify-full sslrootcert={ca}"));
+        let message = server.introspect(&wrong_host).await.unwrap_err();
+        assert!(message.contains("not valid for name"), "{host}: {message}");
+    }
 }
 
 #[tokio::test]

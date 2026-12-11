@@ -10,7 +10,8 @@
 #   client.crt    a client certificate for the role certuser, signed by ca
 #   client.key    its key, mode 0600
 # The server certificate names only "localhost", so connecting to
-# 127.0.0.1 is a host-name mismatch for verify-full.
+# 127.0.0.1 is a host-name mismatch for verify-full. The certificates
+# expire after 2 days: run the script again to make new ones.
 #
 # The server (container schemacard-pg-tls, PostgreSQL 17) listens on
 # 127.0.0.1:PORT (default 5433). Over TCP it accepts only TLS: the user
@@ -91,7 +92,11 @@ until docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres 2>/dev/null; do
     fi
     sleep 1
 done
-test "$(docker exec "$name" psql -U postgres -tAc 'SHOW ssl')" = on
+if [ "$(docker exec "$name" psql -U postgres -tAc 'SHOW ssl')" != on ]; then
+    echo "pg-tls: the server is not using TLS" >&2
+    docker logs "$name" >&2
+    exit 1
+fi
 docker exec "$name" psql -U postgres -qc 'CREATE ROLE certuser LOGIN'
 
 echo "SCHEMACARD_TEST_PG_TLS_DIR=$dir"

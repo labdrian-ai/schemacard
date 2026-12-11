@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "2d35426493252aa7d5df39940828577365c4e90a",
+    "head": "ce63a78f93e9d3c25d7800fec0d33db0072ef4c0",
+    "diff_sha256": "bf6663fd9d0def004820e104ad85152ad32ed0e5fa5e7b6c6bc9aea6d3466a83",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/works/postgres-tls/decisions.md",
+      "docs/playbook/works/postgres-tls/spec.md",
+      "odd/review-results/postgres-tls/0418fa9ee9e0-2.verifier.json",
+      "odd/review-results/postgres-tls/2d3542649325-1.sweep.json",
+      "odd/review-results/postgres-tls/2d3542649325-2.json",
+      "odd/review-results/postgres-tls/530cb3da8069-1.sweep.json",
+      "odd/review-results/postgres-tls/530cb3da8069-2.json",
+      "src/drivers/postgres.rs",
+      "src/drivers/postgres_tls.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "2d35426493252aa7d5df39940828577365c4e90a",
+      "head": "ce63a78f93e9d3c25d7800fec0d33db0072ef4c0",
+      "diff_sha256": "bf6663fd9d0def004820e104ad85152ad32ed0e5fa5e7b6c6bc9aea6d3466a83"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/works/postgres-tls/decisions.md",
+        "docs/playbook/works/postgres-tls/spec.md",
+        "odd/review-results/postgres-tls/0418fa9ee9e0-2.verifier.json",
+        "odd/review-results/postgres-tls/2d3542649325-1.sweep.json",
+        "odd/review-results/postgres-tls/2d3542649325-2.json",
+        "odd/review-results/postgres-tls/530cb3da8069-1.sweep.json",
+        "odd/review-results/postgres-tls/530cb3da8069-2.json",
+        "src/drivers/postgres.rs",
+        "src/drivers/postgres_tls.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:107-122",
+        "severity": "WARNING",
+        "claim": "The new prefer retry fires on any Kind::Tls error, and tokio-postgres raises Kind::Tls for more than a failed handshake. One case is a configuration refusal: connect_tls.rs:26-29 returns Error::tls(\"weak sslmode \\\"prefer\\\" may not be used with sslnegotiation=direct\") before any handshake. split() keeps sslnegotiation in the rest (test only_the_four_tls_options_are_taken), so a connection string with sslnegotiation=direct and no sslmode resolves to prefer. tokio-postgres refuses it, and is_handshake_failure matches because the Display text is the same fixed string. connect() then sets SslMode::Disable and connects in plaintext. libpq refuses this combination. Here the user explicitly asked for direct TLS and gets a silent plaintext session, which source add (normalize_dsn) also accepts. A second case is hostaddr without host: has_hostname is false, so connect_tls.rs:50-51 raises Kind::Tls 'no hostname provided' after the server answered 'S'. The retry then goes plaintext where libpq would encrypt. Under prefer this cannot bypass a stronger mode, but it turns a refusal into plaintext (S1). The comment 'this loses no protection' does not hold for the sslnegotiation=direct case. Fix: refuse sslnegotiation=direct unless Use::Always, or check the source text before retrying.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/drivers/postgres.rs:114-119 (retry on any Kind::Tls under Use::IfOffered)",
+          "src/drivers/postgres.rs:127-129 (match on the Display text alone)",
+          "tokio-postgres-0.7.19/src/connect_tls.rs:26-29,50-51 (Kind::Tls raised for a configuration refusal and for a missing hostname, not only for a handshake)",
+          "tokio-postgres-0.7.19/src/error/mod.rs:385 (Kind::Tls Display is the same for every cause)",
+          "src/drivers/postgres_tls.rs:983-986 (sslnegotiation is kept in the rest)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:107-122",
+        "severity": "WARNING",
+        "claim": "The retry re-runs the whole host list in plaintext because tokio-postgres returned a Tls error for the last host it tried. tokio-postgres tries every host and address and returns only the last error (connect.rs:53-86). Take host=a,b where a negotiates TLS and then fails for another reason (wrong password: a Db error; target_session_attrs mismatch: a Connect error), and b's handshake fails. The retry connects to a again without TLS. a gets a second authentication attempt, and with password or md5 auth the password is now sent over plaintext to a host that had offered TLS. libpq falls back per host, only for the host whose handshake failed. The reverse case also differs: if a's handshake fails and b is unreachable, the last error is Connect, so a is never retried in plaintext. Nothing loops (one retry only), and Use::Always can never reach this arm. No test covers multi-host behaviour.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:114-119",
+          "tokio-postgres-0.7.19/src/connect.rs:53-86 (only the last host's error is returned)",
+          "tokio-postgres-0.7.19/src/connect.rs:117-135 (last error across the resolved addresses)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:114-118",
+        "severity": "SUGGESTION",
+        "claim": "When the plaintext retry fails, its error replaces the TLS error, and the handshake cause is dropped. Example: a server that accepts only hostssl, where rustls rejects its TLS parameters under prefer. The TLS handshake fails, then the plaintext retry is refused by pg_hba with a Db error. Because of the F2 rule the Db cause is not appended, so the user sees only 'cannot connect to postgres (sslmode=prefer): db error', and neither the TLS failure nor the fact that a plaintext retry happened is shown (the retry is logged only at debug level). libpq reports both attempts. Suggestion: mention the earlier TLS failure in the error, or log the retry at warn level.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:115-117 (retry error mapped by refused; the first error is discarded)",
+          "src/drivers/postgres.rs:93-96 (cause appended only for a Tls kind)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres.rs:125-129",
+        "severity": "SUGGESTION",
+        "claim": "is_handshake_failure compares the Display text of a private tokio-postgres kind. Cargo.toml allows any tokio-postgres 0.7.x, and no unit or live test in this diff exercises the retry or this matcher. If the text changed, prefer would quietly go back to failing hard, which is the earlier F1 regression (it fails closed, so it is safe). In 0.7.19 the text is unique to Kind::Tls (error/mod.rs:383-403); no other kind can match it. A test that sends a fake 'S' reply and then garbage from a local listener would pin both the matcher and the retry.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:127-129",
+          "tokio-postgres-0.7.19/src/error/mod.rs:380-405",
+          "Cargo.toml:27 (tokio-postgres = \"0.7\")"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/drivers/postgres_tls.rs:150-158",
+        "severity": "SUGGESTION",
+        "claim": "The F3 fix discards the decode error: percent_decode(&rest).unwrap_or_default() turns a rest that does not decode to UTF-8 into an empty string, so only the raw text is searched. Input: postgres://db/shop?ssl%6dode=verify-full&x=y:%ff@db2. The first '@' comes after the query, so split_url finds no query and rest is the whole string. Decoding fails on %ff, so decoded is empty, and the raw text has no 'sslmode='. tokio-postgres accepts the string: the password is decoded to bytes without a UTF-8 check (config.rs:1045-1047), and the user decodes cleanly. The written verify-full is therefore dropped, and the mode falls back to prefer without a word. The trigger is contrived, and the user name becomes nonsense, so authentication would almost always fail. Also, the decoded search can now refuse a valid string whose percent-encoded password contains text like 'sslkey%3D'. Fix: use a lossy decode, for example String::from_utf8_lossy over the decoded bytes.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:150 (unwrap_or_default on a decode error)",
+          "src/drivers/postgres_tls.rs:229-237 (no query found means the whole string is the rest)",
+          "tokio-postgres-0.7.19/src/config.rs:1034-1051 (the password is decoded without a UTF-8 check)"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/drivers/postgres_tls.rs:873-893",
+        "severity": "SUGGESTION",
+        "claim": "a_key_other_users_can_read_is_refused assumes the test runs as a non-root user. load_key now allows 0o740 when the key is owned by uid 0. Run as root (a Docker container, for example), the temporary key is owned by root, so modes 0o640 and 0o610 are accepted and the 'other users' assertions fail. The current CI runs on ubuntu-latest without a container, so it stays green. Either skip the refused cases when the user is root, or assert per owner.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:508-511 (root-owned key: allowed mask 0o740)",
+          "src/drivers/postgres_tls.rs:884-888 (0o640 and 0o610 expected to be refused)"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/drivers/postgres.rs:88-101",
+        "severity": "SUGGESTION",
+        "claim": "The earlier F2 is answered: a cause is appended only when is_handshake_failure is true. That cause is rustls's error text, though. For CertificateError::NotValidForNameContext it quotes the expected server name, which is the host from the connection string, and the names the certificate presents. The code comment documents this on purpose, but S2 as written says no connection-string content appears in an error. Today these errors reach only the CLI stderr (cli.rs:531), not MCP output. Record the exception in the spec or README (U5), or strip the expected name from the message.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:93-96",
+          "rustls-0.23.48/src/error.rs:473-482 (NotValidForNameContext carries expected and presented names)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read docs/playbook/works/postgres-tls/spec.md and decisions.md (postgres-tls-1..11; -10 replaces -8; -11 sets the key permission rule).",
+      "Read src/drivers/postgres.rs and src/drivers/postgres_tls.rs at head in full.",
+      "Prefer retry: it is guarded by tls.use_tls == Use::IfOffered. resolve() gives IfOffered only for (Prefer, no roots), so require, verify-ca and verify-full (Use::Always) can never reach the retry arm, and a verification failure under a stronger mode cannot become plaintext. Prefer uses NoVerification, so under prefer only a failure of the handshake itself (or the cases in F1) reaches the retry. There is exactly one retry, with NoTls and SslMode::Disable, so it cannot loop. Doubled authentication is possible only in the multi-host case (F2).",
+      "is_handshake_failure: tokio-postgres 0.7.19 error/mod.rs:380-405. 'error performing TLS handshake' is Kind::Tls's text only; no other kind has it. Kind::Tls sources are connect.rs:169 (make_tls_connect, Infallible for tokio-postgres-rustls 0.14.0), cancel_query.rs:30, and connect_tls.rs:26,43,51,57.",
+      "Earlier review 530cb3da8069-2.json: F1 is answered (retry added; see F1, F2 and F3 here). F2 is answered (cause filtered; see F7). F3 is answered except when decoding fails (F5). F4 is answered: is_file check, masks 0o700/0o740 match libpq's S_IRWXG|S_IRWXO and S_IWGRP|S_IXGRP|S_IRWXO, and a test covers a directory (F6 covers running as root). F5 is answered: untrusted_server and expired_server under 'db.example' and 'localhost' were added at postgres_tls.rs:795-798. F6 is not in this diff, as stated.",
+      "Secrets: every bail and anyhow message in postgres_tls.rs uses fixed text plus option or mode names only. File errors are mapped to fixed text. The tracing::debug at postgres.rs:115 holds no input. Paths and key contents are never formatted.",
+      "Session settings: connect() still sets only application_name and connect_timeout as startup parameters. begin_read_only and introspect are unchanged, and the retry changes only ssl_mode on the local Config.",
+      "Cargo.toml: rustls 0.23 (aws_lc_rs, std, tls12, logging, prefer-post-quantum; default features off), rustls-native-certs 0.8, rustls-pki-types 1, tokio-postgres-rustls 0.14 (default features off); dev-dependencies rcgen (ring) and tempfile. A grep of Cargo.lock found no openssl, openssl-sys, native-tls or tokio-native-tls. Present: aws-lc-sys 0.47.0, ring 0.17.14 (from the dev-dependency rcgen), openssl-probe 0.2.2 (a pure-Rust path probe), and schannel and security-framework (rustls-native-certs dependencies for Windows and macOS).",
+      "odd/review-results files 0418fa9ee9e0-2.verifier.json, 2d3542649325-1.sweep.json, 2d3542649325-2.json, 530cb3da8069-1.sweep.json and 530cb3da8069-2.json were read in full. Each is well-formed JSON with the expected verdicts, sweep or binding/rows/reply fields.",
+      "Error sink: introspect errors reach the CLI stderr (cli.rs:214,221,531); grep found no MCP path for them.",
+      "Nothing was run (no cargo, no git); every finding comes from reading the code and the dependency source."
+    ]
+  }
+}

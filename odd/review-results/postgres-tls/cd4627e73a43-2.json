@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "ce63a78f93e9d3c25d7800fec0d33db0072ef4c0",
+    "head": "cd4627e73a43a7c40bf38d4b7d3037ff63bb45e2",
+    "diff_sha256": "75d217b75adcf7b70e95ae8560ed19d4544491eab3cd556e0137217e9c69a12d",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "odd/review-results/postgres-tls/ce63a78f93e9-1.sweep.json",
+      "scripts/pg-tls.sh",
+      "tests/postgres_tls.rs"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "ce63a78f93e9d3c25d7800fec0d33db0072ef4c0",
+      "head": "cd4627e73a43a7c40bf38d4b7d3037ff63bb45e2",
+      "diff_sha256": "75d217b75adcf7b70e95ae8560ed19d4544491eab3cd556e0137217e9c69a12d"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "odd/review-results/postgres-tls/ce63a78f93e9-1.sweep.json",
+        "scripts/pg-tls.sh",
+        "tests/postgres_tls.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "tests/postgres_tls.rs:71-74",
+        "severity": "WARNING",
+        "claim": "The sslmode=disable check proves nothing about why the connection fails. Every connect error is built at src/drivers/postgres.rs:97-100 as \"cannot connect to postgres (sslmode={mode}): ...\", so message.contains(\"sslmode=disable\") holds for any failure: refused, timeout, bad password, or the intended pg_hba rejection of plaintext. The test is named for the claim that \"disable does not\" encrypt, and the comment says the server refusing plaintext proves it. The assertion would still pass if the server failed the plaintext connection for another reason, and nothing in the test checks that the server refuses plaintext. For example, it does not check for pg_hba's \"no encryption\" rejection, and it does not read pg_stat_ssl on a separate admin connection. Prefer's success counting as proof of encryption also rests on that same unchecked server setting.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/postgres_tls.rs:74 asserts message.contains(\"sslmode=disable\")",
+          "src/drivers/postgres.rs:97-100 puts (sslmode={}) into every refused() error"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/postgres_tls.rs:138",
+        "severity": "SUGGESTION",
+        "claim": "The negative client-certificate case only asserts is_err(). It does not show that the refusal is the missing client certificate (the cert method in pg_hba) and not some other failure, such as a TLS, file or connection error. refused() drops the server's FATAL text, so the test cannot tell these causes apart.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/postgres_tls.rs:138",
+          "src/drivers/postgres.rs:93-96 adds the cause only for handshake failures"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "tests/postgres_tls.rs:91-97",
+        "severity": "SUGGESTION",
+        "claim": "The live 'wrong host name' case connects to the IP 127.0.0.1, so rustls checks an IP-address ServerName against a DNS-only SAN. It does not test a mismatch between two DNS names, which is what the spec's 'verify-full on a wrong host name' describes for real deployments. The offline unit test covers db.example, but no test against the live server does. One option is host=<other-name> hostaddr=127.0.0.1.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/postgres_tls.rs:92-95",
+          "scripts/pg-tls.sh:50 SAN is DNS:localhost only"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "tests/postgres_tls.rs:16-29",
+        "severity": "SUGGESTION",
+        "claim": "Empty values count as set. SCHEMACARD_TEST_PG_TLS_DIR=\"\" enables the tests with paths like \"/ca.crt\", so they fail instead of skipping (src/drivers/postgres.rs:395-399 filters out empty values for SCHEMACARD_TEST_PG_DSN). SCHEMACARD_TEST_PG_TLS_REQUIRED=0 or an empty value still means required, because var_os(...).is_some() is the only check. The skip message names only _DIR when _PORT is the variable missing.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/postgres_tls.rs:17-21",
+          "tests/postgres_tls.rs:25"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "tests/postgres_tls.rs:33-42",
+        "severity": "SUGGESTION",
+        "claim": "Certificate paths go into the key=value DSN unquoted, and the URL test percent-encodes only '/'. A DIR that contains a space, a quote, a backslash, '&' or '%' gives a broken or different connection string, so the tests fail locally for reasons unrelated to TLS. The CI path ($RUNNER_TEMP/pg-tls) is safe.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/postgres_tls.rs:35",
+          "tests/postgres_tls.rs:83",
+          "tests/postgres_tls.rs:144"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "scripts/pg-tls.sh:94",
+        "severity": "SUGGESTION",
+        "claim": "Under set -eu, a failed 'SHOW ssl' check exits with status 1 and prints nothing, and it does not dump docker logs the way the readiness timeout at lines 87-90 does. The CI step then fails with no reason given. Separately, line 68 bind-mounts \"$dir:/certs:ro\", which Docker misparses when DIR contains ':'.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "scripts/pg-tls.sh:19",
+          "scripts/pg-tls.sh:68",
+          "scripts/pg-tls.sh:94"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "scripts/pg-tls.sh:32-44",
+        "severity": "SUGGESTION",
+        "claim": "Certificates are valid for 2 days from creation (-days 2). In CI this is fine because the PKI is new each run. Locally, a container left running and tested more than 2 days later fails every success case with a date error that looks like a regression. The header comment (lines 1-18) does not mention the expiry.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "scripts/pg-tls.sh:32",
+          "scripts/pg-tls.sh:44"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read scripts/pg-tls.sh in full: set -eu; port bound to 127.0.0.1 only; client.key, server.key and both CA keys chmod 600; pg_hba has only hostssl TCP lines (scram for postgres, cert for certuser) plus local trust; the readiness loop is TCP pg_isready inside the container (the temporary initdb server listens on the socket only), 60 tries, then dumps docker logs; SHOW ssl is checked; stdout carries only the two VAR=value lines (docker run, psql -q, openssl and docker rm output are redirected or quiet).",
+      "Read tests/postgres_tls.rs in full: it covers require and prefer success, disable failure, verify-full success both explicit and as the default with sslrootcert, verify-full failing on 127.0.0.1 with 'not valid for name', verify-ca and require+rootcert success on a wrong host, an untrusted CA refused under verify-full, verify-ca and require with 'UnknownIssuer' (host is localhost, so the CA is the only cause), client cert success and failure, and a percent-encoded URL. Error text is checked for the password and the directory.",
+      "Read .github/workflows/ci.yml: the check matrix (13, 17) is unchanged; the new tls job sets SCHEMACARD_TEST_PG_TLS_REQUIRED=1 at job level and appends the script's stdout to GITHUB_ENV; a script failure fails the step; missing variables make the tests panic, so the job cannot pass by skipping.",
+      "Read odd/review-results/postgres-tls/ce63a78f93e9-1.sweep.json: well-formed JSON (kind, base, head, diff_sha256, outcome, t1-t4).",
+      "Read src/drivers/postgres_tls.rs and src/drivers/postgres.rs for the code under test (refused() message format, handshake-only cause, prefer fallback to plaintext only on handshake failure, key permission check).",
+      "Read docs/playbook/works/postgres-tls/spec.md (U4 row, check) and decisions.md (postgres-tls-4): every required case is present.",
+      "Fixtures use generic names only (schemacard test CA, certuser, password postgres); no secrets or non-generic data found. .gitignore checked: it does not ignore *.key/*.crt, which matters only if DIR is inside the repository.",
+      "Nothing was run (read-only review)."
+    ]
+  }
+}
