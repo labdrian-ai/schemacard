@@ -393,34 +393,76 @@ struct Group {
 /// Every git group still running in this process, so a signal that ends the
 /// process can kill them all, wherever the requests that started them run
 /// (a server runs tool calls on tasks of their own).
-static LIVE_GROUPS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+/// Once `stopping` is set, a git started on another thread is killed as
+/// soon as it is registered, so none escapes the exit.
+struct LiveGroups {
+    stopping: bool,
+    pids: Vec<u32>,
+}
 
-fn live_groups() -> std::sync::MutexGuard<'static, Vec<u32>> {
+static LIVE_GROUPS: std::sync::Mutex<LiveGroups> = std::sync::Mutex::new(LiveGroups {
+    stopping: false,
+    pids: Vec::new(),
+});
+
+fn live_groups() -> std::sync::MutexGuard<'static, LiveGroups> {
     // A panic while holding it leaves the list itself valid.
     LIVE_GROUPS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Kills every git command of this process that is still running, with its
-/// helpers. Called before the process exits on a signal.
+/// helpers, and any started from now on. Called before the process exits
+/// on a signal.
 pub fn kill_running_commands() {
-    let pids: Vec<u32> = live_groups().clone();
+    let pids = {
+        let mut live = live_groups();
+        live.stopping = true;
+        std::mem::take(&mut live.pids)
+    };
     for pid in pids {
-        Group { pid: Some(pid) }.kill_now();
+        killpg(pid);
     }
+}
+
+/// Sends SIGKILL to the process group `pid`.
+fn killpg(pid: u32) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(pid)
+        && pid > 0
+    {
+        // SAFETY: killpg only sends a signal; it touches no memory. The
+        // group was made by process_group(0) for one git command, and its
+        // id stays reserved while the leader is unreaped or any member
+        // lives. The limit paths kill before the leader is killed; on a
+        // probe timeout the leader may already be reaped while a helper
+        // holds the pipes, which keeps the id reserved. Only an empty,
+        // reaped group could have its id reused, which would take a full
+        // wrap of process ids within this call.
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 impl Group {
     fn of(child: &tokio::process::Child) -> Self {
         let pid = child.id();
         if let Some(pid) = pid {
-            live_groups().push(pid);
+            let mut live = live_groups();
+            if live.stopping {
+                killpg(pid);
+            } else {
+                live.pids.push(pid);
+            }
         }
         Self { pid }
     }
 
     fn forget(&mut self) {
         if let Some(pid) = self.pid.take() {
-            live_groups().retain(|p| *p != pid);
+            live_groups().pids.retain(|p| *p != pid);
         }
     }
 
@@ -433,21 +475,8 @@ impl Group {
     /// waited for: while the leader is unreaped, even as a zombie, its id
     /// cannot be given to another process or group.
     fn kill_now(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.pid.and_then(|p| i32::try_from(p).ok())
-            && pid > 0
-        {
-            // SAFETY: killpg only sends a signal; it touches no memory. The
-            // group was made by process_group(0) for this command, and its
-            // id stays reserved while the leader is unreaped or any member
-            // lives. The limit paths call this before killing the leader;
-            // on a probe timeout the leader may already be reaped while a
-            // helper holds the pipes, which keeps the id reserved. Only an
-            // empty, reaped group could have its id reused, which would
-            // take a full wrap of process ids within this call.
-            unsafe {
-                libc::killpg(pid, libc::SIGKILL);
-            }
+        if let Some(pid) = self.pid {
+            killpg(pid);
         }
         self.forget();
     }

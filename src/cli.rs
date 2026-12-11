@@ -896,14 +896,16 @@ async fn serve(paths: &Paths, args: ServeArgs) -> Result<()> {
     };
     let token = http_token(from_file, from_env)?;
     check_exposure(addr, token.is_some(), args.insecure_no_auth)?;
-    mcp::serve_http(
+    // A signal stops the server at once and kills the git commands its
+    // tool calls started; without this, SIGTERM would leave them running.
+    until_interrupted(mcp::serve_http(
         server,
         mcp::HttpOptions {
             addr,
             allowed_hosts,
             token,
         },
-    )
+    ))
     .await
 }
 

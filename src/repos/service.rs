@@ -422,7 +422,7 @@ impl Repos {
         let foreign = std::fs::read_dir(&self.clones_dir)
             .map_err(|_| anyhow!("the repos folder cannot be read"))?
             .flatten()
-            .any(|e| e.file_name() != GIT_SETTINGS_DIR);
+            .any(|e| e.file_name() != GIT_SETTINGS_DIR && e.file_name() != OWNER_MARKER);
         if foreign {
             bail!(
                 "the repos folder holds files schemacard did not make and has no {OWNER_MARKER} file; \
