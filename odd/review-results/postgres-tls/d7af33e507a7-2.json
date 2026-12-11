@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "a21659e486963bf4bf60df6f297881d40ab063e0",
+    "head": "d7af33e507a73fd3a16c52bf7c35419b6799cda2",
+    "diff_sha256": "4a303b107d2a0a41dda0d281a91abe2a74c94ce3b39ab6d458add902580e5701",
+    "paths": [
+      ".claude/hooks/no-multiline-sd.py",
+      ".claude/hooks/test_no_multiline_sd.py"
+    ]
+  },
+  "rows": [
+    "default",
+    "readability",
+    "hunt",
+    "recall"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "a21659e486963bf4bf60df6f297881d40ab063e0",
+      "head": "d7af33e507a73fd3a16c52bf7c35419b6799cda2",
+      "diff_sha256": "4a303b107d2a0a41dda0d281a91abe2a74c94ce3b39ab6d458add902580e5701"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".claude/hooks/no-multiline-sd.py",
+        ".claude/hooks/test_no_multiline_sd.py"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".claude/hooks/no-multiline-sd.py:75",
+        "severity": "WARNING",
+        "claim": "The comment check reads out[-1][-1], which can be the escaped character of a two-character escape pair, so after `\\ ` or `\\;` a mid-word # is read as a comment and the rest of the line is dropped: `sd a\\ #b 'x\\ny' f` is reduced to `sd a\\ ` and allowed, while before this commit it was refused. Rare in agent commands.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:58-64",
+          ".claude/hooks/no-multiline-sd.py:75-78",
+          ".claude/hooks/no-multiline-sd.py:91"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".claude/hooks/no-multiline-sd.py:75",
+        "severity": "SUGGESTION",
+        "claim": "A # right after `)` (or < >) starts a comment in bash but is not detected, so an apostrophe in it opens a single-quote span and a later backslash-newline hides the sd arguments: `(cd x)# don't \\<newline> 'a\\nb'`. Unlikely in agent input; a#b, $#, ${#x}, quoted #, URLs are handled.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/no-multiline-sd.py:75"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".claude/hooks/test_no_multiline_sd.py:60-67",
+        "severity": "SUGGESTION",
+        "claim": "No test checks that a # which is not a comment (mid-word, quoted, $#, ${#x}, after an escape pair) keeps its command text.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".claude/hooks/test_no_multiline_sd.py:60-67"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the hook and the test script in /home/labdrian/schemacard-worktrees/review-d7af33e507a7 and traced _join_continuations by hand over quoted and unquoted continuations, $'...' escapes, # placements, heredoc commit messages and bash -c recursion",
+      "Nothing run"
+    ]
+  }
+}
