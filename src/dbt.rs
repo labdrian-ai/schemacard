@@ -878,10 +878,12 @@ mod tests {
                     nullable: true,
                     default: None,
                     ordinal: i as i64 + 1,
+                    properties: Default::default(),
                 })
                 .collect(),
             primary_key: vec!["id".into()],
             row_estimate: None,
+            properties: Default::default(),
         }
     }
 

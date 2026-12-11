@@ -831,8 +831,22 @@ async fn sync(paths: &Paths, name: Option<String>) -> Result<()> {
             // failed one, so it is ignored here and the exit status below
             // still reports failures.
             Ok(r) => match write_stdout_line(format_args!(
-                "synced {name}: {} tables, {} views, {} columns, {} foreign keys ({} new, {} restored, {} dropped)",
-                r.tables, r.views, r.columns, r.foreign_keys, r.added, r.restored, r.dropped
+                "synced {name}: {} tables, {} views, {} columns, {} foreign keys ({} new, {} restored, {} dropped){}",
+                r.tables,
+                r.views,
+                r.columns,
+                r.foreign_keys,
+                r.added,
+                r.restored,
+                r.dropped,
+                if r.unreadable > 0 {
+                    format!(
+                        "; {} could not be read (their error is in describe)",
+                        r.unreadable
+                    )
+                } else {
+                    String::new()
+                }
             )) {
                 Err(e) if !e.is::<StdoutClosed>() => return Err(e),
                 _ => {}
@@ -1162,6 +1176,19 @@ fn read_secret_line(input: &mut impl BufRead, what: &str) -> Result<String> {
     Ok(line)
 }
 
+/// A property as text: strings without quotes, anything else as JSON.
+/// Properties hold text read from files and object keys, so control
+/// characters are shown as '?' and never reach the terminal.
+fn property_text(value: &serde_json::Value) -> String {
+    let text = match value {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    text.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
 fn print_table(d: &crate::store::TableDescription) -> Result<()> {
     let flag = if d.dropped { " [dropped]" } else { "" };
     outln!("{} ({}){flag}", d.reference, d.kind);
@@ -1170,6 +1197,9 @@ fn print_table(d: &crate::store::TableDescription) -> Result<()> {
     }
     if let Some(desc) = &d.description {
         outln!("{}", desc.text);
+    }
+    for (key, value) in d.properties.iter().flatten() {
+        outln!("{key}: {}", property_text(value));
     }
     outln!("");
     for c in &d.columns {
@@ -1189,6 +1219,13 @@ fn print_table(d: &crate::store::TableDescription) -> Result<()> {
         outln!("  {:<24} {:<18} {}", c.name, c.data_type, tags.join(", "));
         if let Some(desc) = &c.description {
             outln!("  {:<24} {desc}", "");
+        }
+        if let Some(props) = c.properties.as_ref().filter(|p| !p.is_empty()) {
+            let shown: Vec<String> = props
+                .iter()
+                .map(|(k, v)| format!("{k}={}", property_text(v)))
+                .collect();
+            outln!("  {:<24} {}", "", shown.join(" "));
         }
     }
     for fk in &d.foreign_keys_out {

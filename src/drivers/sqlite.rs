@@ -209,6 +209,7 @@ fn introspect(conn: &Connection) -> Result<Snapshot> {
             columns,
             primary_key,
             row_estimate,
+            properties: Default::default(),
         });
     }
     Ok(snapshot)
@@ -260,6 +261,7 @@ fn read_columns(conn: &Connection, table: &str) -> Result<(Vec<Column>, Vec<Stri
             nullable: !not_null && !rowid_alias && !(pk_pos > 0 && keys_are_not_null),
             default,
             ordinal: cid + 1,
+            properties: Default::default(),
         });
     }
     pk.sort();

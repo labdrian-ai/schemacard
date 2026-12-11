@@ -50,6 +50,6 @@ None new.
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
 | U1 | S3 client: source URL, SigV4 signer, ListObjectsV2 with pagination, ranged GET, error mapping, GET only | Signer vectors, URL tests, mocked-server tests | 2,3 | Done |
-| U2 | Store schema 5 (properties); Parquet footer and CSV inference; the `s3` driver and sync; `describe_table`/`describe` show properties | Fixture and mocked-server tests; idempotent re-sync | 1,3 | Pending |
+| U2 | Store schema 5 (properties); Parquet footer and CSV inference; the `s3` driver and sync; `describe_table`/`describe` show properties | Fixture and mocked-server tests; idempotent re-sync | 1,3 | Done |
 | U3 | MinIO CI job and live tests | Live tests locally against MinIO in docker; CI green | 5 | Pending |
 | U4 | README "S3 and compatible storage", CHANGELOG, wiki | Reading; wiki check | none | Pending |

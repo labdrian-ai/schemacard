@@ -307,6 +307,7 @@ async fn read_catalog(client: &Client) -> Result<Snapshot> {
             primary_key: Vec::new(),
             row_estimate: reltuples
                 .and_then(|tuples| row_estimate(kind, tuples, row.get(4), version)),
+            properties: Default::default(),
         });
     }
     let index: HashMap<(String, String), usize> = tables
@@ -337,6 +338,7 @@ async fn read_catalog(client: &Client) -> Result<Snapshot> {
                 nullable: row.get(4),
                 default: column_default(row.get(5), row.get(7)),
                 ordinal: row.get(6),
+                properties: Default::default(),
             });
         }
     }

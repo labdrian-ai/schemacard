@@ -35,7 +35,14 @@ pub struct Table {
     pub primary_key: Vec<String>,
     /// A cheap row-count estimate, when the database keeps one.
     pub row_estimate: Option<i64>,
+    /// What else the driver knows, such as an object's key, format and
+    /// size for files in object storage. Replaced on every sync.
+    #[serde(default, skip_serializing_if = "Properties::is_empty")]
+    pub properties: Properties,
 }
+
+/// Driver-specific facts about a table or column, kept as JSON.
+pub type Properties = serde_json::Map<String, serde_json::Value>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Column {
@@ -45,6 +52,9 @@ pub struct Column {
     pub default: Option<String>,
     /// 1-based position in the table.
     pub ordinal: i64,
+    /// Such as null counts and min/max values the driver read.
+    #[serde(default, skip_serializing_if = "Properties::is_empty")]
+    pub properties: Properties,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

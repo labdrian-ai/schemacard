@@ -17,11 +17,16 @@ aes-gcm = "0.11"
 anyhow = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
+# CSV heads of files in S3 sources, and their gzip compression.
+csv = "1"
 dirs = "7"
+flate2 = "1"
 # SigV4 signing of S3 requests; both were already built for tokio-postgres.
 hmac = "0.13"
 # S3 bucket listings (ListObjectsV2 XML).
 quick-xml = { version = "0.42", features = ["serialize"] }
+# Parquet footers only: no Arrow, no compression codecs.
+parquet = { version = "60", default-features = false }
 rand = "0.9"
 # The forge REST APIs; rustls on aws-lc-rs like the PostgreSQL driver. No
 # system proxy discovery, and the client turns off environment proxies, so

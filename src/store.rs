@@ -29,7 +29,12 @@ const MIGRATIONS: &[&str] = &[
     repos::MIGRATION_2,
     links::MIGRATION_3,
     relations::MIGRATION_4,
+    MIGRATION_5,
 ];
+
+/// Driver-specific facts (a JSON object) on tables and columns, such as an
+/// S3 object's key, format and size.
+const MIGRATION_5: &str = "ALTER TABLE objects ADD COLUMN properties TEXT;";
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 const MIGRATION_1: &str = r#"
@@ -204,6 +209,8 @@ pub struct SyncReport {
     pub added: usize,
     pub restored: usize,
     pub dropped: usize,
+    /// Tables the driver could not read, kept with an `error` property.
+    pub unreadable: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -267,6 +274,9 @@ pub struct ColumnDescription {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dropped: bool,
+    /// Driver facts, such as sample stats of a CSV column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<crate::model::Properties>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -289,6 +299,9 @@ pub struct TableDescription {
     pub dropped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row_estimate: Option<i64>,
+    /// Driver facts, such as an S3 object's key, format and size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<crate::model::Properties>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<Description>,
     pub columns: Vec<ColumnDescription>,
@@ -539,6 +552,9 @@ impl Store {
                 crate::model::TableKind::Table => report.tables += 1,
                 crate::model::TableKind::View => report.views += 1,
             }
+            if table.properties.contains_key("error") {
+                report.unreadable += 1;
+            }
             let row = ObjectFields {
                 kind: table.kind.as_str(),
                 schema: &table.schema,
@@ -550,6 +566,7 @@ impl Store {
                 ordinal: None,
                 pk_position: None,
                 row_estimate: table.row_estimate,
+                properties: properties_json(&table.properties)?,
             };
             upsert_object(&tx, source_id, generation, &now, &row, &mut report)?;
             for column in &table.columns {
@@ -574,6 +591,7 @@ impl Store {
                     ordinal: Some(column.ordinal),
                     pk_position,
                     row_estimate: None,
+                    properties: properties_json(&column.properties)?,
                 };
                 upsert_object(&tx, source_id, generation, &now, &row, &mut report)?;
             }
@@ -1142,10 +1160,10 @@ impl Store {
         if !table.is_table() {
             bail!("{} is not a table or view", table.reference());
         }
-        let row_estimate: Option<i64> = self.conn.query_row(
-            "SELECT row_estimate FROM objects WHERE id = ?1",
+        let (row_estimate, properties): (Option<i64>, Option<String>) = self.conn.query_row(
+            "SELECT row_estimate, properties FROM objects WHERE id = ?1",
             [table.id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         type ColumnRow = (
             i64,
@@ -1155,20 +1173,34 @@ impl Store {
             Option<String>,
             Option<i64>,
             bool,
+            Option<String>,
         );
         let column_rows: Vec<ColumnRow> = collect(
             &self.conn,
-            "SELECT id, column_name, data_type, nullable, default_value, pk_position, dropped_at IS NOT NULL
+            "SELECT id, column_name, data_type, nullable, default_value, pk_position, dropped_at IS NOT NULL,
+                    properties
              FROM objects WHERE source_id = ?1 AND schema_name = ?2 AND table_name = ?3
                AND kind = 'column'
              ORDER BY dropped_at IS NOT NULL, ordinal",
             params![table.source_id, table.schema, table.table],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
         )?;
         let mut primary_key: Vec<(i64, String)> = Vec::new();
         let mut columns = Vec::new();
         let mut object_ids = vec![table.id];
-        for (id, name, data_type, nullable, default, pk, dropped) in column_rows {
+        for (id, name, data_type, nullable, default, pk, dropped, column_properties) in column_rows
+        {
             object_ids.push(id);
             if let (Some(pos), false) = (pk, dropped) {
                 primary_key.push((pos, name.clone()));
@@ -1182,6 +1214,7 @@ impl Store {
                 // Same rule as the primary_key list: dropped columns are not in it.
                 primary_key: pk.is_some() && !dropped,
                 dropped,
+                properties: parse_properties(column_properties),
             });
         }
         primary_key.sort();
@@ -1270,6 +1303,7 @@ impl Store {
             kind: table.kind.clone(),
             dropped: table.dropped,
             row_estimate,
+            properties: parse_properties(properties),
             description: self.current_description(table.id)?,
             columns,
             primary_key: primary_key.into_iter().map(|(_, n)| n).collect(),
@@ -1334,6 +1368,20 @@ struct ObjectFields<'a> {
     ordinal: Option<i64>,
     pk_position: Option<i64>,
     row_estimate: Option<i64>,
+    /// JSON object text, or `None` when the driver reported none.
+    properties: Option<String>,
+}
+
+/// The stored properties; text that is not a JSON object reads as none.
+fn parse_properties(text: Option<String>) -> Option<crate::model::Properties> {
+    text.and_then(|t| serde_json::from_str(&t).ok())
+}
+
+fn properties_json(properties: &crate::model::Properties) -> Result<Option<String>> {
+    if properties.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(properties)?))
 }
 
 fn upsert_object(
@@ -1360,7 +1408,7 @@ fn upsert_object(
             tx.execute(
                 "UPDATE objects SET kind = ?2, data_type = ?3, nullable = ?4, default_value = ?5,
                      ordinal = ?6, pk_position = ?7, row_estimate = ?8, seen_generation = ?9,
-                     dropped_at = NULL
+                     dropped_at = NULL, properties = ?10
                  WHERE id = ?1",
                 params![
                     id,
@@ -1371,7 +1419,8 @@ fn upsert_object(
                     f.ordinal,
                     f.pk_position,
                     f.row_estimate,
-                    generation
+                    generation,
+                    f.properties
                 ],
             )?;
         }
@@ -1380,8 +1429,8 @@ fn upsert_object(
             tx.execute(
                 "INSERT INTO objects (source_id, kind, schema_name, table_name, column_name, data_type,
                      nullable, default_value, ordinal, pk_position, row_estimate, seen_generation,
-                     first_seen_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                     first_seen_at, properties)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     source_id,
                     f.kind,
@@ -1395,7 +1444,8 @@ fn upsert_object(
                     f.pk_position,
                     f.row_estimate,
                     generation,
-                    now
+                    now,
+                    f.properties
                 ],
             )?;
         }
@@ -1691,6 +1741,7 @@ mod tests {
             nullable: true,
             default: None,
             ordinal,
+            properties: Default::default(),
         }
     }
 
@@ -1706,6 +1757,7 @@ mod tests {
                 .collect(),
             primary_key: vec!["id".into()],
             row_estimate: None,
+            properties: Default::default(),
         }
     }
 

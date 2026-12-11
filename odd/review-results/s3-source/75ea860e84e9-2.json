@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "a224aebb101cd875006685054631e0db7bec9fa1",
+    "head": "75ea860e84e907dcc6e1adba27630c8127f47334",
+    "diff_sha256": "49096cde3accd0f5eac12b07dd53549495216bf00256c097b21850466e282bc7",
+    "paths": [
+      "docs/playbook/works/s3-source/decisions.md",
+      "odd/review-results/s3-source/a224aebb101c-1.sweep.json",
+      "odd/review-results/s3-source/a224aebb101c-2.json",
+      "src/s3/config.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "a224aebb101cd875006685054631e0db7bec9fa1",
+      "head": "75ea860e84e907dcc6e1adba27630c8127f47334",
+      "diff_sha256": "49096cde3accd0f5eac12b07dd53549495216bf00256c097b21850466e282bc7"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/s3-source/decisions.md",
+        "odd/review-results/s3-source/a224aebb101c-1.sweep.json",
+        "odd/review-results/s3-source/a224aebb101c-2.json",
+        "src/s3/config.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/s3/config.rs:143-147",
+        "severity": "SUGGESTION",
+        "claim": "The new refusal checks whether an `endpoint` parameter is present (`custom = get(\"endpoint\").is_some()`), not whether the host is AWS. A URL that names the AWS endpoint explicitly, such as `s3://my.lake?endpoint=https://s3.eu-west-1.amazonaws.com&addressing=virtual&anonymous=true`, gets past the refusal. The connection then fails at TLS with a less helpful error than the one the refusal was meant to give. Decision s3-source-3 now says 'addressing=virtual for such a bucket on the AWS endpoint is refused', which holds only for the default endpoint, not for an explicitly given AWS endpoint. There is no security impact: rustls still rejects the certificate mismatch, so no request is sent unprotected.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/s3/config.rs @@ -138,10 +140,9 @@: condition changed from `endpoint.scheme() == \"https\"` to `!custom`",
+          "src/s3/config.rs:126 `let custom = get(\"endpoint\").is_some();`",
+          "diff hunk docs/playbook/works/s3-source/decisions.md line 9: 'on the AWS endpoint is refused'"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/963805169271/scratchpad/u1fix2.diff (all 4 changed paths)",
+      "Read /home/labdrian/schemacard-worktrees/review-75ea860e84e9/src/s3/config.rs lines 1-224",
+      "Prior F1 (decisions.md drift): fixed. s3-source-3 now describes path style for dotted buckets and the refusal of virtual addressing on the AWS endpoint, and this matches config.rs:139-147 for the default endpoint (see F1 for the explicit-endpoint gap).",
+      "Prior F2 (refusal on any https endpoint): fixed. The refusal now applies only when no endpoint parameter is given. A new test shows that a custom https endpoint with a dotted bucket and addressing=virtual gives https://acme.lake.store.example/. A new error case checks that the refusal also fires with a non-default region.",
+      "Prior F3 (raw '&' split): documented as a limit in the module doc and in decisions.md, as intended. Parsing is unchanged. A raw '#' is refused at config.rs:66, so the advice to write '#' as %23 matches the code.",
+      "The trailing '/' in the new virtual-hosted test expectation comes from Url serializing an empty path. bucket_url is unchanged, so this is not introduced.",
+      "The added review JSON and sweep files are records only; I found nothing in them that affects behavior.",
+      "Not run: cargo build, cargo test, cargo clippy (the reviewer contract forbids running anything)"
+    ]
+  }
+}

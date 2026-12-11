@@ -4,6 +4,8 @@
 
 pub mod client;
 pub mod config;
+pub mod csv;
+pub mod parquet;
 pub mod sigv4;
 
 pub use client::{ObjectInfo, S3Client};
