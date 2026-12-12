@@ -117,6 +117,28 @@ jobs:
           exit 1
       - run: cargo test --lib drivers::mysql -- --nocapture
 
+  # The DuckDB driver, behind the cargo feature `duckdb` that the release
+  # builds leave out: clippy and every test with the feature on. The engine
+  # is DuckDB's C++ compiled in the build (minutes); rust-cache keeps it.
+  duckdb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: duckdb
+      - run: cargo clippy --all-targets --features duckdb -- -D warnings
+      - run: cargo test --features duckdb
+      - name: The duckdb tests were built in
+        run: |
+          n=$(cargo test --features duckdb --lib -- --list | grep -c '^drivers::duckdb::')
+          echo "$n duckdb tests"
+          test "$n" -gt 0
+
   # The live S3 tests against MinIO, and the static musl build of the binary
   # with the S3 dependencies (as release.yml builds it). The MinIO image is
   # Chainguard's build, pinned by digest (MinIO RELEASE.2026-12-10): minio/minio

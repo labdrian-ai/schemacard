@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "48ffcf5f89f9be395ab27157c1fe9948b556d399",
+    "head": "c6d88901a082843f7b5d21e118d0ecd2b3f72587",
+    "diff_sha256": "e06a909ccc1b16e8e1adf39b41f74e52083ab45a04688e0b3feb442572e307f7",
+    "paths": [
+      "odd/review-results/duckdb-source/48ffcf5f89f9-1.sweep.json",
+      "odd/review-results/duckdb-source/48ffcf5f89f9-2.json",
+      "src/cli.rs",
+      "src/drivers/duckdb.rs",
+      "src/drivers/duckdb/tests.rs",
+      "src/drivers/mod.rs",
+      "tests/cli.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "48ffcf5f89f9be395ab27157c1fe9948b556d399",
+      "head": "c6d88901a082843f7b5d21e118d0ecd2b3f72587",
+      "diff_sha256": "e06a909ccc1b16e8e1adf39b41f74e52083ab45a04688e0b3feb442572e307f7"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "odd/review-results/duckdb-source/48ffcf5f89f9-1.sweep.json",
+        "odd/review-results/duckdb-source/48ffcf5f89f9-2.json",
+        "src/cli.rs",
+        "src/drivers/duckdb.rs",
+        "src/drivers/duckdb/tests.rs",
+        "src/drivers/mod.rs",
+        "tests/cli.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/duckdb.rs:88-101",
+        "severity": "WARNING",
+        "claim": "reason() looks for the new markers \" pid \", \"(pid \" and \" by user \" in the whole lower-cased message before it replaces the path. DuckDB quotes the file's path in its errors, and without_path() also passes introspection errors through reason(). So any DuckDB error is turned into the wrong message \"another process has the file open for writing\" when the path or the error text holds one of these markers. Two examples: a corrupt file or a newer storage version under /home/ana/exports by user/shop.duckdb, or under a folder such as '/data/Old PID logs/'. The real reason is then replaced by a false lock diagnosis, against decisions.md duckdb-source-8, which keeps DuckDB's text because it names the reason. Words that only contain 'pid' are not matched (\"rapid\" has no space before it), so the false match needs a space-separated 'pid' or 'by user'. Nothing leaks; the risk is a misleading error.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/duckdb.rs:88-101",
+          "src/drivers/duckdb.rs:108-110",
+          "src/drivers/duckdb/tests.rs:374-380",
+          "docs/playbook/works/duckdb-source/decisions.md:14"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/duckdb.rs:84-87",
+        "severity": "SUGGESTION",
+        "claim": "The doc comment says a lock message is reduced 'worded as DuckDB 2.0 does or otherwise'. The extra markers only catch a few other wordings. A message such as 'locked by /usr/bin/x, pid: 4242, user: someone' or 'pid=4242' matches no marker and would still show the program, PID and user after the path is replaced. The real DuckDB 2.0.1 message contains 'Could not set lock' and 'Conflicting lock', and the cross-process test covers it. So this is only an overstated guarantee about future wordings.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/duckdb.rs:90-96",
+          "src/drivers/duckdb/tests.rs:365-373"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/duckdb/tests.rs:330-341",
+        "severity": "SUGGESTION",
+        "claim": "When the 'the writer never started' assertion panics, the test drops `child` without kill() or wait(). Rust's Child drop does not end the process, so a slow child is left running. It can still write its .ready file inside a tempdir that is already being removed, then sit there for up to 60 s. There is no deadline before the .ready file is written: a child stuck in Connection::open would run with no time limit, though DuckDB's lock attempt fails fast, so this is unlikely. In the normal path the test cleans up (remove_file, then wait) before it asserts, and the exact-string assertion cannot pass if the lock details leak, so the test does prove the claim.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/duckdb/tests.rs:298-311",
+          "src/drivers/duckdb/tests.rs:330-345"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/993686191824/scratchpad/fix1.diff in full",
+      "Read src/drivers/duckdb.rs:1-130 in the worktree (checked_path, open_read_only, reason, without_path)",
+      "Read src/drivers/duckdb/tests.rs:1-60 and 212-381 (shop() drops its connection before returning, so the parent holds no lock; the rewritten path-refusal test now checks both fixed messages exactly for normalize_dsn and open_read_only; the cross-process helper and test)",
+      "Read src/drivers/mod.rs in full: available() defaults to Ok, NotBuilt refuses only under cfg(not(feature=\"duckdb\")), and the unit test now covers available()",
+      "Read src/cli.rs:740-800: driver.available() runs right after by_name, before the name check, opening the store, the key lookup and reading the DSN, including from stdin",
+      "Searched src for by_name/available/normalize_dsn: the only other caller of by_name is src/sync.rs:21. Read src/sync.rs:1-45: sync decrypts the stored DSN in memory, then introspect refuses for NotBuilt. It reads no user input and writes nothing before the refusal, so it does not need available()",
+      "Grepped tests/cli.rs: the new test at lines 121-123 is gated by cfg(not(feature = \"duckdb\")) and uses --dsn ' '. At base the empty-DSN check (src/cli.rs:775-777) would fail first, without '--features duckdb', so the test tells base and head apart",
+      "Grepped docs/playbook/works/duckdb-source spec.md and decisions.md for the lock and error-text requirements (spec.md:17,23,39; decisions.md:14)",
+      "The odd/review-results files are review records; checked only that they are well formed",
+      "Ran no commands (reviewer contract); I did not check the author's claims that the tests pass and that the mutation test fails"
+    ]
+  }
+}
