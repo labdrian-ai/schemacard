@@ -1,5 +1,5 @@
-//! Parsing, refusals and the TLS fallback rules, against a fake server.
-//! The live tests against MySQL and MariaDB are in `tests/mysql_live.rs`.
+//! Parsing, refusals and the TLS fallback rules, against a fake server;
+//! then the live tests against MySQL and MariaDB, at the end of this file.
 
 use super::*;
 
@@ -84,6 +84,10 @@ fn mistakes_are_refused_without_echoing_the_url() {
             "ssl-ca would be ignored",
         ),
         (
+            "mysql://u:SECRET@db/?ssl-mode=verify-ca&ssl-ca=system",
+            "allows only ssl-mode=verify-identity",
+        ),
+        (
             "mysql://u:SECRET@db/?ssl-mode=disabled&ssl-cert=%2Fc&ssl-key=%2Fk",
             "uses no TLS",
         ),
@@ -143,6 +147,26 @@ fn certificate_files_are_read_at_source_add() {
         std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     MysqlDriver.normalize_dsn(&with_key).unwrap();
+
+    // A key that does not belong to the certificate is refused at source add.
+    let other = rcgen::generate_simple_self_signed(vec!["other".into()]).unwrap();
+    let other_key = dir.path().join("other.key");
+    std::fs::write(&other_key, other.signing_key.serialize_pem()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&other_key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mismatched = format!(
+        "{dsn}&ssl-cert={}&ssl-key={}",
+        ca_file.display(),
+        other_key.display()
+    );
+    let message = refused(&mismatched);
+    assert!(
+        message.contains("do not form a usable client certificate"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -186,6 +210,23 @@ fn defaults_read_the_same_on_mysql_and_mariadb() {
     // An empty expression is not a generated column (MySQL fills the
     // column with '' for ordinary ones).
     assert_eq!(d(Some("0"), "", Some(""), false).as_deref(), Some("0"));
+}
+
+#[tokio::test]
+async fn a_command_past_its_limit_is_a_timeout_that_skips_the_rollback() {
+    let pending = std::future::pending::<Result<(), mysql_async::Error>>();
+    let err = timed_within(Duration::from_millis(10), pending)
+        .await
+        .unwrap_err();
+    assert!(err.is::<TimedOut>(), "{err:#}");
+    assert!(format!("{err}").contains("within 60s"), "{err}");
+    let failed = std::future::ready(Err::<(), _>(mysql_async::Error::Driver(
+        DriverError::ConnectionClosed,
+    )));
+    let err = timed_within(Duration::from_secs(1), failed)
+        .await
+        .unwrap_err();
+    assert!(!err.is::<TimedOut>(), "{err:#}");
 }
 
 /// What the fake server answers.
@@ -401,7 +442,7 @@ impl Shop {
                  );
                  CREATE VIEW {d}.big_orders AS SELECT * FROM {d}.orders WHERE total > 100;
                  CREATE USER '{user}'@'%' IDENTIFIED BY '{READER_PASSWORD}';
-                 GRANT SELECT, SHOW VIEW ON {d}.* TO '{user}'@'%';"
+                 GRANT SELECT ON {d}.* TO '{user}'@'%';"
             ))
             .await
             .unwrap();

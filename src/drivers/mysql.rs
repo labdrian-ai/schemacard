@@ -21,8 +21,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use mysql_async::prelude::Queryable;
 use mysql_async::{ClientIdentity, Conn, DriverError, OptsBuilder, Row, SslOpts};
+use rustls::pki_types::PrivateKeyDer;
+use rustls::pki_types::pem::PemObject;
 
-use super::postgres_tls::{absolute, load_certificates, load_key};
+use super::postgres_tls::{absolute, load_certificates, read_certificate_file, read_key_file};
 use super::{BoxFuture, Driver};
 use crate::model::{Column, ForeignKey, Properties, Snapshot, Table, TableKind};
 
@@ -46,8 +48,12 @@ impl Driver for MysqlDriver {
             let target = parse(dsn)?;
             let mut conn = connect(&target).await?;
             let result = introspect(&mut conn, target.database.as_deref()).await;
-            // The connection is closed either way; only a read error counts.
-            let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
+            // After a clean read, a polite goodbye; after an error (a
+            // timeout above all) the connection is just dropped, which
+            // closes its socket without waiting for the server.
+            if result.is_ok() {
+                let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
+            }
             result
         })
     }
@@ -243,6 +249,11 @@ fn parse(dsn: &str) -> Result<Target> {
             "ssl-mode={} needs ssl-ca: a PEM file of CA certificates, or system",
             mode.name()
         ),
+        // Any public CA signs certificates for anyone's names: without the
+        // host-name check, the system roots would let any of them through.
+        Mode::VerifyCa if ca == Some(Ca::System) => {
+            bail!("ssl-ca=system allows only ssl-mode=verify-identity")
+        }
         _ => {}
     }
     if mode != Mode::Disabled && rustls::pki_types::ServerName::try_from(host.as_str()).is_err() {
@@ -292,17 +303,33 @@ fn ssl_opts(tls: &Tls) -> Result<Option<SslOpts>> {
         }
     };
     if let Some((cert, key)) = &tls.client {
-        load_certificates("ssl-cert", cert)?;
-        load_key("ssl-key", key)?;
-        let read = |option: &str, path: &PathBuf| {
-            std::fs::read(path).map_err(|_| anyhow!("cannot read {option}: not a readable file"))
-        };
-        opts = opts.with_client_identity(Some(ClientIdentity::new(
-            read("ssl-cert", cert)?.into(),
-            read("ssl-key", key)?.into(),
-        )));
+        // Each file is read once; the bytes checked are the bytes sent.
+        let (cert_pem, chain) = read_certificate_file("ssl-cert", cert)?;
+        let key_pem = read_key_file("ssl-key", key)?;
+        let private_key = PrivateKeyDer::from_pem_slice(&key_pem)
+            .map_err(|_| anyhow!("cannot read ssl-key: not a readable PEM private key file"))?;
+        check_client_pair(chain, private_key)?;
+        opts =
+            opts.with_client_identity(Some(ClientIdentity::new(cert_pem.into(), key_pem.into())));
     }
     Ok(Some(opts))
+}
+
+/// Refuses a certificate and key that do not belong together or that
+/// rustls cannot use, as the PostgreSQL driver does at `source add`.
+fn check_client_pair(
+    chain: Vec<rustls::pki_types::CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<()> {
+    let unusable = || anyhow!("ssl-cert and ssl-key do not form a usable client certificate");
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| unusable())?
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_client_auth_cert(chain, key)
+        .map_err(|_| unusable())?;
+    Ok(())
 }
 
 /// mysql_async's rustls connector builds its configuration with the
@@ -378,34 +405,63 @@ fn is_tls_failure(e: &mysql_async::Error) -> bool {
     }
 }
 
+/// A command that passed [`QUERY_TIMEOUT`]. Its answer may still be on the
+/// way, so the connection is unusable: it is dropped, which closes it.
+#[derive(Debug)]
+struct TimedOut;
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the server did not answer a catalog query within {}s",
+            QUERY_TIMEOUT.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for TimedOut {}
+
+/// Runs one command with the time limit.
+async fn timed<T>(
+    command: impl std::future::Future<Output = Result<T, mysql_async::Error>>,
+) -> Result<T> {
+    timed_within(QUERY_TIMEOUT, command).await
+}
+
+async fn timed_within<T>(
+    limit: Duration,
+    command: impl std::future::Future<Output = Result<T, mysql_async::Error>>,
+) -> Result<T> {
+    match tokio::time::timeout(limit, command).await {
+        Ok(result) => result.map_err(|e| anyhow!("reading information_schema: {e}")),
+        Err(_) => Err(anyhow::Error::new(TimedOut)),
+    }
+}
+
 /// Runs one catalog query with the time limit.
 async fn rows(conn: &mut Conn, sql: &str, schema: Option<&str>) -> Result<Vec<Row>> {
-    let query = async {
-        match schema {
-            Some(schema) => conn.exec(sql, (schema,)).await,
-            None => conn.query(sql).await,
-        }
-    };
-    tokio::time::timeout(QUERY_TIMEOUT, query)
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "a catalog query took longer than {}s",
-                QUERY_TIMEOUT.as_secs()
-            )
-        })?
-        .map_err(|e| anyhow!("reading information_schema: {e}"))
+    match schema {
+        Some(schema) => timed(conn.exec(sql, (schema,))).await,
+        None => timed(conn.query(sql)).await,
+    }
 }
 
 /// Reads the structure inside one read-only transaction. When reading
 /// fails, that error is the one returned; a failed rollback after it is
-/// only logged.
+/// only logged. After a timeout nothing more is sent: the caller drops the
+/// connection, and the server ends the transaction when it sees it closed.
 async fn introspect(conn: &mut Conn, database: Option<&str>) -> Result<Snapshot> {
-    conn.query_drop("START TRANSACTION READ ONLY")
+    timed(conn.query_drop("START TRANSACTION READ ONLY"))
         .await
         .context("cannot open a read-only transaction")?;
     let result = read_catalog(conn, database).await;
-    let rollback = conn.query_drop("ROLLBACK").await;
+    if let Err(e) = &result
+        && e.is::<TimedOut>()
+    {
+        return result;
+    }
+    let rollback = timed(conn.query_drop("ROLLBACK")).await;
     match (result, rollback) {
         (Ok(snapshot), Ok(())) => Ok(snapshot),
         (Ok(_), Err(e)) => Err(anyhow!("ending the catalog transaction: {e}")),
@@ -566,38 +622,33 @@ async fn read_catalog(conn: &mut Conn, database: Option<&str>) -> Result<Snapsho
     }
 
     // One row per key column, in key order; a foreign key's referenced
-    // column is on the same row as the column that refers to it.
+    // column is on the same row as the column that refers to it. Only
+    // KEY_COLUMN_USAGE is read: MariaDB shows a user with only SELECT no
+    // rows in TABLE_CONSTRAINTS. A primary key is always named PRIMARY, and
+    // only a foreign key has a referenced table; unique keys are left out.
     let keys_sql = format!(
-        "SELECT k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, c.CONSTRAINT_TYPE,
-                k.COLUMN_NAME, k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME,
-                k.REFERENCED_COLUMN_NAME
-         FROM information_schema.KEY_COLUMN_USAGE k
-         JOIN information_schema.TABLE_CONSTRAINTS c
-           ON c.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND c.TABLE_SCHEMA = k.TABLE_SCHEMA
-          AND c.TABLE_NAME = k.TABLE_NAME AND c.CONSTRAINT_NAME = k.CONSTRAINT_NAME
-         WHERE {} AND c.CONSTRAINT_TYPE IN ('PRIMARY KEY', 'FOREIGN KEY')
-         ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
-        schema_filter("k.TABLE_SCHEMA", database)
+        "SELECT TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME,
+                REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+         FROM information_schema.KEY_COLUMN_USAGE
+         WHERE {} AND (CONSTRAINT_NAME = 'PRIMARY' OR REFERENCED_TABLE_NAME IS NOT NULL)
+         ORDER BY TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION",
+        schema_filter("TABLE_SCHEMA", database)
     );
     let mut foreign_keys: Vec<ForeignKey> = Vec::new();
     for row in rows(conn, &keys_sql, database).await? {
-        let (Some(schema), Some(table), Some(name), Some(kind), Some(column)) = (
-            text(&row, 0),
-            text(&row, 1),
-            text(&row, 2),
-            text(&row, 3),
-            text(&row, 4),
-        ) else {
+        let (Some(schema), Some(table), Some(name), Some(column)) =
+            (text(&row, 0), text(&row, 1), text(&row, 2), text(&row, 3))
+        else {
             continue;
         };
-        if kind == "PRIMARY KEY" {
+        let (to_schema, to_table, to_column) = (text(&row, 4), text(&row, 5), text(&row, 6));
+        if to_table.is_none() {
             if let Some(i) = position(&schema, &table) {
                 tables[i].primary_key.push(column);
             }
             continue;
         }
-        let (Some(to_schema), Some(to_table), Some(to_column)) =
-            (text(&row, 5), text(&row, 6), text(&row, 7))
+        let (Some(to_schema), Some(to_table), Some(to_column)) = (to_schema, to_table, to_column)
         else {
             continue;
         };

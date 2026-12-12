@@ -504,21 +504,55 @@ pub(crate) fn load_certificates(option: &str, path: &Path) -> Result<Vec<Certifi
 /// that no other user can read: no group or other permission bits (so 0600
 /// or 0700), except group read when root owns it (0640).
 pub(crate) fn load_key(option: &str, path: &Path) -> Result<PrivateKeyDer<'static>> {
-    let meta = std::fs::metadata(path)
-        .map_err(|_| anyhow!("cannot read {option}: not a readable file"))?;
-    if !meta.is_file() {
-        bail!("cannot read {option}: not a regular file");
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let allowed = if meta.uid() == 0 { 0o740 } else { 0o700 };
-        if meta.mode() & 0o777 & !allowed != 0 {
-            bail!("{option} can be read by other users; make it 0600 (or 0640 owned by root)");
-        }
-    }
-    PrivateKeyDer::from_pem_file(path)
+    let pem = read_key_file(option, path)?;
+    PrivateKeyDer::from_pem_slice(&pem)
         .map_err(|_| anyhow!("cannot read {option}: not a readable PEM private key file"))
+}
+
+/// The bytes of a private key file, under the rules of [`load_key`]. The
+/// permissions are checked on the open file the bytes are read from, so a
+/// file swapped after the check is not read; the path is checked first
+/// only so that a FIFO or device is never opened.
+pub(crate) fn read_key_file(option: &str, path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let unreadable = || anyhow!("cannot read {option}: not a readable file");
+    let check = |meta: &std::fs::Metadata| -> Result<()> {
+        if !meta.is_file() {
+            bail!("cannot read {option}: not a regular file");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let allowed = if meta.uid() == 0 { 0o740 } else { 0o700 };
+            if meta.mode() & 0o777 & !allowed != 0 {
+                bail!("{option} can be read by other users; make it 0600 (or 0640 owned by root)");
+            }
+        }
+        Ok(())
+    };
+    check(&std::fs::metadata(path).map_err(|_| unreadable())?)?;
+    let mut file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    check(&file.metadata().map_err(|_| unreadable())?)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| unreadable())?;
+    Ok(bytes)
+}
+
+/// Reads a PEM certificate file once: the bytes and the certificates they
+/// hold.
+pub(crate) fn read_certificate_file(
+    option: &str,
+    path: &Path,
+) -> Result<(Vec<u8>, Vec<CertificateDer<'static>>)> {
+    let unreadable = || anyhow!("cannot read {option}: not a readable PEM certificate file");
+    let bytes = std::fs::read(path).map_err(|_| unreadable())?;
+    let certificates = CertificateDer::pem_slice_iter(&bytes)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| unreadable())?;
+    if certificates.is_empty() {
+        return Err(unreadable());
+    }
+    Ok((bytes, certificates))
 }
 
 /// `prefer`, and `require` without `sslrootcert`: the connection is

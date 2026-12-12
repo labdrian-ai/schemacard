@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "3a69db3de95ec85e6b2a044be66f6939d050fb13",
+    "head": "27b4620b2deaf427649d2df58d7efcc7246578d4",
+    "diff_sha256": "427beeea9390a76870d54e9d9f9b9821e0caa61809fa2544dea4db3f4e3ef31c",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/mysql-source/decisions.md",
+      "docs/playbook/works/mysql-source/spec.md",
+      "odd/review-results/mysql-source/3a69db3de95e-1.sweep.json",
+      "odd/review-results/mysql-source/3a69db3de95e-2.exempt.json",
+      "src/drivers/mod.rs",
+      "src/drivers/mysql.rs",
+      "src/drivers/mysql/tests.rs",
+      "src/drivers/postgres_tls.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "3a69db3de95ec85e6b2a044be66f6939d050fb13",
+      "head": "27b4620b2deaf427649d2df58d7efcc7246578d4",
+      "diff_sha256": "427beeea9390a76870d54e9d9f9b9821e0caa61809fa2544dea4db3f4e3ef31c"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/README.md",
+        "docs/playbook/works/mysql-source/decisions.md",
+        "docs/playbook/works/mysql-source/spec.md",
+        "odd/review-results/mysql-source/3a69db3de95e-1.sweep.json",
+        "odd/review-results/mysql-source/3a69db3de95e-2.exempt.json",
+        "src/drivers/mod.rs",
+        "src/drivers/mysql.rs",
+        "src/drivers/mysql/tests.rs",
+        "src/drivers/postgres_tls.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/mysql.rs:403-418",
+        "severity": "WARNING",
+        "claim": "The 60 s query limit is not enforced from start to finish, and the connection is not dropped when the limit passes, which decision mysql-source-6 requires. After rows() times out, introspect() still sends ROLLBACK on the same Conn, and that ROLLBACK has no timeout. The cancelled query's response or rows are still unread on the stream. mysql_async's routine() (conn/mod.rs:439-458) leaves `disconnected = true` but keeps the stream. The next command writes ROLLBACK and then reads the old query's result, or drops it through drop_result. So the sync waits, with no limit, until the server finishes the slow catalog query. START TRANSACTION READ ONLY (line 404) also has no limit. The 5 s timeout around disconnect() at line 239 starts only after ROLLBACK returns.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/mysql.rs:382-398 (timeout only around the query future)",
+          "src/drivers/mysql.rs:408 (ROLLBACK without timeout after a timed-out query)",
+          "/home/labdrian/.cargo/git/checkouts/mysql_async-2d1efcd876018984/0b8442e/src/conn/mod.rs:439-458",
+          "/home/labdrian/.cargo/git/checkouts/mysql_async-2d1efcd876018984/0b8442e/src/conn/mod.rs:1257-1287",
+          "docs/playbook/works/mysql-source/decisions.md:12"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/mysql.rs:232-247",
+        "severity": "WARNING",
+        "claim": "The driver accepts `ssl-mode=verify-ca&ssl-ca=system`. ssl_opts (lines 271-292) then trusts every root certificate of the operating system and skips the host-name check. Any publicly trusted certificate for any domain is therefore accepted, so anyone who can obtain such a certificate can intercept the connection. The password is then exposed: caching_sha2 full authentication sends the password in cleartext inside TLS. Decision mysql-source-10 rejected sqlx 0.9.1 for exactly this reason. The PostgreSQL driver refuses the same combination ('sslrootcert=system needs sslmode=verify-full', postgres_tls.rs:388-390), and mysql-source-4 says to work 'as for PostgreSQL'.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/mysql.rs:217-221",
+          "src/drivers/mysql.rs:271-292",
+          "src/drivers/postgres_tls.rs:388-390",
+          "docs/playbook/works/mysql-source/decisions.md:15",
+          "/home/labdrian/.cargo/git/checkouts/mysql_async-2d1efcd876018984/0b8442e/src/io/tls/rustls_io.rs:181-197"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/mysql.rs:294-304",
+        "severity": "SUGGESTION",
+        "claim": "normalize_dsn checks the ssl-cert file and the ssl-key file one at a time, but not whether they form a usable pair. A mismatched or unsupported certificate and key pass `source add` and fail only at the first sync. The PostgreSQL loader checks the pair at source add through with_client_auth_cert ('sslcert and sslkey do not form a usable client certificate'), and mysql-source-4 says mistakes show at source add. The key file is also read twice: once by load_key and once by std::fs::read. The permission check and the bytes that are used come from separate reads of the file.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:445-450 (diff hunk @@ -445)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/mysql/tests.rs:1-2",
+        "severity": "SUGGESTION",
+        "claim": "The module doc says the live tests are in `tests/mysql_live.rs`, but they are in this file, as spec.md now states. A reader looking for the live tests is sent to a file that does not exist.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "docs/playbook/works/mysql-source/spec.md:41"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the whole diff at /tmp/claude-1000/s/017682723427/scratchpad/u1.diff (1564 lines; Cargo.lock not included)",
+      "Read worktree src/drivers/mysql.rs:215-244 and 380-419 to map diff lines to file lines (file line = diff line - 189)",
+      "Grepped worktree Cargo.lock for rustls/ring/aws-lc-rs/mysql_async/webpki-roots, and Cargo.toml for the rustls and reqwest features",
+      "Read worktree src/cli.rs:745-794 (source add calls normalize_dsn and stores driver.name()) and src/drivers/postgres.rs:25-94 and 250-400 (contract and Snapshot shape)",
+      "Read worktree src/drivers/postgres_tls.rs:360-430 (resolve: the PostgreSQL rules for system roots; absolute)",
+      "Read docs/playbook/works/mysql-source/decisions.md in full",
+      "mysql_async 0b8442e: rustls_io.rs in full (the built-in roots are added only when disable_built_in_roots is false; name mismatches are skipped by error variant); conn/mod.rs:420-480, 560-900, 1000-1300 (NoClientSslFlagFromServer before any login, prefer_socket gates the socket lookup, the cleartext plugin is off by default, routine() and drop_result); opts/rustls_opts.rs ClientIdentity; Cargo.toml features (default-rustls = aws-lc-rs)",
+      "Checked that nothing reaches mysql_async's own URL parser: OptsBuilder is built only from parsed host, port, user and password; db_name is never set",
+      "Checked that the PostgreSQL messages from load_key and load_certificates are unchanged (option 'sslkey' and 'sslcert' passed explicitly)",
+      "No command was run (review is read-only); no test was executed"
+    ]
+  }
+}
