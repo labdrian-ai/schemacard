@@ -24,19 +24,57 @@ const MAX_ERROR_BYTES: usize = 64 << 10;
 pub const STATEMENT_TIMEOUT_SECS: u64 = 60;
 /// How long a statement still running is polled for.
 const POLL_FOR: Duration = Duration::from_secs(90);
+/// The most result partitions read for one statement.
+const MAX_PARTITIONS: usize = 1_000;
 
 const TOKEN_TYPE: HeaderName = HeaderName::from_static("x-snowflake-authorization-token-type");
 
-/// Allows only one `SELECT`, `SHOW` or `DESCRIBE` statement: the first word
-/// must be one of them and the text holds no `;`.
+/// Allows only one plain `SELECT`, `SHOW` or `DESCRIBE` statement: the first
+/// word must be one of them and, outside quoted identifiers and string
+/// literals, the text holds no `;` (a second statement), no parenthesis (so
+/// no function call, such as a `SYSTEM$` function, and no subquery), no `$`,
+/// no comment and no `->>` (Snowflake's flow operator, which chains
+/// statements). Every quote must be closed. The driver's statements need
+/// nothing more.
 pub fn read_only(statement: &str) -> Result<()> {
+    let refused =
+        || anyhow!("refused to send a statement that is not one plain SELECT, SHOW or DESCRIBE");
     let first = statement
         .split_whitespace()
         .next()
         .unwrap_or_default()
         .to_ascii_uppercase();
-    if !matches!(first.as_str(), "SELECT" | "SHOW" | "DESCRIBE") || statement.contains(';') {
-        bail!("refused to send a statement that is not one SELECT, SHOW or DESCRIBE");
+    if !matches!(first.as_str(), "SELECT" | "SHOW" | "DESCRIBE") {
+        return Err(refused());
+    }
+    let mut chars = statement.chars().peekable();
+    let mut inside: Option<char> = None;
+    while let Some(c) = chars.next() {
+        match inside {
+            Some(q) if c == q => {
+                // A doubled quote stays inside.
+                if chars.peek() == Some(&q) {
+                    chars.next();
+                } else {
+                    inside = None;
+                }
+            }
+            // A backslash escapes the next character in a string literal.
+            Some('\'') if c == '\\' => {
+                chars.next();
+            }
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' => inside = Some(c),
+                ';' | '(' | ')' | '$' => return Err(refused()),
+                '-' if matches!(chars.peek(), Some('-' | '>')) => return Err(refused()),
+                '/' if chars.peek() == Some(&'*') => return Err(refused()),
+                _ => {}
+            },
+        }
+    }
+    if inside.is_some() {
+        return Err(refused());
     }
     Ok(())
 }
@@ -66,12 +104,12 @@ impl Rows {
 pub struct SnowflakeClient {
     http: reqwest::Client,
     cfg: SnowflakeConfig,
-    bearer: HeaderValue,
     token_type: HeaderValue,
 }
 
 impl SnowflakeClient {
-    /// Builds the client; for a key it signs the JWT (no request is sent).
+    /// Builds the client and checks that its credentials make a header (no
+    /// request is sent).
     pub fn new(cfg: SnowflakeConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
             .https_only(!cfg.plain_http)
@@ -84,25 +122,36 @@ impl SnowflakeClient {
             .no_proxy()
             .build()
             .map_err(|_| anyhow!("the HTTPS client for Snowflake cannot be set up"))?;
-        let (token, kind) = match &cfg.auth {
-            Auth::Token(t) => (t.clone(), "PROGRAMMATIC_ACCESS_TOKEN"),
+        let kind = match &cfg.auth {
+            Auth::Token(_) => "PROGRAMMATIC_ACCESS_TOKEN",
+            Auth::Key(_) => "KEYPAIR_JWT",
+        };
+        let client = Self {
+            http,
+            cfg,
+            token_type: HeaderValue::from_static(kind),
+        };
+        client.bearer()?;
+        Ok(client)
+    }
+
+    /// The `Authorization` value: the token, or a JWT signed now, so a long
+    /// sync never sends an expired one.
+    fn bearer(&self) -> Result<HeaderValue> {
+        let token = match &self.cfg.auth {
+            Auth::Token(t) => t.clone(),
             Auth::Key(key) => {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_err(|_| anyhow!("the system clock is before 1970"))?
                     .as_secs();
-                (auth::jwt(&cfg, key, now)?, "KEYPAIR_JWT")
+                auth::jwt(&self.cfg, key, now)?
             }
         };
         let mut bearer = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| anyhow!("the token holds characters a header cannot carry"))?;
         bearer.set_sensitive(true);
-        Ok(Self {
-            http,
-            cfg,
-            bearer,
-            token_type: HeaderValue::from_static(kind),
-        })
+        Ok(bearer)
     }
 
     pub fn config(&self) -> &SnowflakeConfig {
@@ -135,9 +184,14 @@ impl SnowflakeClient {
         if let Some(r) = &self.cfg.role {
             body["role"] = json!(r);
         }
+        // Asynchronous: Snowflake answers 202 at once, so a statement of any
+        // length is polled within POLL_FOR rather than outlasting the 30 s
+        // request timeout.
+        let mut url = self.url(&[])?;
+        url.query_pairs_mut().append_pair("async", "true");
         let request = self
             .http
-            .post(self.url(&[])?)
+            .post(url)
             .json(&body)
             .header(ACCEPT, HeaderValue::from_static("application/json"));
         let (mut status, mut answer) = self.send(request, what).await?;
@@ -173,6 +227,9 @@ impl SnowflakeClient {
             Some(Value::Array(p)) => p.len().max(1),
             _ => 1,
         };
+        if partitions > MAX_PARTITIONS {
+            bail!("Snowflake's result for {what} has more than {MAX_PARTITIONS} partitions");
+        }
         let mut rows = Rows {
             columns,
             data: Vec::new(),
@@ -212,7 +269,7 @@ impl SnowflakeClient {
         what: &str,
     ) -> Result<(StatusCode, Value)> {
         let mut resp = request
-            .header(AUTHORIZATION, self.bearer.clone())
+            .header(AUTHORIZATION, self.bearer()?)
             .header(TOKEN_TYPE, self.token_type.clone())
             .send()
             .await
@@ -466,6 +523,10 @@ pub mod tests {
             "  show primary keys in database \"SHOP\"",
             "DESCRIBE TABLE t",
             "SELECT 'a' FROM \"x\"\"y\".INFORMATION_SCHEMA.TABLES",
+            // Inside quotes, any character is a name or a value.
+            "SHOW PRIMARY KEYS IN DATABASE \"SALES;2025 (old) $x -- /*\"",
+            "SELECT A FROM T WHERE B <> 'it''s; (x) ->> $y' AND C = 'a\\'; b'",
+            "SELECT -1, 2-1",
         ] {
             read_only(ok).unwrap();
         }
@@ -476,6 +537,16 @@ pub mod tests {
             "WITH x AS (DELETE FROM t) SELECT 1",
             "",
             "DESC TABLE t",
+            "SELECT SYSTEM$CANCEL_ALL_QUERIES(1)",
+            "SELECT SYSTEM$ABORT_SESSION 1",
+            "SELECT * FROM TABLE(f())",
+            "SHOW TABLES ->> DELETE FROM t",
+            "SELECT 1 -- x",
+            "SELECT /* x */ 1",
+            "SELECT 'open",
+            "SELECT \"open",
+            "SELECT 'a\\' ; DROP TABLE t",
+            "SELECT '' ; DROP TABLE t",
         ] {
             assert!(read_only(refused).is_err(), "{refused}");
         }
@@ -510,7 +581,7 @@ pub mod tests {
         let (method, target, headers, body) = &hits[0];
         assert_eq!(
             (method, target.as_str()),
-            (&Method::POST, "/api/v2/statements")
+            (&Method::POST, "/api/v2/statements?async=true")
         );
         assert!(
             headers["authorization"]
@@ -599,7 +670,7 @@ pub mod tests {
         assert_eq!(
             targets,
             [
-                "/api/v2/statements",
+                "/api/v2/statements?async=true",
                 "/api/v2/statements/01b2-0002",
                 "/api/v2/statements/01b2-0002",
                 "/api/v2/statements/01b2-0002?partition=1",
@@ -634,6 +705,16 @@ pub mod tests {
                 "SELECT garbled" => return (StatusCode::OK, "<html>").into_response(),
                 "SELECT nocolumns" => return json_answer(StatusCode::OK, json!({"data": []})),
                 "SELECT short" => return result(&["A", "B"], json!([["only one"]])),
+                "SELECT parts" => {
+                    return json_answer(
+                        StatusCode::OK,
+                        json!({
+                            "resultSetMetaData": {"rowType": [{"name": "A"}], "partitionInfo": vec![json!({}); 1001]},
+                            "data": [],
+                            "statementHandle": "01b2-0003",
+                        }),
+                    );
+                }
                 _ => (500, json!({"message": "Internal error"})),
             };
             json_answer(StatusCode::from_u16(status).unwrap(), body)
@@ -666,6 +747,7 @@ pub mod tests {
             ("SELECT garbled", "not the JSON expected"),
             ("SELECT nocolumns", "has no columns"),
             ("SELECT short", "another number of values than columns"),
+            ("SELECT parts", "has more than 1000 partitions"),
             (
                 "SELECT other",
                 "Snowflake refused the request for the tables of database SHOP (HTTP 500): Internal error",

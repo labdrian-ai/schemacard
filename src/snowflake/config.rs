@@ -218,13 +218,18 @@ impl SnowflakeConfig {
     }
 
     /// The account as the JWT names it: upper case, without a locator's
-    /// region (cut at the first '.', unless the identifier holds `.global`).
+    /// region: cut at the first '.', or, for a `.global` identifier (account
+    /// replication), at the first '-', as Snowflake's JWT sample does.
     pub fn jwt_account(&self) -> String {
         let account = self.account.to_ascii_uppercase();
-        if account.contains(".GLOBAL") {
-            account
+        let cut = if account.contains(".GLOBAL") {
+            '-'
         } else {
-            account.split('.').next().unwrap_or_default().to_string()
+            '.'
+        };
+        match account.find(cut) {
+            Some(i) if i > 0 => account[..i].to_string(),
+            _ => account,
         }
     }
 }
@@ -380,8 +385,9 @@ pub mod tests {
 
         let org = SnowflakeConfig::parse("snowflake://Acme-Shop?user=u&token=t").unwrap();
         assert_eq!(org.jwt_account(), "ACME-SHOP");
-        let global = SnowflakeConfig::parse("snowflake://acme-shop.global?user=u&token=t").unwrap();
-        assert_eq!(global.jwt_account(), "ACME-SHOP.GLOBAL");
+        let global =
+            SnowflakeConfig::parse("snowflake://xy12345-abcdef.global?user=u&token=t").unwrap();
+        assert_eq!(global.jwt_account(), "XY12345");
     }
 
     #[test]

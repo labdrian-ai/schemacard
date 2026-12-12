@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "cdd268ac2ca795502720de8e8374b4317de79dad",
+    "head": "56261898975bf777bebbd939dc1ee0d8a569a8d2",
+    "diff_sha256": "6abcdf9880f25652c5ada4240260c503455b654b3b6a80f4f9aeba051158195d",
+    "paths": [
+      "odd/review-results/snowflake-source/cdd268ac2ca7-1.sweep.json",
+      "odd/review-results/snowflake-source/cdd268ac2ca7-2.exempt.json",
+      "src/bigquery/config.rs",
+      "src/lib.rs",
+      "src/snowflake/auth.rs",
+      "src/snowflake/client.rs",
+      "src/snowflake/config.rs",
+      "src/snowflake/mod.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "cdd268ac2ca795502720de8e8374b4317de79dad",
+      "head": "56261898975bf777bebbd939dc1ee0d8a569a8d2",
+      "diff_sha256": "6abcdf9880f25652c5ada4240260c503455b654b3b6a80f4f9aeba051158195d"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "odd/review-results/snowflake-source/cdd268ac2ca7-1.sweep.json",
+        "odd/review-results/snowflake-source/cdd268ac2ca7-2.exempt.json",
+        "src/bigquery/config.rs",
+        "src/lib.rs",
+        "src/snowflake/auth.rs",
+        "src/snowflake/client.rs",
+        "src/snowflake/config.rs",
+        "src/snowflake/mod.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/snowflake/client.rs:79-80",
+        "severity": "WARNING",
+        "claim": "The 30 s per-request timeout is shorter than the time the SQL API waits before it answers a POST with 202. The SQL API is documented to hold a synchronous POST for about 45 s before it returns 202 with a handle. A statement that runs for 30 to 60 s (within the 60 s `timeout` that is sent) therefore fails with 'Snowflake at ... did not answer within 30 s' and the 202 polling loop (client.rs:146-158) never runs for it. The statement also keeps running on the warehouse with no cancel. Failing scenario: an INFORMATION_SCHEMA.COLUMNS query on a large database that takes 40 s fails the sync, although decision snowflake-source-6 promises a 60 s statement limit and 90 s of polling. Fix: send the POST with `async=true` (or set a request timeout above the server's synchronous wait) so that every statement goes through the bounded polling.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/snowflake/client.rs:79-80 sets .timeout(30 s)",
+          "src/snowflake/client.rs:129-131 sends timeout 60 in the body",
+          "src/snowflake/client.rs:143-158: polling starts only after the POST returns 202",
+          "docs/playbook/works/snowflake-source/decisions.md:12 (snowflake-source-6)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/snowflake/config.rs:223-230",
+        "severity": "WARNING",
+        "claim": "jwt_account() keeps the whole identifier when it holds '.global' (the test expects 'ACME-SHOP.GLOBAL'). Snowflake's JWT sample for the SQL API (prepare_account_name_for_jwt) instead cuts a '.global' identifier at its first '-'. So for an account written as `xy12345-abcdef.global`, iss and sub would name 'XY12345-ABCDEF.GLOBAL' and not 'XY12345', and Snowflake would refuse the token with 401 (390144 JWT token is invalid). Decision snowflake-source-3 says the rule is 'as Snowflake's sample does', but the sample does not keep a .global identifier whole. This was recalled, not checked here: no documentation was fetched.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/snowflake/config.rs:223-230",
+          "src/snowflake/config.rs:384-385 test asserts ACME-SHOP.GLOBAL",
+          "docs/playbook/works/snowflake-source/decisions.md:9 (snowflake-source-3)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/snowflake/client.rs:32-42",
+        "severity": "WARNING",
+        "claim": "read_only() only checks the first whitespace-separated word and the absence of ';', but its doc comment and the module doc say it 'allows only one SELECT, SHOW or DESCRIBE statement'. Text that passes it can still have side effects: (a) a SELECT that calls a system function with side effects, such as `SELECT SYSTEM$CANCEL_ALL_QUERIES(<session>)` or `SELECT SYSTEM$ABORT_SESSION(<id>)`, or an external function; (b) a chain written with the flow operator, `SHOW TABLES ->> <second statement>`, which holds no ';' and may count as one statement under MULTI_STATEMENT_COUNT=1. Whether Snowflake accepts DML after ->> was not verified. Today the driver's statements are fixed text with quoted database names (decision snowflake-source-4), so no input reaching this was shown. The role remains the real boundary, as that decision states. The guard could also refuse '->>' and 'SYSTEM$', or the doc comment could stop claiming more than the check does.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/snowflake/client.rs:32-42",
+          "docs/playbook/works/snowflake-source/decisions.md:10 (snowflake-source-4)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/snowflake/client.rs:38",
+        "severity": "WARNING",
+        "claim": "The guard refuses any statement whose text contains ';' anywhere, including inside a quoted identifier made by quote(). Snowflake allows ';' in a double-quoted database name, so a database created as \"SALES;2025\" makes every statement that names it (decision snowflake-source-4 puts database names in statements as quoted identifiers) fail with 'refused to send a statement that is not one SELECT, SHOW or DESCRIBE'. Under snowflake-source-6 ('a failed statement fails the sync'), the whole source then cannot be synced unless databases= leaves that database out, and the message gives the wrong reason.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/snowflake/client.rs:38 `|| statement.contains(';')`",
+          "src/snowflake/client.rs:45-47 quote() keeps ';'",
+          "docs/playbook/works/snowflake-source/decisions.md:12 (snowflake-source-6)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/snowflake/client.rs:87-96",
+        "severity": "WARNING",
+        "claim": "The JWT is signed once, in SnowflakeClient::new, with exp = iat + 3600 (auth.rs:12), and is never renewed. A sync that uses one client for more than an hour gets HTTP 401 from that point and fails. Each statement can take up to about 2.5 min (a 30 s POST, then 90 s of polling, then partition GETs at 30 s each), and per-database introspection sends several statements, so an account with many databases can pass one hour. The resulting error ('refused the credentials ... check the user, the key') points at the wrong cause. Fix: re-sign when the token is close to exp, or sign per request.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/snowflake/client.rs:87-96",
+          "src/snowflake/auth.rs:12",
+          "src/snowflake/auth.rs:21-22"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/snowflake/client.rs:172-203",
+        "severity": "SUGGESTION",
+        "claim": "The number of partitions comes from the server's partitionInfo array with no upper bound and no overall deadline. Partitions with empty or null data do not count toward max_rows. An answer of up to 32 MiB whose partitionInfo holds millions of `{}` entries makes the client send millions of sequential GETs, each with its own 30 s timeout. Only a faulty or hostile endpoint triggers this: an `endpoint=` that the URL names, or a host reached through the default name. A cap on the partition count, or a deadline for the whole query, would bound it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/snowflake/client.rs:172-175",
+          "src/snowflake/client.rs:186-203",
+          "src/snowflake/client.rs:282-288 add_rows returns early on missing data"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full candidate diff /tmp/claude-1000/s/993686191824/scratchpad/sf-u1.diff: all 8 changed paths, including the new src/snowflake/{auth,client,config,mod}.rs and the visibility changes in src/bigquery/config.rs",
+      "Read the helpers that were reused, in the worktree: bigquery key_json, read_key_file and parse_endpoint (rejects userinfo, query, fragment and path; http only with allow_http), s3 decode ('+' kept, errors name only the parameter), s3 read_capped (cap and truncate behavior)",
+      "Read docs/playbook/works/snowflake-source/decisions.md (snowflake-source-2..8) and the spec.md U1 row",
+      "Checked the reqwest features in Cargo.toml (no gzip feature, so gzip is decoded by hand with MultiGzDecoder and a take(MAX+1) bound)",
+      "Checked and found no defect: query() always calls read_only before the only POST; MULTI_STATEMENT_COUNT is '1'; redirects are off and 3xx is reported; no_proxy; https_only unless allow_http; the statement handle is limited to ASCII alphanumerics and '-' and is put in the path with path_segments_mut; the row bound counts every partition; decompression is bounded to 32 MiB + 1; error bodies are cut at 64 KiB and cleaned to 300 characters; Debug of Auth hides the key and the token; SnowflakeClient has no Debug; the bearer HeaderValue is set_sensitive; network errors print only the endpoint (no credentials, path or query possible); parse and normalize errors never repeat values; normalize reads the key file once (size-bounded), drops empty credentials, and re-parses what it seals; the fingerprint is SHA-256 over the rustls SPKI DER; user and account are upper case; RS256 is chosen through RSA_PKCS1_SHA256",
+      "Ran nothing: no cargo, git or test commands (the reviewer role does not run commands)"
+    ]
+  }
+}
