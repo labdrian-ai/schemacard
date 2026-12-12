@@ -138,6 +138,7 @@ Defaults: the store is in the platform data directory (`~/.local/share/schemacar
 - **MySQL** and **MariaDB**: a `mysql://` URL with the MySQL client's TLS options ([below](#mysql-and-mariadb)).
 - **DuckDB**: the path of a DuckDB file, in a binary built with the cargo feature `duckdb` ([below](#duckdb)).
 - **BigQuery**: a `bigquery://PROJECT` URL with a service-account key or an access token, read through the REST API ([below](#bigquery)).
+- **Snowflake**: a `snowflake://ACCOUNT` URL with a key-pair or a programmatic access token, read through the SQL API v2 ([below](#snowflake)).
 - **S3** and compatible storage (AWS S3, MinIO, Cloudflare R2): Parquet and CSV files under a bucket and prefix, each file a table ([below](#s3-and-compatible-storage)).
 
 ### PostgreSQL TLS
@@ -278,6 +279,28 @@ echo "bigquery://acme-shop?access_token=$(gcloud auth print-access-token)" \
 Give exactly one of `credentials` (the key JSON in base64, standard or URL-safe), `credentials_file` or `access_token`. Without `datasets`, every dataset the credentials can list is read, hidden ones left out. `endpoint=URL` sends the API requests elsewhere (an emulator), and an `http://` endpoint needs `allow_http=true`; Google's token endpoint is always `https://oauth2.googleapis.com/token`. As in the S3 URL, a `&` inside a value is written `%26`.
 
 **Read-only.** A key is turned into an access token that carries only the `bigquery.readonly` scope, so Google refuses writes with it. schemacard then sends only `GET` requests to list datasets, list tables and read each table's metadata: no query, no job, no table data, so a sync is not billed. Give the service account the BigQuery Metadata Viewer role (`roles/bigquery.metadataViewer`) on the project or the datasets, and nothing else.
+
+## Snowflake
+
+A source with the driver `snowflake` catalogs the databases of one Snowflake account through the SQL API v2, with no Snowflake driver: each database's schemas (named `DATABASE.SCHEMA`), tables of every type (the property `table_type`: `BASE TABLE`, `EXTERNAL TABLE`, …), views and materialized views; columns with their type (`NUMBER(10,2)`, `VARCHAR(320)`, `VARIANT`), nullability, default and comment, and identity columns; table and column comments (the property `comment`), row counts, bytes, clustering keys, transient tables, and the primary and foreign keys Snowflake holds (declared, not enforced).
+
+```sh
+# Key-pair authentication: the private key file is read once and sealed into the store.
+echo "snowflake://myorg-acmeshop?user=CATALOG_RO&private_key_file=$HOME/keys/rsa_key.p8&warehouse=CATALOG_WH&role=CATALOG_READER" \
+  | schemacard source add warehouse --driver snowflake --dsn -
+
+# Some databases only, with the key inline (base64 of the PEM).
+echo "snowflake://myorg-acmeshop?user=CATALOG_RO&databases=SHOP,STAGING&private_key=$(base64 -w0 rsa_key.p8)&warehouse=CATALOG_WH" \
+  | schemacard source add warehouse --driver snowflake --dsn -
+
+# A programmatic access token.
+echo "snowflake://myorg-acmeshop?user=CATALOG_RO&token=$PAT&warehouse=CATALOG_WH" \
+  | schemacard source add warehouse --driver snowflake --dsn -
+```
+
+`ACCOUNT` is the account identifier (`myorg-myaccount`, or a locator such as `xy12345.us-east-1`), and requests go to `https://ACCOUNT.snowflakecomputing.com`. Give exactly one of `private_key` (an unencrypted PKCS#8 RSA key PEM in base64; register its public half with `ALTER USER … SET RSA_PUBLIC_KEY`), `private_key_file` or `token` (a programmatic access token, which by default needs a network policy for the user). Without `databases`, every database `SHOW DATABASES` lists is read except Snowflake's own `SNOWFLAKE`. `warehouse` and `role` are sent with each statement; reading `INFORMATION_SCHEMA` needs a running warehouse, so give one unless the user has a default. `endpoint=URL` sends requests elsewhere (a test), and an `http://` endpoint needs `allow_http=true`. A `&` inside a value is written `%26`.
+
+**Read-only.** Every statement passes one guard that allows only a single plain `SELECT`, `SHOW` or `DESCRIBE`: outside quoted names and strings it refuses `;`, parentheses (so no function call), `$`, comments and the `->>` flow operator, and each request sets `MULTI_STATEMENT_COUNT` to 1. schemacard sends only fixed statements on `INFORMATION_SCHEMA` and `SHOW PRIMARY KEYS` / `SHOW IMPORTED KEYS`, reads no table data, and follows no redirect. The SQL API has no read-only session, so give the user a role that can only see metadata: `USAGE` on the warehouse, databases and schemas, and `REFERENCES` on the tables and views (enough for `INFORMATION_SCHEMA` and key listings without `SELECT` on the data). A sync runs a few short statements per database on the warehouse, which Snowflake bills.
 
 ## S3 and compatible storage
 
@@ -484,6 +507,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - MySQL: TCP only (no Unix socket or named pipe); no `ssl-cipher`, `tls-version` or `ssl-crl` options; triggers, routines, indexes other than the primary key, check constraints and partitions are not catalogued. Unique keys are not shown. A server's own certificate made at first start names no host, so it never passes `verify-identity`. The client library comes from its upstream repository at a fixed commit, for a `verify-ca` fix not yet released. When the 60 s limit passes while a result is still arriving, the sync fails at once but the client library closes that connection in the background, after reading the rest of the result.
 - DuckDB: only in a binary built with `--features duckdb`, tested on Linux x86_64 only. A file another process has open for writing cannot be read. Attached databases, sequences, macros, indexes other than the primary key, `CHECK` and `UNIQUE` constraints are not catalogued; the row estimate is DuckDB's own. A file whose path holds the word `pid` or `by user` between spaces gets any DuckDB error reported as a lock by another process.
 - BigQuery: one project per source; only service-account keys and access tokens (no user credentials, workload identity, metadata server or impersonation); a given access token is not refreshed, so its source stops syncing when it expires. At most 2,000 tables per source, so a dataset of date-sharded tables (`events_20260101`, ...) can exceed it; list fewer datasets. A foreign key to another project is left out; one into a dataset the source does not read is kept. A field without a type, or a nested field without a name, fails the sync rather than being guessed. Routines, models, policy tags, row access policies and indexes are not catalogued, and nested fields are not separate columns. A failed request (rate limit, a table removed during the sync) fails the whole sync, with no retry. Tested against a local mock of Google's API, not against BigQuery itself.
+- Snowflake: one account per source; only unencrypted RSA keys and programmatic access tokens (no passwords, OAuth, SSO or MFA). At most 5,000 tables and 1,000,000 columns per source, a 60 s limit per statement and 90 s of waiting for it. Foreign keys come from `SHOW IMPORTED KEYS`, whose columns were taken from memory (its documentation page could not be found); if Snowflake names them otherwise, foreign keys are left out with a warning rather than guessed. A key into a database the source does not read is left out. Stages, pipes, streams, tasks, functions, procedures, sequences, tags and policies are not catalogued. Names in `databases=` are case-sensitive, as Snowflake stores them (`SHOP`, not `shop`, for a database created unquoted). Without `databases=`, one database the role cannot read (a revoked share, say) fails the sync; list the others. A failed statement fails the whole sync, with no retry. Tested against a local mock of the SQL API, not against Snowflake itself.
 - `dbt import --repo` clones, then reads the clone without holding it: a refresh by another process at that moment can make the read fail or read a newer commit than the one printed.
 - A `ref('package', 'model')` target is matched by model name; two packages with a model of the same name are not told apart.
 - Of two relations over the same columns (or one repeating a foreign key), join paths follow the foreign key or the older relation, with its review state; the copy still waits in `review list`, where reviewing it changes no path. `review` takes any `R<id>`, also one whose columns were dropped and that no listing shows.
@@ -500,8 +524,9 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 
 - **Credentials encrypted at rest.** Connection strings are sealed with AES-256-GCM before they reach the store, under a random 96-bit nonce, bound to the source name as associated data. The 256-bit key is a separate file (created `0600` in a `0700` directory on first use), so a copy of the store alone reveals no secret. Back the key up: without it, stored connection strings cannot be read and sources must be added again. `sync` never creates a key, and `source add` refuses a key that does not open the sources already stored.
 - **Secrets stay out of output.** `source list` and the MCP tools never return a DSN, and driver errors do not echo it, nor a certificate path or key. `--dsn -` reads it from stdin so it stays out of shell history and the process list.
-- **Encrypted connections.** PostgreSQL connections use TLS as `sslmode` says ([PostgreSQL TLS](#postgresql-tls)); TLS changes nothing about the read-only transaction or the session. S3 and BigQuery requests use HTTPS (rustls) unless the source URL says `allow_http=true`.
+- **Encrypted connections.** PostgreSQL connections use TLS as `sslmode` says ([PostgreSQL TLS](#postgresql-tls)); TLS changes nothing about the read-only transaction or the session. S3, BigQuery and Snowflake requests use HTTPS (rustls) unless the source URL says `allow_http=true`.
 - **Read-only BigQuery.** Tokens made from a service-account key carry only the `bigquery.readonly` scope, and besides the one token request to Google the client sends only GET requests for metadata, follows no redirect and uses no proxy ([BigQuery](#bigquery)).
+- **Read-only Snowflake.** Only one plain `SELECT`, `SHOW` or `DESCRIBE` statement per request passes the client's guard, with `MULTI_STATEMENT_COUNT` 1; the role you give is the real boundary, since the SQL API has no read-only session ([Snowflake](#snowflake)).
 - **Read-only storage.** The S3 client has GET requests only (listing and byte ranges), follows no redirect and uses no proxy; grant it `s3:ListBucket` and `s3:GetObject` and nothing else ([S3](#s3-and-compatible-storage)).
 - **HTTP.** Loopback by default, Host header allow-list, bearer token required off loopback. There is no TLS in the server itself.
 - **Store file.** Created `0600`. It holds structure and documentation, not data rows.
@@ -515,8 +540,8 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - v0.1: PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
 - v0.2: TLS for PostgreSQL connections; prebuilt binaries, a container image and a Homebrew tap; the acme shop demo. See [CHANGELOG.md](CHANGELOG.md).
 - v0.3: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables, read-only pull requests, issues and CI runs, docs folders, dbt import (descriptions and relations), and S3-compatible storage (Parquet and CSV files as tables).
-- Unreleased: MySQL and MariaDB sources; DuckDB files (cargo feature `duckdb`); BigQuery projects.
-- Next: more drivers behind the `Driver` trait (Snowflake), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
+- Unreleased: MySQL and MariaDB sources; DuckDB files (cargo feature `duckdb`); BigQuery projects; Snowflake accounts.
+- Next: more drivers behind the `Driver` trait, column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
 
 ## Development
 

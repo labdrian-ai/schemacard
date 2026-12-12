@@ -45,6 +45,6 @@ None new.
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | The `snowflake` URL, the key and the token, the JWT, the SQL API client (statements, polling, partitions) and its read-only guard and errors | Unit tests against the mock | 2,3 | Open |
-| U2 | The driver: databases, tables, columns, keys and properties; the live test | Unit tests against the mock | 2,3 | Open |
-| U3 | README "Snowflake", CHANGELOG, wiki, size and build-time delta | Reading; wiki check | none | Open |
+| U1 | The `snowflake` URL, the key and the token, the JWT, the SQL API client (statements, polling, partitions) and its read-only guard and errors | Unit tests against the mock | 2,3 | Done |
+| U2 | The driver: databases, tables, columns, keys and properties; the live test | Unit tests against the mock | 2,3 | Done |
+| U3 | README "Snowflake", CHANGELOG, wiki, size and build-time delta | Reading; wiki check | none | Done |

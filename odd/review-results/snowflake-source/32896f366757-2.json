@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "e1c06db9a7adb20c7f3061d78964ea5965ab0e6a",
+    "head": "32896f366757ba289a4f35640565145da3503677",
+    "diff_sha256": "4b10aa7995f71d15a52063d5693cb19d160afc9dc8c933fdc2062cfffeb31700",
+    "paths": [
+      "docs/playbook/works/snowflake-source/decisions.md",
+      "odd/review-results/snowflake-source/32fe3d0c5e3b-1.sweep.json",
+      "odd/review-results/snowflake-source/32fe3d0c5e3b-2.json",
+      "odd/review-results/snowflake-source/e1c06db9a7ad-1.sweep.json",
+      "odd/review-results/snowflake-source/e1c06db9a7ad-2.json",
+      "src/drivers/snowflake.rs",
+      "src/drivers/snowflake/tests.rs",
+      "src/snowflake/client.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "e1c06db9a7adb20c7f3061d78964ea5965ab0e6a",
+      "head": "32896f366757ba289a4f35640565145da3503677",
+      "diff_sha256": "4b10aa7995f71d15a52063d5693cb19d160afc9dc8c933fdc2062cfffeb31700"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/snowflake-source/decisions.md",
+        "odd/review-results/snowflake-source/32fe3d0c5e3b-1.sweep.json",
+        "odd/review-results/snowflake-source/32fe3d0c5e3b-2.json",
+        "odd/review-results/snowflake-source/e1c06db9a7ad-1.sweep.json",
+        "odd/review-results/snowflake-source/e1c06db9a7ad-2.json",
+        "src/drivers/snowflake.rs",
+        "src/drivers/snowflake/tests.rs",
+        "src/snowflake/client.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/snowflake.rs:340-352",
+        "severity": "WARNING",
+        "claim": "The F1 fix is incomplete. A malformed SHOW IMPORTED KEYS row is marked broken only when fk_schema_name, fk_table_name and a non-empty fk_name are all present. A row whose fk_name is present but whose fk_schema_name or fk_table_name is NULL is skipped on its own, and the other rows of the same constraint are still grouped and emitted. Scenario: ORDERS_CUSTOMER is ORDERS(CUSTOMER_ID, REGION) -> CUSTOMERS(ID, REGION), and its row with key_sequence 2 has fk_table_name NULL. No broken entry is inserted, so the 1-column key ORDERS(CUSTOMER_ID) -> CUSTOMERS(ID) is stored as if it were complete. Decision snowflake-source-5 now says a key 'with a row missing a value is left out whole'. A fix would fall back to marking every group of that fk_name in the database as broken. The case the caller asked about (fk_name present, fk_database_name NULL) is handled correctly: unwrap_or(db) at line 349 gives the same fk_db as the good rows, because SHOW IMPORTED KEYS IN DATABASE db lists the keys of tables in db.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:344-351 (broken is inserted only when s, t and n are all Some)",
+          "src/drivers/snowflake.rs:381-384 (only keys in broken are skipped)",
+          "docs/playbook/works/snowflake-source/decisions.md:9 ('with a row missing a value is left out whole')"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/snowflake.rs:221-227",
+        "severity": "WARNING",
+        "claim": "The F2 fix is incomplete. A SHOW PRIMARY KEYS row with a NULL schema_name or table_name is skipped with a warning, but its key is not marked broken, so the other rows of that key are still kept as a partial primary key. Scenario: ORDERS has PRIMARY KEY (ID, CUSTOMER_ID), and the CUSTOMER_ID row comes back with table_name NULL. ORDERS gets primary_key [ID], which is stored as pk_position on one column only. The row's constraint_name, which the fixture carries, could identify the key to drop. Decision -5 names only 'a row missing its column or position', so this case is undocumented rather than contradicted.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:221-227 (continue without inserting into broken)",
+          "src/drivers/snowflake.rs:244-251"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "docs/playbook/works/snowflake-source/decisions.md:9",
+        "severity": "SUGGESTION",
+        "claim": "Decision -5 says 'Two tables whose DATABASE.SCHEMA.TABLE names are the same text (a . inside a name) fail the sync'. The code fails only when the pair (DATABASE.SCHEMA, TABLE) is equal (snowflake.rs:109-114). Scenario: database A, schema B, table \"C.T\" gives (\"A.B\",\"C.T\"), and database \"A.B\", schema C, table T gives (\"A.B.C\",\"T\"). The full text is the same (A.B.C.T), but the sync does not fail and both tables are stored as distinct objects. The store keys schema_name and table_name separately (store.rs:69), so no data is merged. The decision overstates the check; it should name the schema-level collision.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "docs/playbook/works/snowflake-source/decisions.md:9",
+          "src/drivers/snowflake.rs:109-114",
+          "src/store.rs:69"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/993686191824/scratchpad/sf-u2-fix.diff (8 paths, including 4 review-record JSON files that only add records)",
+      "Read src/drivers/snowflake.rs:1-420 at the head (worktree /home/labdrian/schemacard-worktrees/review-32896f366757)",
+      "Read src/snowflake/client.rs:180-380 at the head (query, send, add_rows with TooManyRows)",
+      "downcast_ref: add_rows builds anyhow::Error::new(TooManyRows).context(String). anyhow's documented behavior is that downcasting an Error that carries context finds both the context type and the inner error type, through the context-chain vtable. query() passes the error up with a plain ?, so too_many() at snowflake.rs:408-414 finds it. This rests on anyhow's documented semantics and was not run.",
+      "Column budget: max_rows = MAX_COLUMNS - columns_read, and add_rows refuses when the total is more than max_rows. So exactly MAX_COLUMNS columns pass and MAX_COLUMNS+1 fails with the advice. columns_read can never exceed MAX_COLUMNS, so the subtraction cannot underflow. When it reaches 0, a later database with any column row fails with the advice, and a database with no column rows passes. Correct.",
+      "Table bound: each database is queried with max_tables+1. More than that rows raises TooManyRows and the advice. Exactly max_tables+1, or more across databases, is caught by tables.len() == max_tables at line 106. Both paths give the same message, as the tests pin.",
+      "F3 (unnamed keys): now dropped at lines 362-365 with a warning; the earlier fk_<table>_N synthesis is gone. Correct.",
+      "F8: retain at lines 272-284 drops keys whose from-table or to-table is not in the tables map. Correct; the test's ORDERS_HIDDEN case covers it.",
+      "F9: row_estimate is None only when table_type is VIEW; MATERIALIZED VIEW and the rest are parsed. This matches decision -5 ('tables and materialized views (a view has none)').",
+      "F4: a dotted collision between a database name and a schema name is detected before insert, and the test covers it. The residual gap in the decision text is reported as F3.",
+      "F7: the bound errors use too_many_error on both the table path and the column path. Matches decision -6 ('more is an error that asks for databases=').",
+      "Lens risk-line: the commit's Risk: 2,3 matches the U2 row of docs/playbook/works/snowflake-source/spec.md:49 ('2,3'). TooManyRows in client.rs belongs to U1, which is also 2,3.",
+      "No test pins the requested case of a malformed foreign key row with fk_database_name NULL. The new test's broken row has pk_column_name NULL and all fk_* values present.",
+      "Nothing was run: no cargo, git or test commands."
+    ]
+  }
+}
