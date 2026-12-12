@@ -68,7 +68,8 @@ pub fn read_only(statement: &str) -> Result<()> {
                 '"' | '\'' => inside = Some(c),
                 ';' | '(' | ')' | '$' => return Err(refused()),
                 '-' if matches!(chars.peek(), Some('-' | '>')) => return Err(refused()),
-                '/' if chars.peek() == Some(&'*') => return Err(refused()),
+                // Both '/*' and Snowflake's '//' line comment.
+                '/' if matches!(chars.peek(), Some('*' | '/')) => return Err(refused()),
                 _ => {}
             },
         }
@@ -543,6 +544,9 @@ pub mod tests {
             "SHOW TABLES ->> DELETE FROM t",
             "SELECT 1 -- x",
             "SELECT /* x */ 1",
+            "SELECT 1 // x",
+            // A quote inside a '//' comment would hide the second statement.
+            "SELECT 1 // '\n; DROP TABLE t //'",
             "SELECT 'open",
             "SELECT \"open",
             "SELECT 'a\\' ; DROP TABLE t",

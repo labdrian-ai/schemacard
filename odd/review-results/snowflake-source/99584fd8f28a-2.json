@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "56261898975bf777bebbd939dc1ee0d8a569a8d2",
+    "head": "99584fd8f28a892a58a88ff3996097f435180afd",
+    "diff_sha256": "0fe6ce6eb94c6ae70611cc8066064cc0d970ea02ae53e26dc6175ce2984a3b1c",
+    "paths": [
+      "docs/playbook/works/snowflake-source/decisions.md",
+      "odd/review-results/snowflake-source/56261898975b-1.sweep.json",
+      "odd/review-results/snowflake-source/56261898975b-2.json",
+      "src/snowflake/client.rs",
+      "src/snowflake/config.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "56261898975bf777bebbd939dc1ee0d8a569a8d2",
+      "head": "99584fd8f28a892a58a88ff3996097f435180afd",
+      "diff_sha256": "0fe6ce6eb94c6ae70611cc8066064cc0d970ea02ae53e26dc6175ce2984a3b1c"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/snowflake-source/decisions.md",
+        "odd/review-results/snowflake-source/56261898975b-1.sweep.json",
+        "odd/review-results/snowflake-source/56261898975b-2.json",
+        "src/snowflake/client.rs",
+        "src/snowflake/config.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/snowflake/client.rs:67-73",
+        "severity": "WARNING",
+        "claim": "The new quote-aware scanner detects the `--` and `/* */` comments but not Snowflake's third comment form, the `//` line comment. Because the scanner does not know that a `//` comment hides a quote, the guard and Snowflake can disagree about where a string starts, and a second statement gets through. Failing input: \"SELECT 1 // '\\n; DROP TABLE t //'\". The scanner reads `'` as the start of a string literal that runs to the final `'`, so the `;` and `DROP TABLE t` are treated as string contents and read_only returns Ok. Snowflake instead reads `// '` as a comment to the end of line 1, then sees `; DROP TABLE t` as a second statement, followed by a `//'` comment. This is a regression. The base guard refused any text containing `;` (`|| statement.contains(';')`), so it refused this input; the head guard accepts it. A plain `SELECT 1 // x` also passes, although the doc comment (client.rs:32-38) and decision snowflake-source-4 both say the text holds 'no comment'. Defense in depth is still there: MULTI_STATEMENT_COUNT=1 should make Snowflake refuse the second statement, and today the driver sends only fixed text with quoted database names, so no realistic input reaches this. Fix: also refuse `/` followed by `/` outside quotes, and add the input above to the refused test list.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/snowflake/client.rs:70-71 checks only '--' and '/*'",
+          "diff hunk at client.rs:207 (base): `|| statement.contains(';')` refused any ';'",
+          "docs/playbook/works/snowflake-source/decisions.md:10 (snowflake-source-4, head) promises 'no comment'"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/snowflake/client.rs:32-38",
+        "severity": "SUGGESTION",
+        "claim": "The doc comment and decision snowflake-source-4 now describe the guard as allowing only a 'plain' statement with no function call. A sequence reference has a side effect and needs no parenthesis or `$`, so it still passes. Example: `SELECT acme_seq.NEXTVAL` passes read_only and advances the sequence. The base guard accepted this too, so the behavior is pre-existing; only the stronger wording is new. As the decision says, the role remains the boundary.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/snowflake/client.rs:67-73"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/993686191824/scratchpad/sf-u1-fix.diff (5 changed paths)",
+      "Read src/snowflake/client.rs lines 150-349 in the worktree: query(), the async POST and polling loop, the partition cap, send(), handle_of(), add_rows()",
+      "Grepped the worktree src/ for read_only( and .query( callers: the only Snowflake statements are in client.rs tests. No driver statement exists yet that the new parenthesis or '$' refusal could break.",
+      "Traced the scanner by hand with these attacks, which are all handled correctly: a doubled '' or \"\" quote; a backslash escape in a '...' literal, including a trailing backslash (the quote stays open, so the input is refused); a backslash inside a \"...\" identifier (correctly not treated as an escape); \\x27 and octal escapes; '$$' strings (refused because of '$'); a ' inside \"...\" and the reverse; an unclosed quote at the end; '--', '/*', '->>' and '->'; the semicolon tests from round 1. The '//' line comment is not handled (F1).",
+      "F1 (async): verified that POST now carries ?async=true, that every 202 answer is polled with handle_of validation, that polling is bounded by POLL_FOR, and that the tests expect /api/v2/statements?async=true. Correct.",
+      "F2 (jwt_account): the '.global' identifier is now cut at the first '-' (requiring i > 0), and other identifiers at the first '.'. This matches the recalled Snowflake sample. Not checked against the documentation.",
+      "F4 (round 1): a ';' inside a quoted database name now passes (there is a test case for it). Correct.",
+      "F5: bearer() is called in send() for every POST, poll GET and partition GET, and new() still validates the credentials once. Correct.",
+      "F6: partitions > 1,000 bails before any partition GET, and a test covers 1,001 partitions. Correct.",
+      "Decisions rows -3, -4 and -6 match the code, except that row -4 promises 'no comment' while '//' passes (F1).",
+      "Ran nothing: no cargo, git or test commands."
+    ]
+  }
+}
