@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "27b4620b2deaf427649d2df58d7efcc7246578d4",
+    "head": "c4c814b3dfff02efbb44e8e98c8f3c4f081e59e6",
+    "diff_sha256": "3c84c5f68f0c26eb20d8911e76f85fdbbb6bdf9351f326f2999cc59fb77da791",
+    "paths": [
+      "docs/playbook/works/mysql-source/decisions.md",
+      "odd/review-results/mysql-source/27b4620b2dea-1.sweep.json",
+      "odd/review-results/mysql-source/27b4620b2dea-2.json",
+      "src/drivers/mysql.rs",
+      "src/drivers/mysql/tests.rs",
+      "src/drivers/postgres_tls.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "27b4620b2deaf427649d2df58d7efcc7246578d4",
+      "head": "c4c814b3dfff02efbb44e8e98c8f3c4f081e59e6",
+      "diff_sha256": "3c84c5f68f0c26eb20d8911e76f85fdbbb6bdf9351f326f2999cc59fb77da791"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/mysql-source/decisions.md",
+        "odd/review-results/mysql-source/27b4620b2dea-1.sweep.json",
+        "odd/review-results/mysql-source/27b4620b2dea-2.json",
+        "src/drivers/mysql.rs",
+        "src/drivers/mysql/tests.rs",
+        "src/drivers/postgres_tls.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/mysql.rs:46-58",
+        "severity": "WARNING",
+        "claim": "The new contract (decision mysql-source-12, and the comments at mysql.rs:51-53 and 408-409) says that after a timeout nothing more is sent and dropping the connection closes it. That holds only when the timeout fires inside a mysql_async routine (prepare, or waiting for the first response), because only then is `inner.disconnected` true. conn.query/conn.exec read the result rows after routine() has returned and reset `disconnected` to false (query_result/mod.rs:122-149 call read_packet directly). If the 60 s limit passes while rows are streaming, for example in a network stall mid-result, Drop for Conn sees `disconnected == false` and calls crate::conn::disconnect. That spawns a background task on the CLI's single runtime (cli.rs:306), which runs cleanup_for_pool: it drains the rest of the result with no limit and then sends COM_QUIT. So the socket is not closed on drop, commands are still sent, and the connection can stay held until the server finishes or the runtime shuts down. The caller is not blocked, so the impact is limited to a lingering connection and a contract that is only partly true.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/mysql.rs:54-56 (disconnect skipped on error; Conn dropped)",
+          "src/drivers/mysql.rs:443-463",
+          "/home/labdrian/.cargo/git/checkouts/mysql_async-2d1efcd876018984/0b8442e/src/conn/mod.rs:439-458",
+          "/home/labdrian/.cargo/git/checkouts/mysql_async-2d1efcd876018984/0b8442e/src/conn/mod.rs:100-122",
+          "/home/labdrian/.cargo/git/checkouts/mysql_async-2d1efcd876018984/0b8442e/src/conn/mod.rs:1292-1313",
+          "/home/labdrian/.cargo/git/checkouts/mysql_async-2d1efcd876018984/0b8442e/src/conn/pool/mod.rs:380-384",
+          "/home/labdrian/.cargo/git/checkouts/mysql_async-2d1efcd876018984/0b8442e/src/queryable/query_result/mod.rs:122-149",
+          "docs/playbook/works/mysql-source/decisions.md:17"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres_tls.rs:516-539",
+        "severity": "SUGGESTION",
+        "claim": "One PostgreSQL sslkey message changed. Take a key file whose metadata passes the checks but cannot be opened (EACCES), such as a root-owned 0640 key when the user is not in the group. Before, from_pem_file failed and the message was 'cannot read sslkey: not a readable PEM private key file'. Now File::open fails and the message is 'cannot read sslkey: not a readable file'. A FIFO or device is still refused from the path metadata before it is opened, and the 'not a regular file' and 'can be read by other users' refusals are unchanged.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres_tls.rs:518",
+          "src/drivers/postgres_tls.rs:534",
+          "diff hunk @@ -504,21 +504,55 @@ (removed `PrivateKeyDer::from_pem_file(path)` with the PEM message)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/mysql.rs:248-256",
+        "severity": "SUGGESTION",
+        "claim": "For ssl-mode=verify-ca with no ssl-ca, the refusal still says 'needs ssl-ca: a PEM file of CA certificates, or system'. A user who follows it with ssl-ca=system is then refused with 'ssl-ca=system allows only ssl-mode=verify-identity'. Decision mysql-source-4 (decisions.md:10) also still says verify-ca takes 'a PEM file or system' and does not point to mysql-source-12.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/mysql.rs:249",
+          "src/drivers/mysql.rs:254-256",
+          "docs/playbook/works/mysql-source/decisions.md:10"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/mysql/tests.rs:215-230",
+        "severity": "SUGGESTION",
+        "claim": "The test named a_command_past_its_limit_is_a_timeout_that_skips_the_rollback only checks that timed_within returns TimedOut. Nothing tests that introspect() skips the ROLLBACK, or that the connection is closed rather than disconnected politely. Removing the early return at mysql.rs:459-463 would not make any test fail.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/mysql.rs:459-463"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/017682723427/scratchpad/u1fix.diff",
+      "Read worktree src/drivers/mysql.rs:40-69, 215-340, 440-480, 620-679",
+      "Read worktree src/drivers/postgres_tls.rs:425-559 (client_config, load_certificates, load_key, read_key_file, read_certificate_file)",
+      "Grepped the worktree for the key-file messages; only postgres_tls.rs:954 asserts 'not a regular file'",
+      "Read the worktree's docs/playbook/works/mysql-source/decisions.md in full (mysql-source-4/5/6/12)",
+      "mysql_async 0b8442e: conn/mod.rs routine (439-458), disconnect (100-122, 489-497), drop_result/cleanup_for_pool (1257-1313); conn/pool/mod.rs Drop for Conn (363-386); queryable/query_result/mod.rs next_row (122-149); opts/rustls_opts.rs ClientIdentity::load (52-84)",
+      "Grepped src for runtime construction: one Runtime::new at cli.rs:306",
+      "Checked the verify-ca/system refusal order and the KEY_COLUMN_USAGE-only key query (PK rows have no referenced table; FK grouping unaffected by interleaved PRIMARY rows): no defect found",
+      "The odd/review-results files were treated as records",
+      "No command was run and no test was executed (read-only review)"
+    ]
+  }
+}

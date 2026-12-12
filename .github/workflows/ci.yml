@@ -72,6 +72,51 @@ jobs:
         run: sh scripts/pg-tls.sh "$RUNNER_TEMP/pg-tls" 5433 >> "$GITHUB_ENV"
       - run: cargo test --test postgres_tls
 
+  # The live MySQL and MariaDB tests. Images are pinned by digest; to move
+  # them, `docker pull mysql:8.4` (or mariadb:11.4) and take
+  # `docker inspect --format '{{index .RepoDigests 0}}'`. MySQL makes its own
+  # CA and server certificate at first start; the job copies the CA out for
+  # the TLS tests (MariaDB keeps its certificate in memory, so it has none).
+  mysql:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - server: mysql
+            image: mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+            password_var: MYSQL_ROOT_PASSWORD
+            client: mysql
+          - server: mariadb
+            image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+            password_var: MARIADB_ROOT_PASSWORD
+            client: mariadb
+    env:
+      SCHEMACARD_TEST_MYSQL_REQUIRED: "1"
+      SCHEMACARD_TEST_MYSQL_DSN: mysql://root:schemacard-test@127.0.0.1:3306/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start ${{ matrix.server }}
+        run: |
+          docker run -d --name db -p 127.0.0.1:3306:3306 \
+            -e ${{ matrix.password_var }}=schemacard-test ${{ matrix.image }}
+          for _ in $(seq 1 90); do
+            if docker exec db ${{ matrix.client }} -uroot -pschemacard-test -h127.0.0.1 \
+                 -e 'SELECT 1' >/dev/null 2>&1; then
+              if [ "${{ matrix.server }}" = mysql ]; then
+                docker exec db sh -c 'cat /var/lib/mysql/ca.pem' > "$RUNNER_TEMP/mysql-ca.pem"
+                echo "SCHEMACARD_TEST_MYSQL_CA=$RUNNER_TEMP/mysql-ca.pem" >> "$GITHUB_ENV"
+              fi
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs db
+          exit 1
+      - run: cargo test --lib drivers::mysql -- --nocapture
+
   # The live S3 tests against MinIO, and the static musl build of the binary
   # with the S3 dependencies (as release.yml builds it). The MinIO image is
   # Chainguard's build, pinned by digest (MinIO RELEASE.2026-12-10): minio/minio
