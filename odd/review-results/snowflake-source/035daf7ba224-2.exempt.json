@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "31a64f72ea585fd37383fdbd63bedd1020251a21",
+    "head": "035daf7ba2241240468e7b8bf3823754f85cc61a",
+    "diff_sha256": "68aa4f82c1afc347d8608344c5ff50ee8ba8f06632f887b1eff02fa252930c30",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/snowflake-source/decisions.md",
+      "docs/playbook/works/snowflake-source/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 31a64f7 035daf7",
+        "result": "pass",
+        "output": "docs/playbook/README.md, docs/playbook/works/snowflake-source/decisions.md, docs/playbook/works/snowflake-source/spec.md; every path is under docs/playbook/"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 035daf7 -s --format=%B",
+        "result": "pass",
+        "output": "'docs: close the snowflake-source work', a blank line, then 'Risk: none' as the last non-empty line; no Co-Authored-By and no AI attribution"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 124 decisions; exit=0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff 31a64f7 035daf7",
+        "result": "pass",
+        "output": "README.md Open work is now 'None.'; the Closed list now starts with '[snowflake-source](works/snowflake-source/spec.md), Snowflake accounts as sources over the SQL API v2 with a key-pair JWT or a programmatic access token (2026-12-12)'; spec.md Status is 'accepted ([snowflake-source-1](decisions.md)); closed 2026-12-12.'; decision snowflake-source-9 now says 'CI on 31a64f7 (run 49007536446) is green in every job'"
+      }
+    ]
+  }
+}
