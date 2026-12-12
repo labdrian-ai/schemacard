@@ -11,6 +11,7 @@ use anyhow::Result;
 
 use crate::model::Snapshot;
 
+pub mod bigquery;
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
 pub mod mysql;
@@ -45,11 +46,12 @@ pub trait Driver: Send + Sync {
 
 /// Names of the drivers. `duckdb` is listed in every build; one built
 /// without the cargo feature `duckdb` says how to get it.
-pub const NAMES: &[&str] = &["duckdb", "mysql", "postgres", "s3", "sqlite"];
+pub const NAMES: &[&str] = &["bigquery", "duckdb", "mysql", "postgres", "s3", "sqlite"];
 
 /// Looks up a driver by name.
 pub fn by_name(name: &str) -> Option<Box<dyn Driver>> {
     match name {
+        "bigquery" => Some(Box::new(bigquery::BigQueryDriver)),
         #[cfg(feature = "duckdb")]
         "duckdb" => Some(Box::new(duckdb::DuckdbDriver)),
         #[cfg(not(feature = "duckdb"))]
