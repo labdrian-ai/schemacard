@@ -137,8 +137,11 @@ impl BigQueryConfig {
             None => Vec::new(),
             Some(list) => {
                 let names: Vec<String> = list.split(',').map(|d| d.trim().to_string()).collect();
-                for name in &names {
+                for (i, name) in names.iter().enumerate() {
                     validate_dataset(name)?;
+                    if names[..i].contains(name) {
+                        bail!("dataset {name} is listed twice in datasets=");
+                    }
                 }
                 names
             }
@@ -188,17 +191,28 @@ impl BigQueryConfig {
 /// and the file is no longer needed. Everything else is kept as written.
 pub fn normalize(dsn: &str) -> Result<String> {
     let dsn = dsn.trim();
-    BigQueryConfig::parse(dsn)?;
     let raw = split(dsn)?;
-    let Some(path) = raw.pairs.iter().find(|(k, _)| *k == "credentials_file") else {
+    let file = raw
+        .pairs
+        .iter()
+        .find(|(k, v)| *k == "credentials_file" && !v.is_empty());
+    let Some((_, path)) = file else {
+        BigQueryConfig::parse(dsn)?;
         return Ok(dsn.to_string());
     };
-    let path = decode(path.1, "credentials_file")?;
+    // The file is read once, and what is sealed is what was checked: the
+    // URL built from it is parsed below, key included.
+    let path = decode(path, "credentials_file")?;
     // URL-safe base64 without padding holds no '&', '=', '#' or '%'.
     let inline = URL_SAFE_NO_PAD_INDIFFERENT.encode(read_key_file(&path)?);
     let query: Vec<String> = raw
         .pairs
         .iter()
+        // Empty credentials count as absent in parse(); dropped here so the
+        // inline key does not make `credentials` appear twice.
+        .filter(|(k, v)| {
+            !(v.is_empty() && ["credentials", "credentials_file", "access_token"].contains(k))
+        })
         .map(|(k, v)| {
             if *k == "credentials_file" {
                 format!("credentials={inline}")
@@ -207,7 +221,9 @@ pub fn normalize(dsn: &str) -> Result<String> {
             }
         })
         .collect();
-    Ok(format!("bigquery://{}?{}", raw.project, query.join("&")))
+    let stored = format!("bigquery://{}?{}", raw.project, query.join("&"));
+    BigQueryConfig::parse(&stored)?;
+    Ok(stored)
 }
 
 fn key_json(b64: &str) -> Result<Vec<u8>> {
@@ -449,6 +465,10 @@ pub mod tests {
                 "datasets=",
             ),
             (
+                "bigquery://acme-shop?access_token=SECRET&datasets=shop,shop",
+                "listed twice",
+            ),
+            (
                 "bigquery://acme-shop?access_token=SECRET&endpoint=http://x",
                 "allow_http=true",
             ),
@@ -496,6 +516,27 @@ pub mod tests {
         assert!(!stored.contains("credentials_file") && !stored.contains("acme key"));
         assert!(stored.starts_with("bigquery://acme-shop?datasets=shop&credentials="));
         assert!(stored.ends_with("&endpoint=https://bq.acme.test"));
+        // Empty credentials beside the file are dropped, and an empty file
+        // parameter beside a key is ignored, as parse() does.
+        let with_empty = normalize(&format!(
+            "bigquery://acme-shop?credentials=&credentials_file={encoded}&access_token="
+        ))
+        .unwrap();
+        assert_eq!(
+            with_empty.matches("credentials=").count(),
+            1,
+            "{with_empty}"
+        );
+        BigQueryConfig::parse(&with_empty).unwrap();
+        let inline = format!(
+            "bigquery://acme-shop?{}&credentials_file=",
+            &stored[stored.find("credentials=").unwrap()..stored.find("&endpoint").unwrap()]
+        );
+        assert_eq!(normalize(&inline).unwrap(), inline);
+        // What is sealed is checked: a file that is not a key is refused.
+        std::fs::write(&path, br#"{"type":"authorized_user"}"#).unwrap();
+        let err = normalize(&dsn).unwrap_err().to_string();
+        assert!(err.contains("not a service-account key"), "{err}");
         std::fs::remove_file(&path).unwrap();
         let c = BigQueryConfig::parse(&stored).unwrap();
         assert!(matches!(c.auth, Auth::Key(_)));

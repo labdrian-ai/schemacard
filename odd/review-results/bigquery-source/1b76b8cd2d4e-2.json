@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "838bf43acfd6c288470ce2db8edf8888763e188e",
+    "head": "1b76b8cd2d4e525000edc66a06b4c82dbfa428b9",
+    "diff_sha256": "79d32311a559658c5a882f18e9efc4ab9807298a35df705d76f76f1f621bafc4",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "odd/review-results/bigquery-source/838bf43acfd6-1.sweep.json",
+      "odd/review-results/bigquery-source/838bf43acfd6-2.exempt.json",
+      "src/bigquery/auth.rs",
+      "src/bigquery/client.rs",
+      "src/bigquery/config.rs",
+      "src/bigquery/mod.rs",
+      "src/lib.rs",
+      "src/s3/client.rs",
+      "src/s3/config.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "838bf43acfd6c288470ce2db8edf8888763e188e",
+      "head": "1b76b8cd2d4e525000edc66a06b4c82dbfa428b9",
+      "diff_sha256": "79d32311a559658c5a882f18e9efc4ab9807298a35df705d76f76f1f621bafc4"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "odd/review-results/bigquery-source/838bf43acfd6-1.sweep.json",
+        "odd/review-results/bigquery-source/838bf43acfd6-2.exempt.json",
+        "src/bigquery/auth.rs",
+        "src/bigquery/client.rs",
+        "src/bigquery/config.rs",
+        "src/bigquery/mod.rs",
+        "src/lib.rs",
+        "src/s3/client.rs",
+        "src/s3/config.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/bigquery/config.rs:189-211",
+        "severity": "WARNING",
+        "claim": "normalize() can return a stored URL that parse() later refuses. parse() counts a credential only when its value is non-empty (config.rs:155-158, 164-166), but normalize() replaces the credentials_file pair without checking whether an empty `credentials=` pair is already present, and it never re-parses what it returns. Failing input: `bigquery://acme-shop?credentials=&credentials_file=/k.json` passes parse() because only credentials_file counts. normalize() then returns `bigquery://acme-shop?credentials=&credentials=<inline>`. split() refuses that with 'bigquery URL parameter credentials is given twice', so the source would be added and then every sync would fail. Nothing calls normalize() in this commit, so the failure shows up once source add uses it.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/bigquery/config.rs:189-211 (normalize maps credentials_file to credentials=, keeps the other pairs verbatim, does not re-parse its result)",
+          "src/bigquery/config.rs:114-116 (split refuses a parameter name given twice)",
+          "src/bigquery/config.rs:155-158 (parse ignores empty credential values when it counts them)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/bigquery/config.rs:189-198",
+        "severity": "WARNING",
+        "claim": "normalize() reads the key file twice. The first read is inside BigQueryConfig::parse(dsn) and is validated as a service-account key. The second read, read_key_file(&path), is base64-encoded into the stored URL without any check. A credentials_file that can be read only once, such as /dev/fd/63 from bash process substitution or a FIFO, gives an empty second read. The stored URL then holds `credentials=` (an empty value), so add succeeds and every later parse fails with 'give exactly one of ...'. If the file is swapped between the two reads, an unchecked key is sealed. This contradicts bigquery-source-3, which says the key is checked at source add.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/bigquery/config.rs:191 (BigQueryConfig::parse(dsn)? reads and validates the file)",
+          "src/bigquery/config.rs:198 (URL_SAFE_NO_PAD_INDIFFERENT.encode(read_key_file(&path)?) reads it again with no validation)"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/bigquery/config.rs:193-196",
+        "severity": "SUGGESTION",
+        "claim": "normalize() finds credentials_file even when its value is empty, but parse() ignores an empty credentials_file. So `bigquery://acme-shop?credentials=<b64>&credentials_file=` passes parse() and then fails in normalize() with 'the credentials_file cannot be opened: NotFound'. It fails safe, but the two functions treat the same URL differently.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/bigquery/config.rs:193 (find with no non-empty filter)",
+          "src/bigquery/config.rs:166 (parse filters out an empty credentials_file)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/bigquery/client.rs:133-138",
+        "severity": "SUGGESTION",
+        "claim": "list() treats a page whose `items` key is missing, or holds something other than an array, as a page with no items and carries on. An answer with an unexpected shape (an emulator, or a renamed field) gives an empty or short list with no error. bigquery-source-6 asks for no shortened catalog. Only an absent key should be read as empty; a non-array value should be an error.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/bigquery/client.rs:133 (if let Some(Value::Array(found)) = page.get_mut(items).map(Value::take) silently skips other shapes)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/bigquery/config.rs:136-146",
+        "severity": "SUGGESTION",
+        "claim": "datasets= accepts duplicates such as `datasets=shop,shop`, which may later read the same dataset twice and produce duplicate schemas or tables. Nothing in U1 removes or refuses them.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      }
+    ],
+    "evidence": [
+      "Read the candidate diff in full (Cargo files, review records, src/bigquery/{auth,client,config,mod}.rs, src/lib.rs, the visibility changes in src/s3/client.rs and src/s3/config.rs)",
+      "Read the worktree's src/s3/client.rs:340-389 (read_capped and ReadError) and src/s3/config.rs:265-304 (decode)",
+      "Read the worktree's docs/playbook/works/bigquery-source/decisions.md (rows 1-8), and grepped spec.md for U1 and the decision references",
+      "Grepped the worktree's src for 'bigquery': normalize() and the client are not called outside src/bigquery in this commit, so F1 and F2 are latent until source add uses them",
+      "Checked the JWT: header RS256/JWT; claims iss=client_email, scope=bigquery.readonly, aud=the fixed TOKEN_ENDPOINT, exp=iat+3600; signed with RSA_PKCS1_SHA256; the key's token_uri is never read. No defect found",
+      "Checked the HTTP client: Policy::none for redirects, no_proxy, https_only unless allow_http, 10 s connect and 30 s request timeouts, the bearer HeaderValue marked sensitive, reqwest errors turned into fixed text without the URL, 8 MiB and 64 KiB caps on reads, paging bounded by max/PAGE_SIZE+100 with a check for a repeated token. No defect found",
+      "Checked secret handling: the Debug of Auth hides the token, ServiceAccountKey and BigQueryClient have no Debug, and errors name only parameter names, io error kinds and cleaned Google reason and message text",
+      "Ran no commands; I ran no builds and no tests"
+    ]
+  }
+}

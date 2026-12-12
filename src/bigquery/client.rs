@@ -130,11 +130,17 @@ impl BigQueryClient {
                 query.push(("pageToken", t.as_str()));
             }
             let mut page = self.get(segments, &query, what).await?;
-            if let Some(Value::Array(found)) = page.get_mut(items).map(Value::take) {
-                if out.len() + found.len() > max {
-                    bail!("{what} holds more than {max} {items}");
+            // BigQuery leaves the array out of an empty page; any other
+            // shape is not a list, and is not read as an empty one.
+            match page.get_mut(items).map(Value::take) {
+                None => {}
+                Some(Value::Array(found)) => {
+                    if out.len() + found.len() > max {
+                        bail!("{what} holds more than {max} {items}");
+                    }
+                    out.extend(found);
                 }
-                out.extend(found);
+                Some(_) => bail!("BigQuery's list of {items} in {what} is not the JSON expected"),
             }
             match page.get("nextPageToken").and_then(Value::as_str) {
                 None | Some("") => return Ok(out),
@@ -618,6 +624,8 @@ pub mod tests {
                     StatusCode::OK,
                     serde_json::json!({"tables": [{}], "nextPageToken": "same"}),
                 )
+            } else if target.contains("odd") {
+                json(StatusCode::OK, serde_json::json!({"tables": "three"}))
             } else {
                 json(StatusCode::OK, serde_json::json!({"tables": [{}, {}, {}]}))
             }
@@ -639,6 +647,12 @@ pub mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("repeats its page token"), "{err}");
+        // Items that are not an array are not an empty list.
+        let err = c
+            .list(&["datasets", "odd", "tables"], "tables", 10, "dataset odd")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not the JSON expected"), "{err}");
         // A page with no items is an empty list.
         assert!(
             c.list(&["datasets"], "datasets", 10, "project")
