@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1d3cd6e9cb3cefc7d7949132cb086cb83c04c959",
+    "head": "493304bbde7bb653e8c0e281325456e40dd59e13",
+    "diff_sha256": "38c654d317050497f1fee04264d3ac011648550f4736763a15eb88097ed161a0",
+    "paths": [
+      "CHANGELOG.md",
+      "README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/duckdb-source/decisions.md",
+      "docs/playbook/works/duckdb-source/spec.md",
+      "odd/review-results/duckdb-source/1d3cd6e9cb3c-1.sweep.json",
+      "odd/review-results/duckdb-source/1d3cd6e9cb3c-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 1d3cd6e 493304b",
+        "result": "pass",
+        "output": "CHANGELOG.md, README.md, docs/playbook/product.md, docs/playbook/technology.md, docs/playbook/works/duckdb-source/decisions.md, docs/playbook/works/duckdb-source/spec.md, odd/review-results/duckdb-source/1d3cd6e9cb3c-1.sweep.json, odd/review-results/duckdb-source/1d3cd6e9cb3c-2.json. Every path is README.md, CHANGELOG.md, under docs/ or under odd/review-results/."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 493304b --format=%B -s",
+        "result": "pass",
+        "output": "Subject 'docs: DuckDB sources in the README, changelog and wiki', one body paragraph, then the line 'Risk: none'. There is no Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook (cwd /home/labdrian/schemacard)",
+        "result": "pass",
+        "output": "check-wiki passed: 104 decisions (exit=0)"
+      },
+      {
+        "command": "for f in odd/review-results/duckdb-source/1d3cd6e9cb3c-1.sweep.json odd/review-results/duckdb-source/1d3cd6e9cb3c-2.json; do git -C /home/labdrian/schemacard show 493304b:$f | python3 -I -m json.tool > /dev/null; echo \"$f exit=$?\"; done",
+        "result": "pass",
+        "output": "odd/review-results/duckdb-source/1d3cd6e9cb3c-1.sweep.json exit=0; odd/review-results/duckdb-source/1d3cd6e9cb3c-2.json exit=0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff 1d3cd6e 493304b -- README.md CHANGELOG.md; git -C /home/labdrian/schemacard show 493304b:docs/playbook/works/duckdb-source/decisions.md | rg -n -A25 'duckdb-source-(6|9)\\b'",
+        "result": "pass",
+        "output": "Numbers checked against duckdb-source-9 (20 cores, without the feature 80 s and 29,706,688 B, 22,416,368 B stripped; with it 344 s and 94,415,448 B, 74,712,944 B stripped). README says 'about three times larger (94 MB instead of 30 MB on Linux x86_64, 75 MB stripped)' and 'a clean build take 344 s instead of 80 s on a 20-core machine': all match after rounding, and 94.4/29.7 = 3.2x. CHANGELOG says 'about 94 MB instead of 30 MB, and minutes of build time': matches (344 s is about 5.7 min). Statements checked against duckdb-source-6. README says 'The prebuilt binaries, the container image and the Homebrew formula do not have it' and CHANGELOG says 'the prebuilt binaries, the image and the Homebrew formula leave it out': both match duckdb-6 ('five release archives, the image and the Homebrew formula stay without DuckDB'). README says 'A static binary with it builds natively on Alpine (apk add g++ musl-dev), as the Dockerfile builds': matches duckdb-6 ('built natively in rust:1-alpine with g++ (as the Dockerfile builds)... static-pie binary'). README also says 'tested on Linux x86_64 only', which matches duckdb-6. One note that is not a mismatch: duckdb-6 names only g++, so the 'musl-dev' package in the README is not in the decision, and duckdb-6 says the musl build was checked only once, by hand, which the README does not say."
+      }
+    ]
+  }
+}
