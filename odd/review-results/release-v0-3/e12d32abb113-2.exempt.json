@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "97a5919843fb53ad7c20a4ae58f61e1c41ef83e0",
+    "head": "e12d32abb113a96443e08c30199186f3bc8a48f2",
+    "diff_sha256": "9177fab1542d565e36a63fd55bf0094ef958750d27ed459721790975fad6c0e5",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/release-v0-3/spec.md",
+      "odd/review-results/release-v0-3/97a5919843fb-1.sweep.json",
+      "odd/review-results/release-v0-3/97a5919843fb-2.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 97a5919 e12d32a",
+        "result": "pass",
+        "output": "docs/playbook/README.md\ndocs/playbook/works/release-v0-3/spec.md\nodd/review-results/release-v0-3/97a5919843fb-1.sweep.json\nodd/review-results/release-v0-3/97a5919843fb-2.exempt.json (all under docs/ or odd/review-results/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show e12d32a --format=%B -s",
+        "result": "pass",
+        "output": "Subject 'docs: close the release-v0-3 work'; body ends with the line 'Risk: none'; no Co-Authored-By or AI attribution line"
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook (cwd /home/labdrian/schemacard)",
+        "result": "pass",
+        "output": "check-wiki passed: 80 decisions (rc=0)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show e12d32a:FILE | python3 -I -m json.tool > /dev/null, for FILE in odd/review-results/release-v0-3/97a5919843fb-1.sweep.json and odd/review-results/release-v0-3/97a5919843fb-2.exempt.json",
+        "result": "pass",
+        "output": "97a5919843fb-1.sweep.json rc=0; 97a5919843fb-2.exempt.json rc=0"
+      }
+    ]
+  }
+}
