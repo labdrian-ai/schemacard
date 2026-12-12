@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "58a2db504aca95532a276cd00fb522bea4c0893b",
+    "head": "5f656d4ed94f62ce82b6b8241ddca429685b5207",
+    "diff_sha256": "81c586df2da1fc12201aa00bfb0d32f3383b523ced289f2449ad1a37d8b40819",
+    "paths": [
+      "README.md",
+      "docs/playbook/README.md",
+      "docs/playbook/works/bigquery-source/decisions.md",
+      "docs/playbook/works/bigquery-source/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 58a2db5 5f656d4",
+        "result": "pass",
+        "output": "README.md, docs/playbook/README.md, docs/playbook/works/bigquery-source/decisions.md, docs/playbook/works/bigquery-source/spec.md. Every path is README.md or under docs/playbook/."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 5f656d4 -s --format=%B",
+        "result": "pass",
+        "output": "The subject is 'docs: close the bigquery-source work' and the body has two sentences. The last line is 'Risk: none'. It has no Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook (cwd /home/labdrian/schemacard)",
+        "result": "pass",
+        "output": "It printed 'check-wiki passed: 114 decisions' and exited 0."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff 58a2db5 5f656d4 (plus spec.md, src/bigquery/client.rs and src/drivers/bigquery.rs at 5f656d4)",
+        "result": "pass",
+        "output": "Open work reads 'None.' and bigquery-source is first in the Closed list; spec.md status says closed 2026-12-12; U1, U2 and U3 are Done. The README sentence on GET requests matches client.rs (one POST for the token exchange, every API call a GET). The limits sentence matches sql_type ('field ... has no type') and nested_name ('a nested field has no name'); a top-level column without a name also fails, which the sentence no longer names."
+      }
+    ]
+  }
+}
