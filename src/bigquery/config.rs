@@ -226,7 +226,7 @@ pub fn normalize(dsn: &str) -> Result<String> {
     Ok(stored)
 }
 
-fn key_json(b64: &str) -> Result<Vec<u8>> {
+pub(crate) fn key_json(b64: &str) -> Result<Vec<u8>> {
     let b64: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     let engine = if b64.contains(['-', '_']) {
         URL_SAFE_NO_PAD_INDIFFERENT
@@ -238,7 +238,7 @@ fn key_json(b64: &str) -> Result<Vec<u8>> {
         .map_err(|_| anyhow!("credentials is not base64; encode the key file with `base64 -w0`"))
 }
 
-fn read_key_file(path: &str) -> Result<Vec<u8>> {
+pub(crate) fn read_key_file(path: &str) -> Result<Vec<u8>> {
     use std::io::Read;
     let file = std::fs::File::open(path)
         .map_err(|e| anyhow!("the credentials_file cannot be opened: {}", e.kind()))?;
@@ -293,7 +293,7 @@ impl ServiceAccountKey {
     }
 }
 
-fn parse_endpoint(text: &str, allow_http: bool) -> Result<Url> {
+pub(crate) fn parse_endpoint(text: &str, allow_http: bool) -> Result<Url> {
     let url = Url::parse(text).map_err(|_| anyhow!("the endpoint is not a URL"))?;
     match url.scheme() {
         "https" => {}

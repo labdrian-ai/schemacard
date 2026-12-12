@@ -19,5 +19,6 @@ pub mod mcp;
 pub mod model;
 pub mod repos;
 pub mod s3;
+pub mod snowflake;
 pub mod store;
 pub mod sync;

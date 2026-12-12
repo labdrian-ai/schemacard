@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "b4d4f2eede3c4a9c30636a0cb7f33b1d789ea333",
+    "head": "cdd268ac2ca795502720de8e8374b4317de79dad",
+    "diff_sha256": "f993aa5e5b1436dafe8888a2940fc6f60ee3abef21f3af93725e55fc1c88e0e8",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/snowflake-source/decisions.md",
+      "docs/playbook/works/snowflake-source/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only b4d4f2e cdd268a",
+        "result": "pass",
+        "output": "docs/playbook/README.md, docs/playbook/works/snowflake-source/decisions.md, docs/playbook/works/snowflake-source/spec.md. All three paths are under docs/playbook/."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show cdd268a -s --format=%B",
+        "result": "pass",
+        "output": "The subject is 'docs: define the snowflake-source work', followed by a body paragraph. The last non-empty line is 'Risk: none'. There is no Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook (cwd /home/labdrian/schemacard)",
+        "result": "pass",
+        "output": "check-wiki passed: 122 decisions; exit=0"
+      },
+      {
+        "command": "git show cdd268a:docs/playbook/works/snowflake-source/spec.md | rg -o 'snowflake-source-[0-9]+' | sort -u; git show cdd268a:docs/playbook/works/snowflake-source/decisions.md | rg '^\\| snowflake' | awk -F'|' '{print $2, NF-2}'",
+        "result": "pass",
+        "output": "spec.md names snowflake-source-1 through snowflake-source-8. decisions.md has one row for each of the 8 IDs, each with 5 columns."
+      }
+    ]
+  }
+}
