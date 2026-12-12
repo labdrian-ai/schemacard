@@ -20,6 +20,8 @@ duckdb = ["dep:duckdb"]
 aes-gcm = "0.11"
 anyhow = "1"
 axum = "0.8"
+# BigQuery service-account keys and JWTs; already built for reqwest.
+base64 = "0.23"
 clap = { version = "4", features = ["derive", "env"] }
 # CSV heads of files in S3 sources, and their gzip compression.
 csv = "1"
@@ -68,6 +70,8 @@ url = "2"
 libc = "0.2"
 
 [dev-dependencies]
+# RSA test keys for the BigQuery JWT; the same build rustls already uses.
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 rmcp = { version = "3.13", features = ["client", "transport-io"] }
 tempfile = "3"

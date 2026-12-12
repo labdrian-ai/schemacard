@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "894c1765f61865190d964514a7b544d877a5a1ea",
+    "head": "838bf43acfd6c288470ce2db8edf8888763e188e",
+    "diff_sha256": "255ee7188741f4aafc07b8365ce98e50a1b911069e4f6b9d18f665d21a5fc519",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/bigquery-source/decisions.md",
+      "docs/playbook/works/bigquery-source/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 894c176 838bf43",
+        "result": "pass",
+        "output": "docs/playbook/README.md, docs/playbook/works/bigquery-source/decisions.md, docs/playbook/works/bigquery-source/spec.md. All 3 paths are under docs/playbook/."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 838bf43 -s --format=%B",
+        "result": "pass",
+        "output": "Subject 'docs: define the bigquery-source work' (conventional commit). The body is followed by a final non-empty line 'Risk: none'. There is no Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 112 decisions; exit=0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 838bf43:docs/playbook/works/bigquery-source/spec.md | rg -o 'bigquery-source-[0-9]+' | sort -u; git -C /home/labdrian/schemacard show 838bf43:docs/playbook/works/bigquery-source/decisions.md | rg '^\\| bigquery-source' | awk -F'|' '{print $2, NF-2}'",
+        "result": "pass",
+        "output": "spec.md references bigquery-source-1 through bigquery-source-8. decisions.md has rows bigquery-source-1 through bigquery-source-8, and each row has 5 columns. Every referenced id has a row."
+      }
+    ]
+  }
+}

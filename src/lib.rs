@@ -8,6 +8,7 @@
 // the CLI's `outln!`, which returns the error instead.
 #![deny(clippy::print_stdout)]
 
+pub mod bigquery;
 pub mod cli;
 pub mod config;
 pub mod crypto;

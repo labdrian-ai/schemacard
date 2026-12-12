@@ -265,7 +265,7 @@ fn is_ip(host: &str) -> bool {
 }
 
 /// Percent-decodes `s`; `+` is kept. `what` names the part in errors.
-fn decode(s: &str, what: &str) -> Result<String> {
+pub(crate) fn decode(s: &str, what: &str) -> Result<String> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

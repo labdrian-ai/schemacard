@@ -345,14 +345,14 @@ impl S3Client {
     }
 }
 
-enum ReadError {
+pub(crate) enum ReadError {
     TooLarge,
     Network(reqwest::Error),
 }
 
 /// Reads at most `cap` bytes of the body: the rest is an error, or with
 /// `truncate` dropped unread.
-async fn read_capped(
+pub(crate) async fn read_capped(
     resp: &mut reqwest::Response,
     cap: usize,
     truncate: bool,
