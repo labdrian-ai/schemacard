@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "32896f366757ba289a4f35640565145da3503677",
+    "head": "5a4ffb69f1f4ee18893336d19f8fd446baa889fa",
+    "diff_sha256": "d20825827a7dbe2feaeacae8976c12b7f460ce7243856608f8d96b970f5124df",
+    "paths": [
+      "CHANGELOG.md",
+      "README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/snowflake-source/decisions.md",
+      "docs/playbook/works/snowflake-source/spec.md",
+      "odd/review-results/snowflake-source/32896f366757-1.sweep.json",
+      "odd/review-results/snowflake-source/32896f366757-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 32896f3 5a4ffb6",
+        "result": "pass",
+        "output": "CHANGELOG.md, README.md, docs/playbook/product.md, docs/playbook/technology.md, docs/playbook/works/snowflake-source/decisions.md, docs/playbook/works/snowflake-source/spec.md, odd/review-results/snowflake-source/32896f366757-1.sweep.json, odd/review-results/snowflake-source/32896f366757-2.json. Every path is in an allowed place, and the two odd/review-results files are .json review records."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 5a4ffb6 -s --format=%B",
+        "result": "pass",
+        "output": "Subject 'docs: document Snowflake sources' (conventional commit). The body describes the README, CHANGELOG, product, technology, spec and decisions changes. The last line is 'Risk: none'. There is no Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook (cwd /home/labdrian/schemacard)",
+        "result": "pass",
+        "output": "check-wiki passed: 124 decisions; exit=0"
+      },
+      {
+        "command": "git show 5a4ffb6:README.md, git show 5a4ffb6:src/snowflake/config.rs, git show 5a4ffb6:src/snowflake/client.rs and git show 5a4ffb6:src/drivers/snowflake.rs, extracted to /tmp/tmp.6SzSUGbTQ7, then rg and Read to compare README lines 283-303 and 510 with the code",
+        "result": "pass",
+        "output": "Every stated item matches the code. URL parameters: user, databases, warehouse, role, private_key, private_key_file, token, endpoint and allow_http match the PARAMS list in config.rs. The README's 'exactly one of' private_key, private_key_file or token matches CREDENTIALS and the 'given != 1' check. The default host https://ACCOUNT.snowflakecomputing.com matches (the code lowercases the account). An http endpoint needs allow_http=true. The read_only guard allows only a first word of SELECT, SHOW or DESCRIBE, and outside quotes it refuses ';', '(', ')', '$', '--', '//', '/*' and '->'. MULTI_STATEMENT_COUNT is '1' in each request body, and warehouse and role are sent per statement. Requests use async=true with polling. STATEMENT_TIMEOUT_SECS is 60 and POLL_FOR is 90 s, matching the README's 60 s and 90 s. Redirects are not followed (Policy::none). In the driver, MAX_TABLES = 5_000 and MAX_COLUMNS = 1_000_000 match '5,000 tables and 1,000,000 columns'. The database 'SNOWFLAKE' is filtered out only when databases= is empty. The statements are fixed: INFORMATION_SCHEMA.TABLES/COLUMNS, SHOW PRIMARY KEYS and SHOW IMPORTED KEYS. No mismatch found."
+      },
+      {
+        "command": "git show 5a4ffb6:docs/playbook/works/snowflake-source/decisions.md and git show 5a4ffb6:docs/playbook/technology.md, extracted to /tmp/tmp.6SzSUGbTQ7; rg -n 'snowflake-source-' decisions.md | awk -F'|' '{print NF-2}'; rg -n -i snowflake technology.md",
+        "result": "pass",
+        "output": "Rows snowflake-source-1 through -10 exist, on lines 7-16, and each row has 5 columns. Row -9 gives 82 s and 30,030,088 bytes (22,625,216 stripped) before, and 79 s and 30,355,520 bytes (22,917,568 stripped) with the driver: +0.33 MB, +0.29 MB stripped. The technology.md Snowflake row says '+0.33 MB (30.03 to 30.36 MB, +0.29 MB stripped)' and '82 and 79 s'. These are consistent: the differences are 325,432 bytes and 292,352 bytes."
+      }
+    ]
+  }
+}
