@@ -85,6 +85,19 @@ pub fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// The error under a result with more rows than the caller allows, so the
+/// caller can tell it from other failures.
+#[derive(Debug)]
+pub struct TooManyRows;
+
+impl std::fmt::Display for TooManyRows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("more rows than allowed")
+    }
+}
+
+impl std::error::Error for TooManyRows {}
+
 /// A statement's result: lower-case column names and rows of text values
 /// (`None` for SQL `NULL`).
 #[derive(Debug, Default, PartialEq)]
@@ -343,7 +356,8 @@ fn add_rows(rows: &mut Rows, data: Option<Value>, max_rows: usize, what: &str) -
         Some(_) => bail!("Snowflake's rows for {what} are not the JSON expected"),
     };
     if rows.data.len() + data.len() > max_rows {
-        bail!("{what} has more than {max_rows} rows");
+        return Err(anyhow::Error::new(TooManyRows)
+            .context(format!("{what} has more than {max_rows} rows")));
     }
     for row in data {
         let Value::Array(cells) = row else {

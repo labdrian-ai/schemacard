@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::{BoxFuture, Driver};
 use crate::model::{Column, ForeignKey, Properties, Snapshot, Table, TableKind};
-use crate::snowflake::client::{Rows, quote};
+use crate::snowflake::client::{Rows, TooManyRows, quote};
 use crate::snowflake::{SnowflakeClient, SnowflakeConfig, config};
 
 /// The most tables catalogued from one source.
@@ -94,7 +94,8 @@ pub async fn snapshot(client: &SnowflakeClient, max_tables: usize) -> Result<Sna
                 &what,
                 max_tables + 1,
             )
-            .await?;
+            .await
+            .map_err(|e| too_many(e, &format!("{max_tables} tables")))?;
         for row in &rows.data {
             let (Some(schema), Some(name)) = (
                 cell(&rows, row, "table_schema"),
@@ -103,8 +104,12 @@ pub async fn snapshot(client: &SnowflakeClient, max_tables: usize) -> Result<Sna
                 bail!("Snowflake listed a table of database {db} without its schema or name");
             };
             if tables.len() == max_tables {
+                return Err(too_many_error(&format!("{max_tables} tables")));
+            }
+            let schema = format!("{db}.{schema}");
+            if tables.contains_key(&(schema.clone(), name.to_string())) {
                 bail!(
-                    "the account holds more than the {max_tables} tables catalogued; list fewer databases with databases=A,B"
+                    "two tables are both named {schema}.{name} (a database or schema name holds a '.'); leave one database out with databases=A,B"
                 );
             }
             let table_type = cell(&rows, row, "table_type").unwrap_or("BASE TABLE");
@@ -126,7 +131,6 @@ pub async fn snapshot(client: &SnowflakeClient, max_tables: usize) -> Result<Sna
             if cell(&rows, row, "is_transient") == Some("YES") {
                 properties.insert("is_transient".into(), json!(true));
             }
-            let schema = format!("{db}.{schema}");
             tables.insert(
                 (schema.clone(), name.to_string()),
                 Table {
@@ -135,11 +139,10 @@ pub async fn snapshot(client: &SnowflakeClient, max_tables: usize) -> Result<Sna
                     kind,
                     columns: Vec::new(),
                     primary_key: Vec::new(),
-                    row_estimate: match kind {
-                        TableKind::Table => {
-                            cell(&rows, row, "row_count").and_then(|n| n.parse().ok())
-                        }
-                        TableKind::View => None,
+                    // A materialized view stores its rows; a view has none.
+                    row_estimate: match table_type {
+                        "VIEW" => None,
+                        _ => cell(&rows, row, "row_count").and_then(|n| n.parse().ok()),
                     },
                     properties,
                 },
@@ -156,15 +159,11 @@ pub async fn snapshot(client: &SnowflakeClient, max_tables: usize) -> Result<Sna
                      ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
                 ),
                 &what,
-                MAX_COLUMNS - columns_read + 1,
+                MAX_COLUMNS - columns_read,
             )
-            .await?;
+            .await
+            .map_err(|e| too_many(e, &format!("{MAX_COLUMNS} columns")))?;
         columns_read += rows.data.len();
-        if columns_read > MAX_COLUMNS {
-            bail!(
-                "the account holds more than the {MAX_COLUMNS} columns catalogued; list fewer databases with databases=A,B"
-            );
-        }
         for row in &rows.data {
             let (Some(schema), Some(table), Some(name), Some(data_type)) = (
                 cell(&rows, row, "table_schema"),
@@ -217,19 +216,35 @@ pub async fn snapshot(client: &SnowflakeClient, max_tables: usize) -> Result<Sna
             &["schema_name", "table_name", "column_name", "key_sequence"],
         ) {
             let mut keys: BTreeMap<(String, String), Vec<(i64, String)>> = BTreeMap::new();
+            let mut broken: HashSet<(String, String)> = HashSet::new();
             for row in &rows.data {
-                if let (Some(s), Some(t), Some(c), Some(n)) = (
+                let (Some(s), Some(t)) = (
                     cell(&rows, row, "schema_name"),
                     cell(&rows, row, "table_name"),
+                ) else {
+                    tracing::warn!("{db}: a primary key row names no table; left out");
+                    continue;
+                };
+                let key = (format!("{db}.{s}"), t.to_string());
+                match (
                     cell(&rows, row, "column_name"),
                     cell(&rows, row, "key_sequence").and_then(|n| n.parse::<i64>().ok()),
                 ) {
-                    keys.entry((format!("{db}.{s}"), t.to_string()))
-                        .or_default()
-                        .push((n, c.to_string()));
+                    (Some(c), Some(n)) => keys.entry(key).or_default().push((n, c.to_string())),
+                    _ => {
+                        tracing::warn!(
+                            "{}.{}: a primary key row lacks its column or position; the key is left out",
+                            key.0,
+                            key.1
+                        );
+                        broken.insert(key);
+                    }
                 }
             }
             for (key, mut cols) in keys {
+                if broken.contains(&key) {
+                    continue;
+                }
                 if let Some(t) = tables.get_mut(&key) {
                     cols.sort();
                     t.primary_key = cols.into_iter().map(|(_, c)| c).collect();
@@ -253,6 +268,20 @@ pub async fn snapshot(client: &SnowflakeClient, max_tables: usize) -> Result<Sna
     for t in tables.values_mut() {
         t.columns.sort_by_key(|c| c.ordinal);
     }
+    // Only keys between tables this sync catalogued.
+    foreign_keys.retain(|fk| {
+        let known = tables.contains_key(&(fk.from_schema.clone(), fk.from_table.clone()))
+            && tables.contains_key(&(fk.to_schema.clone(), fk.to_table.clone()));
+        if !known {
+            tracing::warn!(
+                "{}.{}: foreign key {} refers to a table not catalogued; left out",
+                fk.from_schema,
+                fk.from_table,
+                fk.name
+            );
+        }
+        known
+    });
     foreign_keys.sort_by(|a: &ForeignKey, b| {
         (&a.from_schema, &a.from_table, &a.name).cmp(&(&b.from_schema, &b.from_table, &b.name))
     });
@@ -284,6 +313,7 @@ fn foreign_keys_of(db: &str, rows: &Rows, catalogued: &HashSet<&str>) -> Vec<For
     // table and the column pairs in key order.
     type Group = ((String, String), Vec<(i64, String, String)>);
     let mut groups: BTreeMap<(String, String, String), Group> = BTreeMap::new();
+    let mut broken: HashSet<(String, String, String)> = HashSet::new();
     for row in &rows.data {
         let get = |n: &str| cell(rows, row, n);
         let (
@@ -308,7 +338,17 @@ fn foreign_keys_of(db: &str, rows: &Rows, catalogued: &HashSet<&str>) -> Vec<For
             get("key_sequence").and_then(|n| n.parse::<i64>().ok()),
         )
         else {
+            // Without the whole row its constraint cannot be told apart; a
+            // named one is dropped whole below.
             tracing::warn!("{db}: a foreign key row lacks a value; its key is left out");
+            if let (Some(s), Some(t), Some(n)) = (
+                get("fk_schema_name"),
+                get("fk_table_name"),
+                get("fk_name").filter(|n| !n.is_empty()),
+            ) {
+                let fk_db = get("fk_database_name").unwrap_or(db);
+                broken.insert((format!("{fk_db}.{s}"), t.to_string(), n.to_string()));
+            }
             continue;
         };
         if !catalogued.contains(pk_db) || !catalogued.contains(fk_db) {
@@ -317,7 +357,12 @@ fn foreign_keys_of(db: &str, rows: &Rows, catalogued: &HashSet<&str>) -> Vec<For
             );
             continue;
         }
-        let name = get("fk_name").filter(|n| !n.is_empty()).unwrap_or_default();
+        // Rows are grouped by constraint name; an unnamed key cannot be
+        // told from another one of the same table.
+        let Some(name) = get("fk_name").filter(|n| !n.is_empty()) else {
+            tracing::warn!("{fk_db}.{fk_schema}.{fk_table}: a foreign key has no name; left out");
+            continue;
+        };
         let entry = groups
             .entry((
                 format!("{fk_db}.{fk_schema}"),
@@ -333,13 +378,12 @@ fn foreign_keys_of(db: &str, rows: &Rows, catalogued: &HashSet<&str>) -> Vec<For
         entry.1.push((seq, fk_col.to_string(), pk_col.to_string()));
     }
     let mut out = Vec::new();
-    for ((from_schema, from_table, name), ((to_schema, to_table), mut pairs)) in groups {
+    for (key, ((to_schema, to_table), mut pairs)) in groups {
+        if broken.contains(&key) {
+            continue;
+        }
+        let (from_schema, from_table, name) = key;
         pairs.sort();
-        let name = if name.is_empty() {
-            format!("fk_{from_table}_{}", out.len() + 1)
-        } else {
-            name
-        };
         out.push(ForeignKey {
             name,
             from_schema,
@@ -351,6 +395,22 @@ fn foreign_keys_of(db: &str, rows: &Rows, catalogued: &HashSet<&str>) -> Vec<For
         });
     }
     out
+}
+
+/// The error for more tables or columns than a source catalogues.
+fn too_many_error(what: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "the account holds more than the {what} catalogued per source; list fewer databases with databases=A,B"
+    )
+}
+
+/// Turns the client's row bound into [`too_many_error`]; other errors pass.
+fn too_many(e: anyhow::Error, what: &str) -> anyhow::Error {
+    if e.downcast_ref::<TooManyRows>().is_some() {
+        too_many_error(what)
+    } else {
+        e
+    }
 }
 
 /// A column's type: `DATA_TYPE` with its length, precision and scale.

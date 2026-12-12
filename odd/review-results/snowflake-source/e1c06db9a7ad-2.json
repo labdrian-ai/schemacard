@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "32fe3d0c5e3b3f0ec5bf204d5c6e37a4290d4ce9",
+    "head": "e1c06db9a7adb20c7f3061d78964ea5965ab0e6a",
+    "diff_sha256": "617c4434f9b2e7e7102a549d71192c5ad6578e8307d49d79061d3e98864ee386",
+    "paths": [
+      "docs/playbook/works/snowflake-source/decisions.md",
+      "odd/review-results/snowflake-source/99584fd8f28a-1.sweep.json",
+      "odd/review-results/snowflake-source/99584fd8f28a-2.json",
+      "src/snowflake/client.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "32fe3d0c5e3b3f0ec5bf204d5c6e37a4290d4ce9",
+      "head": "e1c06db9a7adb20c7f3061d78964ea5965ab0e6a",
+      "diff_sha256": "617c4434f9b2e7e7102a549d71192c5ad6578e8307d49d79061d3e98864ee386"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/snowflake-source/decisions.md",
+        "odd/review-results/snowflake-source/99584fd8f28a-1.sweep.json",
+        "odd/review-results/snowflake-source/99584fd8f28a-2.json",
+        "src/snowflake/client.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the whole diff at /tmp/claude-1000/s/993686191824/scratchpad/sf-guard.diff. It changes 4 paths: decisions.md row -4, two added review-record JSON files, and src/snowflake/client.rs (the guard at line 72 and two refused test inputs at lines 547-549).",
+      "Read read_only in full at the head (/home/labdrian/schemacard-worktrees/review-e1c06db9a7ad/src/snowflake/client.rs:32-81) and its test at client.rs:520-558.",
+      "Fix check: client.rs:72 now refuses '/' followed by '*' or '/' outside quotes. The earlier bypass input \"SELECT 1 // '\\n; DROP TABLE t //'\" is refused at the first '//' before any quote opens, and it is in the refused test list at client.rs:549. The fix is correct.",
+      "Comment forms, traced by hand: '--' (line 70), '//' and '/* */' (line 72) are all refused outside quotes. As far as I know Snowflake has no '#' comment. Optimizer-hint '/*+' is covered by '/*'.",
+      "String and identifier escapes, traced by hand: in '...' a backslash skips the next character (lines 63-65), which matches Snowflake's backslash escapes. In \"...\" there is no backslash escape, which also matches. A doubled quote stays inside (lines 54-57). Inputs traced: '\\'' , '\\\\' , 'a''b' , a trailing backslash (the quote stays open, so the input is refused at line 77), a ' inside \"...\" and the reverse, and adjacent literals 'a' 'b'. In each case the guard and Snowflake agree on where the quotes end. X'..' hex literals lex the same way.",
+      "'$$' strings: any '$' outside quotes is refused (line 69), so a dollar-quoted body is never treated as plain text. Positional $1 and SYSTEM$ are refused too.",
+      "Whitespace: line breaks do not matter now, because every comment form is refused outside quotes, so no line-terminator mismatch can end a comment early or late. Rust's split_whitespace counts Unicode whitespace (for example U+00A0) when it finds the first word (lines 42-46). Snowflake may not count it, but at worst Snowflake then reports a syntax error; this cannot let a second statement through. A character Snowflake might count as whitespace but Rust does not (for example U+200B) makes the first word fail to match, so the statement is refused.",
+      "Operators: '->>' and '->' are refused at line 70. '(' and ')' are refused at line 69, so no function call and no subquery.",
+      "Not verified (no documentation checked): that Snowflake has no raw-string literal prefix (such as r'...') in which a backslash does not escape. If such a prefix existed, \"SELECT r'a\\' ; DROP TABLE t; SELECT '\" would split differently in the guard and in Snowflake. I recall no such form, so this is not reported as a finding. MULTI_STATEMENT_COUNT=1 would still refuse it.",
+      "decisions.md row -4 now lists all three comment forms and states the NEXTVAL limit; this matches the code at client.rs:67-74.",
+      "Ran nothing: no cargo, git or test commands."
+    ]
+  }
+}

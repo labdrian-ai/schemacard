@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "99584fd8f28a892a58a88ff3996097f435180afd",
+    "head": "32fe3d0c5e3b3f0ec5bf204d5c6e37a4290d4ce9",
+    "diff_sha256": "30882743e4842ed157df0258d9da3551824d392ad60bb9f7e4ab2f09a55489d2",
+    "paths": [
+      "src/drivers/mod.rs",
+      "src/drivers/snowflake.rs",
+      "src/drivers/snowflake/tests.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "99584fd8f28a892a58a88ff3996097f435180afd",
+      "head": "32fe3d0c5e3b3f0ec5bf204d5c6e37a4290d4ce9",
+      "diff_sha256": "30882743e4842ed157df0258d9da3551824d392ad60bb9f7e4ab2f09a55489d2"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/drivers/mod.rs",
+        "src/drivers/snowflake.rs",
+        "src/drivers/snowflake/tests.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/snowflake.rs:310-313",
+        "severity": "WARNING",
+        "claim": "A row of SHOW IMPORTED KEYS that lacks one value, or whose key_sequence does not parse, is skipped on its own (`continue`), but the other rows of the same constraint are still grouped and emitted. The warning says 'its key is left out', yet the rest of the key is kept. Scenario: a 2-column FK ORDERS(CUST_ID, REGION) -> CUSTOMERS(ID, REGION) whose second row has a NULL pk_column_name is stored as a complete 1-column key ORDERS(CUST_ID) -> CUSTOMERS(ID). Agents are then served a wrong relation over MCP. Fix: mark the (fk table, fk_name) group as broken and drop the whole group.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:310-313 (continue per row) vs 320-333 (grouping of the remaining rows)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/snowflake.rs:221-230",
+        "severity": "WARNING",
+        "claim": "The primary-key loop drops, without any warning, a SHOW PRIMARY KEYS row that lacks a value or has a key_sequence that does not parse, and keeps the other rows. The table then gets a partial composite primary key. Scenario: ORDERS(ID, CUSTOMER_ID) where the CUSTOMER_ID row's key_sequence is not an integer: primary_key becomes [ID] and is stored as pk_position on one column only.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:221-230"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/snowflake.rs:320-333",
+        "severity": "WARNING",
+        "claim": "Foreign keys are grouped by (fk schema, fk table, fk_name), with an empty fk_name turned into \"\". So every unnamed FK of one table falls into a single group. The referenced table is taken from the first row only, and the pairs are merged and sorted by key_sequence. Scenario: ORDERS has two unnamed single-column FKs (CUSTOMER_ID -> CUSTOMERS.ID and PRODUCT_ID -> PRODUCTS.ID). They produce one FK fk_ORDERS_1 ORDERS(CUSTOMER_ID, PRODUCT_ID) -> CUSTOMERS(ID, ID). The trigger depends on Snowflake returning an empty fk_name, which normally does not happen because it names constraints itself, hence WARNING.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:320-333"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/snowflake.rs:129-131",
+        "severity": "WARNING",
+        "claim": "A schema is keyed by the text `{db}.{schema}`, which is ambiguous when a quoted database or schema name contains a dot. Database \"A.B\" with schema C and database A with schema \"B.C\" both give \"A.B.C\". The later tables.insert silently replaces the earlier Table (its kind, properties and row estimate are lost). The columns of both tables are then pushed into the one entry, so column names and ordinals are duplicated or mixed, and the store's UNIQUE(source_id, schema_name, table_name, column_name) merges them. PK and FK lookups go to the wrong table in the same way.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:129-131",
+          "src/drivers/snowflake.rs:177",
+          "src/store.rs:69"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/drivers/snowflake.rs:76-85",
+        "severity": "WARNING",
+        "claim": "The names in databases= are used exactly as typed inside a quoted identifier (quote keeps their case). Snowflake stores names that were created unquoted in upper case. Scenario: a user writes databases=shop for database SHOP; the driver sends FROM \"shop\".INFORMATION_SCHEMA.TABLES, Snowflake answers 002003 'does not exist or not authorized', and the whole sync fails. Nothing at source add or in the error says that the name is case-sensitive. snowflake-source-4 documents the quoting but not this effect on users.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:76-85",
+          "src/snowflake/client.rs:83-85",
+          "src/snowflake/config.rs:156-172"
+        ]
+      },
+      {
+        "id": "F6",
+        "location": "src/drivers/snowflake.rs:84-97",
+        "severity": "WARNING",
+        "claim": "On the default path, every database that SHOW DATABASES lists, apart from SNOWFLAKE, is queried, and the first statement that fails aborts the whole sync with `?`. Scenario: one inbound shared database whose provider has revoked the share, or an application database the role cannot query, still appears in SHOW DATABASES. Its INFORMATION_SCHEMA query fails, so the account catalogs nothing until the user lists every other database by hand with databases=. snowflake-source-6 says a failed statement fails the sync, but the default path applies that to databases the user never chose.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:62-78",
+          "src/drivers/snowflake.rs:84-97"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/drivers/snowflake.rs:159-167",
+        "severity": "SUGGESTION",
+        "claim": "The bounds are passed to the client as max_rows, so most overflows end in the client's generic error, not in the message snowflake-source-6 requires (asking for databases=). (a) A single database with more than 5,001 tables fails with 'the tables of database X has more than 5001 rows' (line 95). (b) Once earlier databases have used up the column budget, the next database fails with 'the columns of database X has more than 1 rows'. The friendly bail at 163-167 fires only when exactly MAX_COLUMNS+1 rows arrive. In case (a), the databases= hint would not help anyway.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:95",
+          "src/drivers/snowflake.rs:159-167",
+          "src/snowflake/client.rs:344-345"
+        ]
+      },
+      {
+        "id": "F8",
+        "location": "src/drivers/snowflake.rs:314-319",
+        "severity": "SUGGESTION",
+        "claim": "Foreign keys are filtered only by database. A key whose referenced table (or referencing table) is in a catalogued database but is missing from the catalog is still emitted and stored in foreign_keys. Scenario: the role can see the FK table but has no privilege on the PK table, so the PK table is absent from INFORMATION_SCHEMA.TABLES. The `tables` map is available and could be checked instead. Relations filter these keys out through PRESENT, but the raw foreign_keys rows are stored without a check.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:314-319",
+          "src/store.rs:606-622"
+        ]
+      },
+      {
+        "id": "F9",
+        "location": "src/drivers/snowflake.rs:138-143",
+        "severity": "SUGGESTION",
+        "claim": "ROW_COUNT is discarded for every view, including MATERIALIZED VIEW, which holds stored rows. snowflake-source-5 says ROW_COUNT is the row estimate, without excluding materialized views. The test pins None for DAILY_TOTALS, whose ROW_COUNT is 365.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/snowflake.rs:138-143",
+          "src/drivers/snowflake/tests.rs:424 (daily.row_estimate == None)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/993686191824/scratchpad/sf-u2.diff (src/drivers/mod.rs, src/drivers/snowflake.rs, src/drivers/snowflake/tests.rs)",
+      "Read src/snowflake/client.rs:75-364 (quote, Rows::index case-insensitive, query, add_rows max_rows behavior, network_error)",
+      "Read src/snowflake/config.rs:150-174 (databases= parsing keeps case)",
+      "Read docs/playbook/works/snowflake-source/spec.md and decisions.md (snowflake-source-2..8)",
+      "Read src/store.rs:505-629 and the foreign_keys schema at src/store.rs:72-83 (no FK validation; objects UNIQUE at :69)",
+      "Read src/store/relations.rs:55-104 (PRESENT filter)",
+      "Compared FK/PK handling with src/drivers/mysql.rs:615-675 and grep of src/drivers/bigquery.rs",
+      "Secrets: driver errors and warnings contain only database, schema and table names and Snowflake's sanitized status text; no key, token or DSN found in the new code",
+      "Identifier quoting: only database names are interpolated, always through quote(); literals are fixed",
+      "Nothing was run (no build, test or command execution)"
+    ]
+  }
+}

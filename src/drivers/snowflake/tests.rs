@@ -420,7 +420,7 @@ async fn catalogs_databases_tables_views_columns_keys_and_properties() {
 
     let daily = &snap.tables[3];
     assert_eq!(daily.properties["table_type"], json!("MATERIALIZED VIEW"));
-    assert_eq!(daily.row_estimate, None);
+    assert_eq!(daily.row_estimate, Some(365));
     assert_eq!(snap.tables[4].columns[0].data_type, "VARIANT");
     assert_eq!(
         snap.tables[4].properties["table_type"],
@@ -487,7 +487,7 @@ async fn more_tables_than_the_bound_and_failed_statements_fail_the_sync() {
     let err = snapshot(&c, 5).await.unwrap_err().to_string();
     assert_eq!(
         err,
-        "the account holds more than the 5 tables catalogued; list fewer databases with databases=A,B"
+        "the account holds more than the 5 tables catalogued per source; list fewer databases with databases=A,B"
     );
     assert_eq!(snapshot(&c, 6).await.unwrap().tables.len(), 6);
 
@@ -497,6 +497,189 @@ async fn more_tables_than_the_bound_and_failed_statements_fail_the_sync() {
         err.starts_with(
             "Snowflake could not run the statement for the tables of database GONE (HTTP 422"
         ),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn one_database_over_the_bound_gets_the_same_advice() {
+    let mock = shop_mock().await;
+    let c = client(&key_dsn(&mock.base, "&databases=SHOP"));
+    let err = snapshot(&c, 1).await.unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "the account holds more than the 1 tables catalogued per source; list fewer databases with databases=A,B"
+    );
+}
+
+/// The acme shop with keys that cannot be kept whole: a composite foreign
+/// key with a row missing a value, an unnamed key, a key to a table not
+/// catalogued, and a primary key with a row missing its position.
+fn broken_keys(statement: &str) -> axum::response::Response {
+    let in_shop = statement.contains("\"SHOP\"");
+    if in_shop && statement.starts_with("SHOW IMPORTED KEYS") {
+        return result(
+            IMPORTED,
+            json!([
+                [
+                    "t",
+                    "SHOP",
+                    "PUBLIC",
+                    "CUSTOMERS",
+                    "ID",
+                    "SHOP",
+                    "PUBLIC",
+                    "ORDERS",
+                    "CUSTOMER_ID",
+                    "1",
+                    "NO ACTION",
+                    "NO ACTION",
+                    "ORDERS_CUSTOMER",
+                    "PK_CUSTOMERS"
+                ],
+                [
+                    "t",
+                    "SHOP",
+                    "PUBLIC",
+                    "CUSTOMERS",
+                    null,
+                    "SHOP",
+                    "PUBLIC",
+                    "ORDERS",
+                    "TOTAL",
+                    "2",
+                    "NO ACTION",
+                    "NO ACTION",
+                    "ORDERS_CUSTOMER",
+                    "PK_CUSTOMERS"
+                ],
+                [
+                    "t",
+                    "SHOP",
+                    "PUBLIC",
+                    "CUSTOMERS",
+                    "ID",
+                    "SHOP",
+                    "PUBLIC",
+                    "ORDER_SUMMARY",
+                    "CUSTOMER_ID",
+                    "1",
+                    "NO ACTION",
+                    "NO ACTION",
+                    "",
+                    "PK_CUSTOMERS"
+                ],
+                [
+                    "t",
+                    "SHOP",
+                    "PUBLIC",
+                    "HIDDEN",
+                    "ID",
+                    "SHOP",
+                    "PUBLIC",
+                    "ORDERS",
+                    "ID",
+                    "1",
+                    "NO ACTION",
+                    "NO ACTION",
+                    "ORDERS_HIDDEN",
+                    "PK_HIDDEN"
+                ],
+                [
+                    "t",
+                    "SHOP",
+                    "PUBLIC",
+                    "ORDERS",
+                    "ID",
+                    "SHOP",
+                    "PUBLIC",
+                    "ORDERS",
+                    "ID",
+                    "1",
+                    "NO ACTION",
+                    "NO ACTION",
+                    "ORDERS_SELF",
+                    "PK_ORDERS"
+                ],
+            ]),
+        );
+    }
+    if in_shop && statement.starts_with("SHOW PRIMARY KEYS") {
+        return result(
+            PRIMARY,
+            json!([
+                [
+                    "t",
+                    "SHOP",
+                    "PUBLIC",
+                    "CUSTOMERS",
+                    "ID",
+                    "1",
+                    null,
+                    "PK_CUSTOMERS"
+                ],
+                [
+                    "t",
+                    "SHOP",
+                    "PUBLIC",
+                    "ORDERS",
+                    "ID",
+                    "1",
+                    null,
+                    "PK_ORDERS"
+                ],
+                [
+                    "t",
+                    "SHOP",
+                    "PUBLIC",
+                    "ORDERS",
+                    "CUSTOMER_ID",
+                    "two",
+                    null,
+                    "PK_ORDERS"
+                ],
+            ]),
+        );
+    }
+    shop(statement)
+}
+
+#[tokio::test]
+async fn keys_that_cannot_be_kept_whole_are_left_out_whole() {
+    let mock = start(Arc::new(|_, _, statement| broken_keys(statement))).await;
+    let c = client(&key_dsn(&mock.base, "&databases=SHOP"));
+    let snap = snapshot(&c, MAX_TABLES).await.unwrap();
+    assert_eq!(snap.tables[0].primary_key, ["ID"]);
+    assert!(snap.tables[1].primary_key.is_empty(), "a partial key");
+    let names: Vec<&str> = snap.foreign_keys.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["ORDERS_SELF"]);
+}
+
+#[tokio::test]
+async fn names_that_collide_through_a_dot_fail_the_sync() {
+    let mock = start(Arc::new(|_, _, statement| {
+        if statement.contains("INFORMATION_SCHEMA.TABLES") {
+            // Database "A" with schema "B.C" and database "A.B" with schema "C".
+            let schema = if statement.contains("\"A.B\"") {
+                "C"
+            } else {
+                "B.C"
+            };
+            return result(
+                TABLES,
+                json!([[schema, "T", "BASE TABLE", null, null, null, "NO", null]]),
+            );
+        }
+        if statement.contains("INFORMATION_SCHEMA.COLUMNS") {
+            return result(COLUMNS, json!([]));
+        }
+        result(PRIMARY, json!([]))
+    }))
+    .await;
+    let c = client(&key_dsn(&mock.base, "&databases=A,A.B"));
+    let err = snapshot(&c, MAX_TABLES).await.unwrap_err().to_string();
+    assert!(
+        err.starts_with("two tables are both named A.B.C.T"),
         "{err}"
     );
 }
