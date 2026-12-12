@@ -18,6 +18,7 @@ pub mod mysql;
 pub mod postgres;
 pub mod postgres_tls;
 pub mod s3;
+pub mod snowflake;
 pub mod sqlite;
 
 /// A boxed future, so drivers stay object safe.
@@ -46,7 +47,15 @@ pub trait Driver: Send + Sync {
 
 /// Names of the drivers. `duckdb` is listed in every build; one built
 /// without the cargo feature `duckdb` says how to get it.
-pub const NAMES: &[&str] = &["bigquery", "duckdb", "mysql", "postgres", "s3", "sqlite"];
+pub const NAMES: &[&str] = &[
+    "bigquery",
+    "duckdb",
+    "mysql",
+    "postgres",
+    "s3",
+    "snowflake",
+    "sqlite",
+];
 
 /// Looks up a driver by name.
 pub fn by_name(name: &str) -> Option<Box<dyn Driver>> {
@@ -60,6 +69,7 @@ pub fn by_name(name: &str) -> Option<Box<dyn Driver>> {
         "postgres" | "postgresql" => Some(Box::new(postgres::PostgresDriver)),
         "sqlite" => Some(Box::new(sqlite::SqliteDriver)),
         "s3" => Some(Box::new(s3::S3Driver)),
+        "snowflake" => Some(Box::new(snowflake::SnowflakeDriver)),
         _ => None,
     }
 }
