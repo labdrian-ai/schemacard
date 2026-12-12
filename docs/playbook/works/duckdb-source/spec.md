@@ -2,7 +2,7 @@
 
 Type: Feature that adds a technology (Define, Technology, Skills): the DuckDB engine.
 
-Status: accepted ([duckdb-source-1](decisions.md)).
+Status: accepted ([duckdb-source-1](decisions.md)); closed 2026-12-12.
 
 Delivery: commit directly to main, one commit per unit.
 
