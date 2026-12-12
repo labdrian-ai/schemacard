@@ -136,7 +136,9 @@ impl BigQueryClient {
                 None => {}
                 Some(Value::Array(found)) => {
                     if out.len() + found.len() > max {
-                        bail!("{what} holds more than {max} {items}");
+                        return Err(anyhow::Error::new(TooMany(format!(
+                            "{what} holds more than {max} {items}"
+                        ))));
                     }
                     out.extend(found);
                 }
@@ -262,6 +264,18 @@ async fn exchange(http: &reqwest::Client, token_url: Url, jwt: &str) -> Result<S
     }
     Ok(token.access_token)
 }
+
+/// A list longer than the bound it was read with; it shows as its text.
+#[derive(Debug)]
+pub struct TooMany(String);
+
+impl std::fmt::Display for TooMany {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TooMany {}
 
 fn network_error(e: &reqwest::Error, who: &str) -> anyhow::Error {
     let what = if e.is_timeout() {

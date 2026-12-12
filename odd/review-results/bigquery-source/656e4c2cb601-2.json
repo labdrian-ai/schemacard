@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1b76b8cd2d4e525000edc66a06b4c82dbfa428b9",
+    "head": "656e4c2cb601b226158576d4896bf47bd2253b09",
+    "diff_sha256": "bdf448694ddb72a4586ac6a17aa2f3c07867c304834e6feb6ce040884cc11560",
+    "paths": [
+      "odd/review-results/bigquery-source/1b76b8cd2d4e-1.sweep.json",
+      "odd/review-results/bigquery-source/1b76b8cd2d4e-2.json",
+      "src/bigquery/client.rs",
+      "src/bigquery/config.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "1b76b8cd2d4e525000edc66a06b4c82dbfa428b9",
+      "head": "656e4c2cb601b226158576d4896bf47bd2253b09",
+      "diff_sha256": "bdf448694ddb72a4586ac6a17aa2f3c07867c304834e6feb6ce040884cc11560"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "odd/review-results/bigquery-source/1b76b8cd2d4e-1.sweep.json",
+        "odd/review-results/bigquery-source/1b76b8cd2d4e-2.json",
+        "src/bigquery/client.rs",
+        "src/bigquery/config.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/bigquery/config.rs:536-539",
+        "severity": "SUGGESTION",
+        "claim": "The regression test for round-1 F2 (key file read twice, second read sealed unchecked) passes on the base code too, so it does not pin the fix. Base normalize() called BigQueryConfig::parse(dsn) first. That call read the file that now holds {\"type\":\"authorized_user\"} and already failed with 'not a service-account key'. The property the fix adds, a single read whose bytes are the bytes checked, is not tested. A file that can be read only once (a FIFO, or a pipe such as /dev/fd/N) or a file swapped between reads would show the difference. The fix itself is correct: the file is read once, at line 207, and the URL built from it is parsed at line 225.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk @@ -188,17 +191,28 @@: the removed line 'BigQueryConfig::parse(dsn)?;' at the top of base normalize() read and validated the file before the second read",
+          "src/bigquery/config.rs:536-539 (the test rewrites the file to an authorized_user key and expects 'not a service-account key', which the base first read also produced)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/bigquery/config.rs:194-207",
+        "severity": "SUGGESTION",
+        "claim": "On the credentials_file path, normalize() now opens and reads the file before it checks the rest of the URL. Base normalize() ran parse(dsn) first, and parse() refuses given != 1, a bad endpoint, a bad allow_http or bad datasets before it reads the file (config.rs:136-166). Failing scenario: `bigquery://acme-shop?credentials=<b64>&credentials_file=/path/to/fifo` used to be refused at once with 'give exactly one of ...'. Now normalize() blocks in read_key_file on the FIFO until something writes to it. With an ordinary file, the same URL now gets the less helpful error 'bigquery URL parameter credentials is given twice' from split() on the URL it builds, instead of 'give exactly one of ...'. Both cases fail safe and leak no secret. Fix: check the URL's non-credential parts and the count of credentials before reading the file.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "worsened",
+        "proof_refs": [
+          "src/bigquery/config.rs:194-207 (split, then read_key_file, and no validation of the other parameters before the read)",
+          "src/bigquery/config.rs:158-166 (parse refuses given != 1 before it reads any file)",
+          "src/bigquery/config.rs:114-116 (split refuses a name given twice, the error the stored URL now hits)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the whole candidate diff",
+      "Read the worktree's src/bigquery/config.rs:1-300, including split, parse, normalize, key_json and read_key_file",
+      "Read validate_dataset: the new 'dataset {name} is listed twice' error prints only a name already restricted to [A-Za-z0-9_], so no secret can appear in it",
+      "Read src/s3/config.rs decode: a non-empty raw value always decodes to a non-empty string or fails, so normalize() and parse() agree on emptiness (round-1 F3 is consistent)",
+      "The list test 'odd' branch would fail on the base (round-1 F4 is pinned)",
+      "Round-1 F1: the with_empty test would fail on the base",
+      "Round-1 F3: normalize(&inline) failed with NotFound on the base",
+      "Round-1 F5: 'datasets=shop,shop' expects 'listed twice', which the base did not produce",
+      "The stored URL always parses: the file path calls parse(&stored) and the no-file path calls parse(dsn) on the string it returns",
+      "Other parameters are kept in order and as written; only empty credential parameters are dropped",
+      "Secrets: the new errors name parameter names, a validated dataset name or {what}; none repeats a credential value",
+      "Ran no commands; I ran no builds and no tests"
+    ]
+  }
+}

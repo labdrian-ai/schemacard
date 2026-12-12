@@ -25,6 +25,8 @@ fn shop(target: &str) -> axum::response::Response {
         ], "nextPageToken": "2"}),
         "/datasets/staging/tables" => json!({"tables": [
             {"tableReference": {"datasetId": "staging", "tableId": "raw_events"}, "type": "EXTERNAL"},
+            {"tableReference": {"datasetId": "staging", "tableId": "daily_totals"}, "type": "MATERIALIZED_VIEW"},
+            {"tableReference": {"datasetId": "staging", "tableId": "orders_snapshot"}, "type": "SNAPSHOT"},
         ]}),
         "/datasets/shop/tables/customers" => json!({
             "type": "TABLE",
@@ -83,6 +85,17 @@ fn shop(target: &str) -> axum::response::Response {
                 {"name": "total", "type": "NUMERIC"},
             ]},
         }),
+        "/datasets/staging/tables/daily_totals" => json!({
+            "type": "MATERIALIZED_VIEW",
+            "numRows": "365",
+            "materializedView": {"query": "SELECT DATE(ordered_at) AS day, SUM(total) AS total FROM shop.orders GROUP BY 1"},
+            "schema": {"fields": [{"name": "day", "type": "DATE", "mode": "nullable"}, {"name": "total", "type": "NUMERIC"}]},
+        }),
+        "/datasets/staging/tables/orders_snapshot" => json!({
+            "type": "SNAPSHOT",
+            "numRows": "48000",
+            "schema": {"fields": [{"name": "id", "type": "INTEGER", "mode": "required"}, {"name": "lines", "type": "STRING", "mode": "repeated"}]},
+        }),
         "/datasets/staging/tables/raw_events" => json!({
             "type": "EXTERNAL",
             "schema": {"fields": [{"name": "payload", "type": "JSON"}]},
@@ -121,9 +134,32 @@ async fn catalogs_datasets_tables_views_columns_keys_and_properties() {
             ("shop", "customers", TableKind::Table),
             ("shop", "order_summary", TableKind::View),
             ("shop", "orders", TableKind::Table),
+            ("staging", "daily_totals", TableKind::View),
+            ("staging", "orders_snapshot", TableKind::Table),
             ("staging", "raw_events", TableKind::Table),
         ]
     );
+
+    // A materialized view is a view with its query and row count; modes
+    // are read in any case.
+    let daily = &snap.tables[3];
+    assert_eq!(daily.properties["table_type"], json!("MATERIALIZED_VIEW"));
+    assert!(
+        daily.properties["query"]
+            .as_str()
+            .unwrap()
+            .starts_with("SELECT DATE")
+    );
+    assert_eq!(daily.row_estimate, Some(365));
+    assert!(daily.columns[0].nullable);
+    let snapshot = &snap.tables[4];
+    assert_eq!(snapshot.properties["table_type"], json!("SNAPSHOT"));
+    let cols: Vec<(&str, bool)> = snapshot
+        .columns
+        .iter()
+        .map(|c| (c.data_type.as_str(), c.nullable))
+        .collect();
+    assert_eq!(cols, [("INT64", false), ("ARRAY<STRING>", false)]);
 
     let customers = &snap.tables[0];
     assert_eq!(customers.row_estimate, Some(1520));
@@ -233,7 +269,7 @@ async fn catalogs_datasets_tables_views_columns_keys_and_properties() {
             .starts_with("SELECT customer_id")
     );
 
-    let raw = &snap.tables[3];
+    let raw = &snap.tables[5];
     assert_eq!(raw.properties["table_type"], json!("EXTERNAL"));
     assert_eq!(raw.columns[0].data_type, "JSON");
 
@@ -248,8 +284,8 @@ async fn catalogs_datasets_tables_views_columns_keys_and_properties() {
 async fn the_datasets_parameter_reads_only_those() {
     let mock = shop_mock().await;
     let snap = sync(&mock, "&datasets=staging", MAX_TABLES).await.unwrap();
-    assert_eq!(snap.tables.len(), 1);
-    assert_eq!(snap.tables[0].name, "raw_events");
+    assert_eq!(snap.tables.len(), 3);
+    assert!(snap.tables.iter().all(|t| t.schema == "staging"));
     let hits = mock.hits.lock().unwrap().clone();
     assert!(
         hits.iter()
@@ -261,13 +297,13 @@ async fn the_datasets_parameter_reads_only_those() {
 #[tokio::test]
 async fn more_tables_than_the_bound_fail_the_sync() {
     let mock = shop_mock().await;
-    let err = sync(&mock, "", 3).await.unwrap_err().to_string();
+    let err = sync(&mock, "", 5).await.unwrap_err().to_string();
     assert_eq!(
         err,
-        "project acme-shop holds more than the 3 tables catalogued; register fewer datasets with datasets=A,B"
+        "project acme-shop holds more than the 5 tables catalogued; register fewer datasets with datasets=A,B"
     );
     // Exactly at the bound is fine.
-    assert_eq!(sync(&mock, "", 4).await.unwrap().tables.len(), 4);
+    assert_eq!(sync(&mock, "", 6).await.unwrap().tables.len(), 6);
 }
 
 #[tokio::test]
@@ -340,6 +376,9 @@ fn types_and_odd_answers() {
             {"columnReferences": [{"referencingColumn": "a", "referencedColumn": "b"}]},
             {"referencedTable": {"datasetId": "shop", "tableId": "y"},
              "columnReferences": [{"referencingColumn": "a", "referencedColumn": "b"}]},
+            // One pair incomplete: the whole key is left out, not shortened.
+            {"referencedTable": {"datasetId": "shop", "tableId": "y"},
+             "columnReferences": [{"referencingColumn": "a", "referencedColumn": "b"}, {"referencingColumn": "c"}]},
         ]}}),
     )
     .unwrap();
@@ -347,6 +386,38 @@ fn types_and_odd_answers() {
     assert_eq!(table.properties["table_type"], json!("TABLE"));
     assert_eq!(fks.len(), 1);
     assert_eq!(fks[0].name, "fk_x_3");
+
+    // Missing values are refused or left out, never invented.
+    let err = |v: serde_json::Value| {
+        table_from(
+            "acme-shop",
+            "shop",
+            "x",
+            &json!({"schema": {"fields": [v]}}),
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    assert_eq!(
+        err(json!({"name": "a"})),
+        "table shop.x: field a has no type"
+    );
+    assert_eq!(
+        err(json!({"name": "a", "type": "RECORD", "fields": [{"type": "STRING"}]})),
+        "table shop.x: a nested field has no name"
+    );
+    assert_eq!(t(json!({"type": "RANGE"})), "RANGE");
+    let (table, _) = table_from(
+        "acme-shop",
+        "shop",
+        "x",
+        &json!({"rangePartitioning": {"range": {"start": "0"}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        table.properties["partitioning"],
+        json!({"type": "RANGE", "start": 0, "require_partition_filter": false})
+    );
 }
 
 #[test]

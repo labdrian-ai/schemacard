@@ -14,6 +14,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use super::{BoxFuture, Driver};
+use crate::bigquery::client::TooMany;
 use crate::bigquery::{BigQueryClient, BigQueryConfig, config};
 use crate::model::{Column, ForeignKey, Properties, Snapshot, Table, TableKind};
 
@@ -83,7 +84,7 @@ pub async fn snapshot(client: Arc<BigQueryClient>, max_tables: usize) -> Result<
             )
             .await
             .map_err(|e| {
-                if e.to_string().ends_with(&format!("more than {room} tables")) {
+                if e.downcast_ref::<TooMany>().is_some() {
                     anyhow!(
                         "project {project} holds more than the {max_tables} tables catalogued; register fewer datasets with datasets=A,B"
                     )
@@ -223,22 +224,30 @@ pub fn table_from(
                 );
                 continue;
             }
-            let pairs: Vec<(String, String)> = match fk.get("columnReferences") {
-                Some(Value::Array(refs)) => refs
+            // A pair without both columns would leave a shorter key than
+            // the one declared: the whole key is left out instead.
+            let pairs: Option<Vec<(String, String)>> = match fk.get("columnReferences") {
+                Some(Value::Array(refs)) if !refs.is_empty() => refs
                     .iter()
-                    .filter_map(|r| {
+                    .map(|r| {
                         Some((
-                            text(r, "/referencingColumn")?.to_string(),
-                            text(r, "/referencedColumn")?.to_string(),
+                            text(r, "/referencingColumn")
+                                .filter(|c| !c.is_empty())?
+                                .to_string(),
+                            text(r, "/referencedColumn")
+                                .filter(|c| !c.is_empty())?
+                                .to_string(),
                         ))
                     })
                     .collect(),
-                _ => Vec::new(),
+                _ => None,
             };
-            if pairs.is_empty() {
-                tracing::warn!("{dataset}.{name}: foreign key {fk_name} has no columns; left out");
+            let Some(pairs) = pairs else {
+                tracing::warn!(
+                    "{dataset}.{name}: foreign key {fk_name} has no columns or an incomplete pair; left out"
+                );
                 continue;
-            }
+            };
             foreign_keys.push(ForeignKey {
                 name: fk_name,
                 from_schema: dataset.to_string(),
@@ -286,10 +295,9 @@ fn partitioning(t: &Value) -> Option<Value> {
         let range = t.get("rangePartitioning")?;
         let mut p = serde_json::Map::new();
         p.insert("type".into(), json!("RANGE"));
-        p.insert(
-            "field".into(),
-            json!(text(range, "/field").unwrap_or_default()),
-        );
+        if let Some(field) = text(range, "/field") {
+            p.insert("field".into(), json!(field));
+        }
         for (key, pointer) in [
             ("start", "/range/start"),
             ("end", "/range/end"),
@@ -319,7 +327,7 @@ fn column(field: &Value, ordinal: i64) -> Result<Column> {
     Ok(Column {
         name: name.to_string(),
         data_type: sql_type(field, 0)?,
-        nullable: matches!(text(field, "/mode"), None | Some("NULLABLE")),
+        nullable: mode(field) == "NULLABLE",
         default: text(field, "/defaultValueExpression")
             .filter(|d| !d.is_empty())
             .map(String::from),
@@ -337,9 +345,9 @@ fn nested(field: &Value, depth: usize) -> Result<Value> {
     if let Some(Value::Array(fields)) = field.get("fields") {
         for f in fields {
             let mut one = serde_json::Map::new();
-            one.insert("name".into(), json!(text(f, "/name").unwrap_or_default()));
+            one.insert("name".into(), json!(nested_name(f)?));
             one.insert("type".into(), json!(sql_type(f, depth + 1)?));
-            one.insert("mode".into(), json!(text(f, "/mode").unwrap_or("NULLABLE")));
+            one.insert("mode".into(), json!(mode(f)));
             if let Some(d) = text(f, "/description").filter(|d| !d.is_empty()) {
                 one.insert("description".into(), json!(d));
             }
@@ -352,6 +360,20 @@ fn nested(field: &Value, depth: usize) -> Result<Value> {
     Ok(Value::Array(out))
 }
 
+/// A field's mode in upper case; `NULLABLE` when the answer leaves it out,
+/// as BigQuery documents.
+fn mode(field: &Value) -> String {
+    text(field, "/mode")
+        .unwrap_or("NULLABLE")
+        .to_ascii_uppercase()
+}
+
+fn nested_name(field: &Value) -> Result<&str> {
+    text(field, "/name")
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| anyhow!("a nested field has no name"))
+}
+
 /// The GoogleSQL type of a field: legacy names in their standard form,
 /// parameters, `STRUCT<...>` for records and `ARRAY<...>` when repeated.
 pub fn sql_type(field: &Value, depth: usize) -> Result<String> {
@@ -359,7 +381,13 @@ pub fn sql_type(field: &Value, depth: usize) -> Result<String> {
         bail!("its fields nest deeper than {MAX_DEPTH} levels");
     }
     let raw = text(field, "/type")
-        .unwrap_or("STRING")
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| {
+            anyhow!(
+                "field {} has no type",
+                text(field, "/name").unwrap_or("without a name")
+            )
+        })?
         .to_ascii_uppercase();
     let max_length = number(field, "/maxLength");
     let precision = number(field, "/precision");
@@ -372,19 +400,15 @@ pub fn sql_type(field: &Value, depth: usize) -> Result<String> {
             let mut parts = Vec::new();
             if let Some(Value::Array(fields)) = field.get("fields") {
                 for f in fields {
-                    parts.push(format!(
-                        "{} {}",
-                        text(f, "/name").unwrap_or_default(),
-                        sql_type(f, depth + 1)?
-                    ));
+                    parts.push(format!("{} {}", nested_name(f)?, sql_type(f, depth + 1)?));
                 }
             }
             format!("STRUCT<{}>", parts.join(", "))
         }
-        "RANGE" => format!(
-            "RANGE<{}>",
-            text(field, "/rangeElementType/type").unwrap_or("DATE")
-        ),
+        "RANGE" => match text(field, "/rangeElementType/type") {
+            Some(element) => format!("RANGE<{element}>"),
+            None => raw,
+        },
         "STRING" | "BYTES" => match max_length {
             Some(n) => format!("{raw}({n})"),
             None => raw,
@@ -396,7 +420,7 @@ pub fn sql_type(field: &Value, depth: usize) -> Result<String> {
         },
         _ => raw,
     };
-    Ok(if text(field, "/mode") == Some("REPEATED") {
+    Ok(if mode(field) == "REPEATED" {
         format!("ARRAY<{base}>")
     } else {
         base
