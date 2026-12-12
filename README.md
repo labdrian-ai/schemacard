@@ -137,6 +137,7 @@ Defaults: the store is in the platform data directory (`~/.local/share/schemacar
 - **PostgreSQL** 12 or later: a key-value (`host=… user=… dbname=…`) or URL connection string, with TLS set as below.
 - **MySQL** and **MariaDB**: a `mysql://` URL with the MySQL client's TLS options ([below](#mysql-and-mariadb)).
 - **DuckDB**: the path of a DuckDB file, in a binary built with the cargo feature `duckdb` ([below](#duckdb)).
+- **BigQuery**: a `bigquery://PROJECT` URL with a service-account key or an access token, read through the REST API ([below](#bigquery)).
 - **S3** and compatible storage (AWS S3, MinIO, Cloudflare R2): Parquet and CSV files under a bucket and prefix, each file a table ([below](#s3-and-compatible-storage)).
 
 ### PostgreSQL TLS
@@ -255,6 +256,28 @@ schemacard sync lake
 The source is the path of an existing DuckDB file, made absolute and checked at `source add`. In-memory databases, MotherDuck (`md:`), URLs and directories are refused.
 
 **Read-only.** The file is opened in DuckDB's read-only access mode, with `enable_external_access` off (no other file, no network), extension loading and installing off, and the configuration locked, so no statement can change these; schemacard reads only DuckDB's catalog. Nothing is written to the file or beside it. DuckDB lets one process write a file or several read it, not both: while another process has the file open for writing, the sync fails with that reason; sync a copy, or when the writer is done.
+
+## BigQuery
+
+A source with the driver `bigquery` catalogs the datasets of one Google Cloud project through BigQuery's REST API: tables, views, materialized views, external tables and snapshots; columns with their GoogleSQL type (`INT64`, `NUMERIC(10, 2)`, `STRING(320)`, `ARRAY<STRUCT<sku STRING, qty INT64>>`), nullability (`REQUIRED`), default expression and description; table and column descriptions (shown as the property `comment`), the nested fields of a `RECORD` column (the property `fields`), partitioning, clustering, labels, size, a view's query, the row count, and the primary and foreign keys BigQuery holds (declared, not enforced). Each dataset is a schema. Add one source per project.
+
+```sh
+# A service-account key file: read once, sealed into the store, then no longer needed.
+echo "bigquery://acme-shop?credentials_file=$HOME/keys/catalog.json" \
+  | schemacard source add warehouse --driver bigquery --dsn -
+
+# Only some datasets, with the key inline in base64.
+echo "bigquery://acme-shop?datasets=shop,staging&credentials=$(base64 -w0 catalog.json)" \
+  | schemacard source add warehouse --driver bigquery --dsn -
+
+# An access token (it expires, usually within an hour: for a one-off sync).
+echo "bigquery://acme-shop?access_token=$(gcloud auth print-access-token)" \
+  | schemacard source add warehouse --driver bigquery --dsn -
+```
+
+Give exactly one of `credentials` (the key JSON in base64, standard or URL-safe), `credentials_file` or `access_token`. Without `datasets`, every dataset the credentials can list is read, hidden ones left out. `endpoint=URL` sends the API requests elsewhere (an emulator), and an `http://` endpoint needs `allow_http=true`; Google's token endpoint is always `https://oauth2.googleapis.com/token`. As in the S3 URL, a `&` inside a value is written `%26`.
+
+**Read-only.** A key is turned into an access token that carries only the `bigquery.readonly` scope, so Google refuses writes with it. schemacard then sends only `GET` requests to list datasets, list tables and read each table's metadata: no query, no job, no table data, so a sync is not billed. Give the service account the BigQuery Metadata Viewer role (`roles/bigquery.metadataViewer`) on the project or the datasets, and nothing else.
 
 ## S3 and compatible storage
 
@@ -460,6 +483,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - S3: one table per file, no partitioned datasets; credentials only in the source URL (no AWS profiles, environment variables or instance roles); Parquet nested fields are one column each and Parquet or CSV data beyond the footer or the first MiB is never read. A `&` inside a URL value must be written `%26`, or the value ends there. Naming the AWS endpoint explicitly with a dotted bucket and `addressing=virtual` fails at TLS instead of with a hint. A request that fails while reading a file (network, throttling, credentials without `s3:GetObject`, a file changed or removed during the sync) fails the whole sync, so the catalog keeps the previous columns; run the sync again. There is no retry, so a prefix where jobs keep writing and removing files (such as temporary output) can fail syncs until it is quiet; register a prefix that holds only finished files. A key with `.` or `..` segments cannot be requested and is recorded as that file's error. An object the server refuses for itself rather than for the request (archived in a Glacier class, encrypted with SSE-C or with a KMS key the credentials cannot use) also fails every sync, reported as access denied or a refused request; keep such objects out of the prefix. The CLI filters control and format characters out of names, notes and search results, but not out of `join`'s SQL, foreign-key lines or sample query titles, and notes print on one line. Files of other formats are skipped without a count. A panic while decoding a file is caught and recorded on that file, but a footer that exhausts memory or the stack would end the process. Two top-level Parquet fields with the same name are stored as one column.
 - MySQL: TCP only (no Unix socket or named pipe); no `ssl-cipher`, `tls-version` or `ssl-crl` options; triggers, routines, indexes other than the primary key, check constraints and partitions are not catalogued. Unique keys are not shown. A server's own certificate made at first start names no host, so it never passes `verify-identity`. The client library comes from its upstream repository at a fixed commit, for a `verify-ca` fix not yet released. When the 60 s limit passes while a result is still arriving, the sync fails at once but the client library closes that connection in the background, after reading the rest of the result.
 - DuckDB: only in a binary built with `--features duckdb`, tested on Linux x86_64 only. A file another process has open for writing cannot be read. Attached databases, sequences, macros, indexes other than the primary key, `CHECK` and `UNIQUE` constraints are not catalogued; the row estimate is DuckDB's own. A file whose path holds the word `pid` or `by user` between spaces gets any DuckDB error reported as a lock by another process.
+- BigQuery: one project per source; only service-account keys and access tokens (no user credentials, workload identity, metadata server or impersonation); a given access token is not refreshed, so its source stops syncing when it expires. At most 2,000 tables per source, so a dataset of date-sharded tables (`events_20260101`, ...) can exceed it; list fewer datasets. A foreign key to another project is left out; one into a dataset the source does not read is kept. A field without a type or name fails the sync rather than being guessed. Routines, models, policy tags, row access policies and indexes are not catalogued, and nested fields are not separate columns. A failed request (rate limit, a table removed during the sync) fails the whole sync, with no retry. Tested against a local mock of Google's API, not against BigQuery itself.
 - `dbt import --repo` clones, then reads the clone without holding it: a refresh by another process at that moment can make the read fail or read a newer commit than the one printed.
 - A `ref('package', 'model')` target is matched by model name; two packages with a model of the same name are not told apart.
 - Of two relations over the same columns (or one repeating a foreign key), join paths follow the foreign key or the older relation, with its review state; the copy still waits in `review list`, where reviewing it changes no path. `review` takes any `R<id>`, also one whose columns were dropped and that no listing shows.
@@ -476,7 +500,8 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 
 - **Credentials encrypted at rest.** Connection strings are sealed with AES-256-GCM before they reach the store, under a random 96-bit nonce, bound to the source name as associated data. The 256-bit key is a separate file (created `0600` in a `0700` directory on first use), so a copy of the store alone reveals no secret. Back the key up: without it, stored connection strings cannot be read and sources must be added again. `sync` never creates a key, and `source add` refuses a key that does not open the sources already stored.
 - **Secrets stay out of output.** `source list` and the MCP tools never return a DSN, and driver errors do not echo it, nor a certificate path or key. `--dsn -` reads it from stdin so it stays out of shell history and the process list.
-- **Encrypted connections.** PostgreSQL connections use TLS as `sslmode` says ([PostgreSQL TLS](#postgresql-tls)); TLS changes nothing about the read-only transaction or the session. S3 requests use HTTPS (rustls) unless the source URL says `allow_http=true`.
+- **Encrypted connections.** PostgreSQL connections use TLS as `sslmode` says ([PostgreSQL TLS](#postgresql-tls)); TLS changes nothing about the read-only transaction or the session. S3 and BigQuery requests use HTTPS (rustls) unless the source URL says `allow_http=true`.
+- **Read-only BigQuery.** Tokens made from a service-account key carry only the `bigquery.readonly` scope, and the client sends only GET requests for metadata, follows no redirect and uses no proxy ([BigQuery](#bigquery)).
 - **Read-only storage.** The S3 client has GET requests only (listing and byte ranges), follows no redirect and uses no proxy; grant it `s3:ListBucket` and `s3:GetObject` and nothing else ([S3](#s3-and-compatible-storage)).
 - **HTTP.** Loopback by default, Host header allow-list, bearer token required off loopback. There is no TLS in the server itself.
 - **Store file.** Created `0600`. It holds structure and documentation, not data rows.
@@ -490,8 +515,8 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - v0.1: PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
 - v0.2: TLS for PostgreSQL connections; prebuilt binaries, a container image and a Homebrew tap; the acme shop demo. See [CHANGELOG.md](CHANGELOG.md).
 - v0.3: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables, read-only pull requests, issues and CI runs, docs folders, dbt import (descriptions and relations), and S3-compatible storage (Parquet and CSV files as tables).
-- Unreleased: MySQL and MariaDB sources; DuckDB files (cargo feature `duckdb`).
-- Next: more drivers behind the `Driver` trait (BigQuery, Snowflake), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
+- Unreleased: MySQL and MariaDB sources; DuckDB files (cargo feature `duckdb`); BigQuery projects.
+- Next: more drivers behind the `Driver` trait (Snowflake), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
 
 ## Development
 

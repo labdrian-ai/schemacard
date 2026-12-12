@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "656e4c2cb601b226158576d4896bf47bd2253b09",
+    "head": "d7f48116b979a978ce5145372c445e9d1edc69de",
+    "diff_sha256": "77776d7ac67aa8b5b8c83cb11debe37303dfcde4e588614479a7174ef2caa687",
+    "paths": [
+      "odd/review-results/bigquery-source/656e4c2cb601-1.sweep.json",
+      "src/drivers/bigquery.rs",
+      "src/drivers/bigquery/tests.rs",
+      "src/drivers/mod.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "656e4c2cb601b226158576d4896bf47bd2253b09",
+      "head": "d7f48116b979a978ce5145372c445e9d1edc69de",
+      "diff_sha256": "77776d7ac67aa8b5b8c83cb11debe37303dfcde4e588614479a7174ef2caa687"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "odd/review-results/bigquery-source/656e4c2cb601-1.sweep.json",
+        "src/drivers/bigquery.rs",
+        "src/drivers/bigquery/tests.rs",
+        "src/drivers/mod.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/bigquery.rs:226-237",
+        "severity": "WARNING",
+        "claim": "A composite foreign key loses some of its column pairs without any warning. The pairs are built with filter_map, so any columnReferences entry that lacks referencingColumn or referencedColumn is skipped, and the key is still emitted with the pairs that remain. The 'no columns' warning fires only when every pair is dropped. Failing scenario: a key with columnReferences [{referencingColumn:a, referencedColumn:x}, {referencingColumn:b}] is stored as the single-column relation a->x. That relation was never declared, and join paths and describe output then use it. No test covers it. Google is not shown to send such answers, so the trigger's reachability is unproven.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/drivers/bigquery.rs lines 255-270 (filter_map over refs, then only pairs.is_empty() is checked)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/bigquery.rs:212-225",
+        "severity": "SUGGESTION",
+        "claim": "Only a foreign key to another project is left out. A key into a dataset that this source does not catalog is kept, which leaves a relation pointing at a table that is not in the catalog. This happens when datasets= excludes the dataset, or when the dataset is hidden from datasets.list. Example: with datasets=shop, a key from shop.orders to staging.accounts is stored, but staging.accounts has no object rows. Decision bigquery-source-5 only requires leaving out other-project keys, so this is a coverage gap, not a spec violation.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/bigquery.rs:220-225 compares only to_project",
+          "src/store.rs:605-622 inserts foreign keys without checking that the target table exists"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/bigquery/tests.rs:110-126",
+        "severity": "WARNING",
+        "claim": "The spec's done-check asks for 'tables and views of each kind', but the mock covers only TABLE, VIEW and EXTERNAL. MATERIALIZED_VIEW, SNAPSHOT and the materializedView.query fallback (bigquery.rs:159 and 193) never run. The tests would still pass if MATERIALIZED_VIEW were mapped to TableKind::Table or the materialized-view query were dropped.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "docs/playbook/works/bigquery-source/spec.md:40 (tables and views of each kind)",
+          "src/drivers/bigquery/tests.rs shop() mock: types TABLE, VIEW, EXTERNAL only"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/bigquery.rs:105-118",
+        "severity": "SUGGESTION",
+        "claim": "No test checks the limit of 8 table reads at a time (decision bigquery-source-6). Removing the semaphore, or setting PARALLEL_READS to 2000, would pass every test. The early-abort behaviour (dropping the JoinSet cancels the other reads) is not tested either. The current code is correct: the permit is held inside the Ok value for the whole GET.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      },
+      {
+        "id": "F5",
+        "location": "src/drivers/bigquery.rs:322-399",
+        "severity": "SUGGESTION",
+        "claim": "The column type is uppercased (line 362), but mode is compared case-sensitively. A lowercase or unexpected mode is therefore read as not nullable: 'nullable' gives nullable=false, and 'repeated' loses its ARRAY<> wrapper and is also marked not nullable. It is not shown that the API returns non-uppercase modes.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      },
+      {
+        "id": "F6",
+        "location": "src/drivers/bigquery.rs:291-387",
+        "severity": "SUGGESTION",
+        "claim": "Some missing values are replaced with invented ones instead of being refused or left blank. A field with no type becomes STRING (line 362). A RANGE with no rangeElementType becomes RANGE<DATE> (lines 384-387). Range partitioning with no field records field '' (line 291). A nested field with no name is stored with name '' and rendered as 'STRUCT< STRING>' (lines 340 and 377), even though a top-level column with no name is an error (line 310). The catalog would then show types that the source never declared.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/bigquery.rs:362 unwrap_or(\"STRING\")",
+          "src/drivers/bigquery.rs:386 unwrap_or(\"DATE\")"
+        ]
+      },
+      {
+        "id": "F7",
+        "location": "src/drivers/bigquery.rs:332-353",
+        "severity": "SUGGESTION",
+        "claim": "nested() stores the full STRUCT<...> type string of its subtree at every nesting level, and the column's data_type repeats all of it once more. Output size is therefore roughly depth x subtree size. Within the bounds (32 levels of nesting, 8 MiB per answer, 8 concurrent reads), one table could take up to about 30 times its answer size in memory and in the store. Reaching that needs a hostile or misbehaving endpoint, such as an emulator set through endpoint=. Real BigQuery limits nesting to 15 levels and 10,000 columns.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      },
+      {
+        "id": "F8",
+        "location": "src/drivers/bigquery.rs:85-93",
+        "severity": "SUGGESTION",
+        "claim": "The over-bound case is detected only by e.to_string().ends_with(\"more than {room} tables\"). Any other list error whose text ends that way would be rewritten as the 'register fewer datasets' error. For example, a 404 status error ends with Google's own message, appended after ': ' at client.rs:180. The detection also depends on the wording at client.rs:139; a typed error would avoid both problems. The current test does pin the exact message, including the room == 0 path.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": []
+      }
+    ],
+    "evidence": [
+      "Read the full diff (4 changed paths)",
+      "Read docs/playbook/works/bigquery-source/spec.md and decisions.md (bigquery-source-4, -5, -6, -8)",
+      "Read src/bigquery/client.rs: only get() and list() send API requests, both GET",
+      "Read src/bigquery/config.rs: datasets= is deduplicated and validated, and the Auth Debug output is redacted",
+      "Read src/model.rs and the src/store.rs schema and sync insert",
+      "Grep of src/drivers/mysql.rs: the 'comment' property and row_estimate None for views match the convention",
+      "Checked: room = max_tables - names.len() cannot underflow",
+      "Checked: no requests other than GET are issued by the driver",
+      "Checked: errors and warnings in the new code do not include the token, key or DSN values",
+      "Checked: recursion in sql_type and nested is bounded by MAX_DEPTH=32",
+      "Not run: cargo fmt, clippy and test"
+    ]
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "d7f48116b979a978ce5145372c445e9d1edc69de",
+    "head": "584af2d6a091c88a40b41246f14557bc2aa699fe",
+    "diff_sha256": "6b54a1c149c27098de2990f3012c19088a29b5c5427d6cf66bb11cc824d892be",
+    "paths": [
+      "odd/review-results/bigquery-source/656e4c2cb601-2.json",
+      "odd/review-results/bigquery-source/d7f48116b979-1.sweep.json",
+      "src/bigquery/client.rs",
+      "src/drivers/bigquery.rs",
+      "src/drivers/bigquery/tests.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "d7f48116b979a978ce5145372c445e9d1edc69de",
+      "head": "584af2d6a091c88a40b41246f14557bc2aa699fe",
+      "diff_sha256": "6b54a1c149c27098de2990f3012c19088a29b5c5427d6cf66bb11cc824d892be"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "odd/review-results/bigquery-source/656e4c2cb601-2.json",
+        "odd/review-results/bigquery-source/d7f48116b979-1.sweep.json",
+        "src/bigquery/client.rs",
+        "src/drivers/bigquery.rs",
+        "src/drivers/bigquery/tests.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/bigquery/tests.rs:297-307",
+        "severity": "SUGGESTION",
+        "claim": "The fix for round-1 F8 (detecting the table bound by its error type, TooMany, instead of by message text) has no test that would fail without it. more_tables_than_the_bound_fail_the_sync passes on the base code too. No test feeds in an error whose text ends with 'more than N tables' without being a TooMany. The fix itself is correct: list() returns anyhow::Error::new(TooMany(..)) directly at client.rs:139-141 with no context wrapper, so downcast_ref::<TooMany>() at bigquery.rs:87 finds it.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk @@ -83,7 +84,7 @@ src/drivers/bigquery.rs",
+          "src/bigquery/client.rs:138-141",
+          "src/drivers/bigquery/tests.rs:297-307"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/bigquery.rs:198-205",
+        "severity": "SUGGESTION",
+        "claim": "The primary key can still be shortened: tableConstraints.primaryKey.columns is read with filter_map(Value::as_str), which silently drops any entry that is not a string and keeps an empty-string column. An answer of {\"tableConstraints\":{\"primaryKey\":{\"columns\":[\"order_id\",null]}}} gives primary_key [\"order_id\"]. The code is unchanged by this diff.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/drivers/bigquery.rs:198-205"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/bigquery.rs:298-411",
+        "severity": "SUGGESTION",
+        "claim": "The 'missing values are left out' fix covers absent values but not empty ones: rangePartitioning {\"field\":\"\"} still stores \"field\":\"\"; a RANGE field with rangeElementType {\"type\":\"\"} gives 'RANGE<>'; the element type is not upper-cased, so 'date' gives 'RANGE<date>'. Both empty cases behaved the same on the base.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/drivers/bigquery.rs:298-300",
+          "src/drivers/bigquery.rs:408-411"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/bigquery.rs:371-391",
+        "severity": "SUGGESTION",
+        "claim": "A field without a type, or a nested field without a name, now fails the whole sync, while foreign keys with the same kind of gap are only left out with a warning. This is safe, since nothing is invented, but it is a new way for a whole sync to fail. BigQuery documents type and name as required, so the input is unlikely in practice. Confirm the intended policy.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk @@ -359,7 +381,13 @@",
+          "diff hunk @@ -337,9 +345,9 @@",
+          "src/drivers/bigquery.rs:124"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the whole candidate diff",
+      "Read the worktree's src/drivers/bigquery.rs in full and src/bigquery/client.rs:100-180",
+      "Round-1 F1: the test's 4th FK would on the base have produced fk_x_4, so the test pins the fix",
+      "Round-1 F3: fixture indexes 3, 4 and 5 are right; MATERIALIZED_VIEW maps to View with its query, SNAPSHOT to Table",
+      "Round-1 F5: the daily_totals and orders_snapshot assertions pin the fix",
+      "Round-1 F6: each new assertion would fail on the base",
+      "Round-1 F8: TooMany comes back unwrapped from list(), so the downcast works",
+      "Secrets: the new error texts name field names, table names and counts only",
+      "Ran no commands, no builds and no tests"
+    ]
+  }
+}

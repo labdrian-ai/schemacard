@@ -44,6 +44,6 @@ None new.
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | The `bigquery` URL, the service-account key and the access token, the JWT exchange, the HTTP client and its errors | Unit tests against the mock | 2,3 | Open |
-| U2 | The driver: datasets, tables, columns, keys and properties; the live test | Unit tests against the mock | 2,3 | Open |
-| U3 | README "BigQuery", CHANGELOG, wiki, size and build-time delta | Reading; wiki check | none | Open |
+| U1 | The `bigquery` URL, the service-account key and the access token, the JWT exchange, the HTTP client and its errors | Unit tests against the mock | 2,3 | Done |
+| U2 | The driver: datasets, tables, columns, keys and properties; the live test | Unit tests against the mock | 2,3 | Done |
+| U3 | README "BigQuery", CHANGELOG, wiki, size and build-time delta | Reading; wiki check | none | Done |
