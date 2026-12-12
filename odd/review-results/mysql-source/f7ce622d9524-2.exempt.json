@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "e12d32abb113a96443e08c30199186f3bc8a48f2",
+    "head": "f7ce622d9524d12ec2988ee0f27680b33c37bcc1",
+    "diff_sha256": "699a6e0523adef84b410ebc884da1bd2392332ea81b06bdcf98cfe2ce0f3daeb",
+    "paths": [
+      "odd/review-results/release-v0-3/e12d32abb113-1.sweep.json",
+      "odd/review-results/release-v0-3/e12d32abb113-2.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only e12d32a f7ce622",
+        "result": "pass",
+        "output": "odd/review-results/release-v0-3/e12d32abb113-1.sweep.json\nodd/review-results/release-v0-3/e12d32abb113-2.exempt.json (both under odd/review-results/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show f7ce622 --format=%B -s",
+        "result": "pass",
+        "output": "chore: the review records of the release-v0-3 closing commit\n\nRisk: none (no Co-Authored-By or AI attribution line)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show f7ce622:odd/review-results/release-v0-3/e12d32abb113-1.sweep.json | python3 -I -m json.tool > /dev/null",
+        "result": "pass",
+        "output": "exit=0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show f7ce622:odd/review-results/release-v0-3/e12d32abb113-2.exempt.json | python3 -I -m json.tool > /dev/null",
+        "result": "pass",
+        "output": "exit=0"
+      }
+    ]
+  }
+}
