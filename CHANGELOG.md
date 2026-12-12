@@ -4,6 +4,10 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- MySQL and MariaDB sources: `schemacard source add NAME --driver mysql --dsn mysql://USER:PASSWORD@HOST[:PORT][/DATABASE]?…` catalogs tables, views, columns (full type, nullability, defaults, generated expressions), primary keys, foreign keys, row estimates and comments from `information_schema`, inside one read-only transaction. TLS takes the MySQL client's options (`ssl-mode` disabled, preferred, required, verify-ca or verify-identity; `ssl-ca` as a file or `system`; `ssl-cert` with `ssl-key`), with `verify-identity` the default when `ssl-ca` is given; a failed handshake is never retried in plaintext. Pure Rust (rustls); the release binary grows by about 3.4 MiB.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added

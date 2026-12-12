@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "c4c814b3dfff02efbb44e8e98c8f3c4f081e59e6",
+    "head": "29216c16b68c7f59104944a42b37906b8872119d",
+    "diff_sha256": "e92b9be960fc5078164f58b8f386f4178ee07cf3e80b1f907d6c9240c75c8a13",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "odd/review-results/mysql-source/c4c814b3dfff-1.sweep.json",
+      "odd/review-results/mysql-source/c4c814b3dfff-2.sweep.json",
+      "odd/review-results/mysql-source/c4c814b3dfff-3.json"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "c4c814b3dfff02efbb44e8e98c8f3c4f081e59e6",
+      "head": "29216c16b68c7f59104944a42b37906b8872119d",
+      "diff_sha256": "e92b9be960fc5078164f58b8f386f4178ee07cf3e80b1f907d6c9240c75c8a13"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "odd/review-results/mysql-source/c4c814b3dfff-1.sweep.json",
+        "odd/review-results/mysql-source/c4c814b3dfff-2.sweep.json",
+        "odd/review-results/mysql-source/c4c814b3dfff-3.json"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".github/workflows/ci.yml:118",
+        "severity": "SUGGESTION",
+        "claim": "The job's only protection against a silent pass is the name filter `drivers::mysql`. SCHEMACARD_TEST_MYSQL_REQUIRED catches a missing DSN, but it cannot catch a filter that matches nothing. If the module is renamed or moved (for example src/drivers/mysql.rs:679 `mod tests;`, or src/drivers/mod.rs:14 `pub mod mysql;`), `cargo test --lib drivers::mysql` runs 0 tests and exits 0, so both matrix legs stay green with no live test run. Today the filter does select every live test (lib.rs:15 `pub mod drivers` -> drivers/mod.rs:14 `pub mod mysql` -> mysql.rs:679 `mod tests`), so this is a fragility, not a current defect. A guard that the run executed more than 0 tests, or that it ran the named live tests, would close it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/ci.yml:118",
+          "src/lib.rs:15",
+          "src/drivers/mod.rs:14",
+          "src/drivers/mysql.rs:679"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/017682723427/scratchpad/u2.diff",
+      "Read the worktree's ci.yml in full. The check, msrv, tls and s3 jobs are unchanged. The workflow-level permission is still `contents: read`, and the new job uses no secrets.",
+      "Readiness loop (ci.yml:105-117): the probe uses the in-container client over TCP (-h127.0.0.1). The official mysql and mariadb entrypoints run their temporary init server with --skip-networking, so TCP succeeds only on the final server. Not checked against the pinned digests. A server that never comes up fails the loop after 90 tries.",
+      "CA copy (ci.yml:108-111): gated to the mysql leg only; reads /var/lib/mysql/ca.pem; a failed copy fails the step under bash -e. On MariaDB the variable is never set, so tls_modes_check_what_they_say skips there.",
+      "tests.rs:367-383 and 478-721: with REQUIRED set, live() asserts that the DSN is present; the DSN is set at job level, so the live tests run.",
+      "Test selection: lib.rs:15, drivers/mod.rs:14 and mysql.rs:679 confirm that the live tests sit under drivers::mysql::tests in the lib target.",
+      "The existing check job runs `cargo test` without the MySQL env vars, so the mysql live tests skip there as before.",
+      "The odd/review-results files were treated as records only.",
+      "No command was run and no test was executed (read-only review)."
+    ]
+  }
+}

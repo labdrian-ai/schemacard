@@ -135,6 +135,7 @@ Defaults: the store is in the platform data directory (`~/.local/share/schemacar
 
 - **SQLite**: a file path, or a `file:` URI naming an absolute path (`file:/data/shop.db?immutable=1`). The file must already be a database; in-memory databases, a `vfs` parameter, `%`-escapes in parameters and `#` fragments are refused.
 - **PostgreSQL** 12 or later: a key-value (`host=… user=… dbname=…`) or URL connection string, with TLS set as below.
+- **MySQL** and **MariaDB**: a `mysql://` URL with the MySQL client's TLS options ([below](#mysql-and-mariadb)).
 - **S3** and compatible storage (AWS S3, MinIO, Cloudflare R2): Parquet and CSV files under a bucket and prefix, each file a table ([below](#s3-and-compatible-storage)).
 
 ### PostgreSQL TLS
@@ -183,6 +184,54 @@ What differs from libpq, on purpose:
 - `PGSSLMODE` and the other libpq environment variables are not read, and `sslpassword`, `sslcrl`, `sslcrldir`, `sslsni`, `sslcertmode`, `ssl_min_protocol_version`, `ssl_max_protocol_version`, `sslcompression` and `requiressl` are refused.
 - A client key must be a regular file that other users cannot read, as in libpq: no group or other permission bits, except group read when root owns it (`0600`, or `0640` owned by root). The mode is checked on Unix only; on Windows, keep the key in a folder only you can open.
 - A failed connection names the mode and, for a TLS handshake failure, the reason (such as an unknown issuer or the names the certificate is valid for); it never prints the password, a certificate path or a key.
+
+## MySQL and MariaDB
+
+A source with the driver `mysql` catalogs a MySQL or MariaDB server (tested with MySQL 8.4 and MariaDB 11.4) from `information_schema`: tables, views, columns with their full type (`varchar(200)`, `int unsigned`, `enum('new','paid')`), nullability, defaults and generated expressions, primary keys, foreign keys, InnoDB's row estimates, and table and column comments (shown as the property `comment`).
+
+```sh
+# Recommended: verify the server against your CA (ssl-mode defaults to verify-identity).
+echo 'mysql://catalog_ro:…@db.internal/shop?ssl-ca=%2Fetc%2Fschemacard%2Fca.pem' \
+  | schemacard source add shop --driver mysql --dsn -
+
+# A managed server with a certificate from a public CA: the operating system's roots.
+echo 'mysql://catalog_ro:…@shop.example.com/shop?ssl-mode=verify-identity&ssl-ca=system' \
+  | schemacard source add shop --driver mysql --dsn -
+
+# Every database the user can see (leave the path out), encrypted but unverified.
+echo 'mysql://catalog_ro:…@10.0.0.5:3306?ssl-mode=required' | schemacard source add shop --driver mysql --dsn -
+
+# A client certificate (PEM files; the key must be readable only by you).
+echo 'mysql://catalog_ro@db.internal/shop?ssl-mode=verify-ca&ssl-ca=%2Fetc%2Fschemacard%2Fca.pem&ssl-cert=%2Fetc%2Fschemacard%2Fclient.pem&ssl-key=%2Fetc%2Fschemacard%2Fclient.key' \
+  | schemacard source add shop --driver mysql --dsn -
+```
+
+The URL is `mysql://USER[:PASSWORD]@HOST[:PORT][/DATABASE][?OPTIONS]` (`mariadb://` is the same). With a database in the path, only that schema is catalogued; without one, every schema the user can see except `mysql`, `information_schema`, `performance_schema` and `sys`. Values are percent-decoded and `+` stays `+`, so write `/` in a path as `%2F` and `@`, `:`, `&` or `%` in a password as `%40`, `%3A`, `%26` and `%25`. The only options are the TLS ones below; any other parameter is refused rather than ignored. The URL is sealed like any connection string and never printed or returned.
+
+| `ssl-mode` | Encrypted | Server verified | Use it for |
+|------------|-----------|-----------------|------------|
+| `disabled` | no | no | a server on the same host or a trusted network only |
+| `preferred` | when the server offers TLS (a failed handshake is an error); plaintext when the server has no TLS | no | compatibility only: anyone on the path can downgrade it or impersonate the server |
+| `required` | always | no | stopping passive eavesdropping only |
+| `verify-ca` | always | the certificate chains to `ssl-ca`; the host name is not checked | a private CA that issues certificates only to your database servers |
+| `verify-identity` | always | the chain and the host name | everything else: **recommended** |
+
+**Default:** `verify-identity` when `ssl-ca` is given, `preferred` otherwise, as for PostgreSQL. Option names also take `_` (`ssl_mode`) and modes are case-insensitive (`VERIFY_IDENTITY`).
+
+- `ssl-ca` is an absolute path to a PEM file of CA certificates, or `system` for the operating system's roots, which allows only `verify-identity`; only those roots are trusted. It is needed by `verify-ca` and `verify-identity`, and refused with the other modes, which would ignore it.
+- `ssl-cert` and `ssl-key` (absolute paths, PEM) come together; the key must not be readable by other users (`0600`, or `0640` owned by root), checked on Unix.
+- `preferred` uses plaintext only when the server announces no TLS; a handshake that fails is an error, never a plaintext retry: set `ssl-mode=disabled` to connect without TLS on purpose. schemacard never moves a connection to the server's Unix socket.
+- `verify-identity` checks the host against the certificate's subject alternative names only. The certificates MySQL makes for itself at first start name no host, so they pass `verify-ca` with their `ca.pem` but never `verify-identity`.
+- Certificate and key files are read at `source add`, so a mistake shows then; errors never print the password, a path or a key.
+
+**Read-only.** Every catalog query runs inside one `START TRANSACTION READ ONLY` that ends with a rollback, and no session variable is set. That transaction refuses row changes, but MySQL ends a transaction before any DDL statement, so it is a guard against schemacard's own mistakes, not a boundary: give schemacard a user with only `SELECT`, for example
+
+```sql
+CREATE USER 'catalog_ro'@'%' IDENTIFIED BY '…' REQUIRE SSL;
+GRANT SELECT ON shop.* TO 'catalog_ro'@'%';
+```
+
+`information_schema` lists only the tables the user has some privilege on. Row estimates are InnoDB's, and MySQL may serve them from a cache (`information_schema_stats_expiry`); `ANALYZE TABLE` refreshes them. Each query has a 60 s limit, after which the connection is dropped.
 
 ## S3 and compatible storage
 
@@ -386,6 +435,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - dbt import: links are refused as the project is walked and at each file when it is opened, but a folder above a file swapped for a link between the two is followed; this needs something changing the project during the import. One folder is listed whole before the entry limit applies. Jinja is not rendered (`{{ doc() }}` is imported as written); dbt `sources:`, seeds and snapshots are not imported; only `ref()` targets of `relationships` tests are followed. The manifest field names are recalled from dbt's manifest format and tested against a hand-written fixture.
 - Relations stay when a sync drops their columns, but join paths, describe and review leave them out until the columns come back. A re-import adds relations and never retires one whose dbt test was removed: discard it with `review reject R<id>`.
 - S3: one table per file, no partitioned datasets; credentials only in the source URL (no AWS profiles, environment variables or instance roles); Parquet nested fields are one column each and Parquet or CSV data beyond the footer or the first MiB is never read. A `&` inside a URL value must be written `%26`, or the value ends there. Naming the AWS endpoint explicitly with a dotted bucket and `addressing=virtual` fails at TLS instead of with a hint. A request that fails while reading a file (network, throttling, credentials without `s3:GetObject`, a file changed or removed during the sync) fails the whole sync, so the catalog keeps the previous columns; run the sync again. There is no retry, so a prefix where jobs keep writing and removing files (such as temporary output) can fail syncs until it is quiet; register a prefix that holds only finished files. A key with `.` or `..` segments cannot be requested and is recorded as that file's error. An object the server refuses for itself rather than for the request (archived in a Glacier class, encrypted with SSE-C or with a KMS key the credentials cannot use) also fails every sync, reported as access denied or a refused request; keep such objects out of the prefix. The CLI filters control and format characters out of names, notes and search results, but not out of `join`'s SQL, foreign-key lines or sample query titles, and notes print on one line. Files of other formats are skipped without a count. A panic while decoding a file is caught and recorded on that file, but a footer that exhausts memory or the stack would end the process. Two top-level Parquet fields with the same name are stored as one column.
+- MySQL: TCP only (no Unix socket or named pipe); no `ssl-cipher`, `tls-version` or `ssl-crl` options; triggers, routines, indexes other than the primary key, check constraints and partitions are not catalogued. Unique keys are not shown. A server's own certificate made at first start names no host, so it never passes `verify-identity`. The client library comes from its upstream repository at a fixed commit, for a `verify-ca` fix not yet released. When the 60 s limit passes while a result is still arriving, the sync fails at once but the client library closes that connection in the background, after reading the rest of the result.
 - `dbt import --repo` clones, then reads the clone without holding it: a refresh by another process at that moment can make the read fail or read a newer commit than the one printed.
 - A `ref('package', 'model')` target is matched by model name; two packages with a model of the same name are not told apart.
 - Of two relations over the same columns (or one repeating a foreign key), join paths follow the foreign key or the older relation, with its review state; the copy still waits in `review list`, where reviewing it changes no path. `review` takes any `R<id>`, also one whose columns were dropped and that no listing shows.
@@ -416,7 +466,8 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - v0.1: PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
 - v0.2: TLS for PostgreSQL connections; prebuilt binaries, a container image and a Homebrew tap; the acme shop demo. See [CHANGELOG.md](CHANGELOG.md).
 - v0.3: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables, read-only pull requests, issues and CI runs, docs folders, dbt import (descriptions and relations), and S3-compatible storage (Parquet and CSV files as tables).
-- Next: more drivers behind the `Driver` trait (MySQL, BigQuery), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
+- Unreleased: MySQL and MariaDB sources.
+- Next: more drivers behind the `Driver` trait (DuckDB, BigQuery, Snowflake), column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
 
 ## Development
 

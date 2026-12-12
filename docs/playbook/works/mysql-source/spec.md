@@ -46,5 +46,5 @@ None new.
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
 | U1 | `mysql` driver: URL and TLS parsing, connect without plaintext fallback, read-only introspection | Unit tests; live tests locally against MySQL and MariaDB in docker | 2,3 | Done |
-| U2 | CI job `mysql` (MySQL 8.4 with TLS, MariaDB 11.4), pinned by digest | CI green | 5 | Next |
-| U3 | README "MySQL and MariaDB", CHANGELOG, wiki, size and build-time delta | Reading; wiki check | none | Pending |
+| U2 | CI job `mysql` (MySQL 8.4 with TLS, MariaDB 11.4), pinned by digest | CI green | 5 | Done |
+| U3 | README "MySQL and MariaDB", CHANGELOG, wiki, size and build-time delta | Reading; wiki check | none | Done |
