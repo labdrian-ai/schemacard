@@ -35,6 +35,12 @@ pub trait Driver: Send + Sync {
     fn normalize_dsn(&self, dsn: &str) -> Result<String> {
         Ok(dsn.to_string())
     }
+
+    /// Whether this build can use the driver, checked before a connection
+    /// string is read.
+    fn available(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Names of the drivers. `duckdb` is listed in every build; one built
@@ -85,6 +91,10 @@ impl Driver for NotBuilt {
     fn normalize_dsn(&self, _dsn: &str) -> Result<String> {
         Err(self.refusal())
     }
+
+    fn available(&self) -> Result<()> {
+        Err(self.refusal())
+    }
 }
 
 #[cfg(test)]
@@ -105,6 +115,7 @@ mod tests {
     async fn a_build_without_duckdb_says_how_to_get_it() {
         let driver = by_name("duckdb").unwrap();
         for err in [
+            driver.available().unwrap_err(),
             driver.normalize_dsn("/data/shop.duckdb").unwrap_err(),
             driver.introspect("/data/shop.duckdb").await.unwrap_err(),
         ] {

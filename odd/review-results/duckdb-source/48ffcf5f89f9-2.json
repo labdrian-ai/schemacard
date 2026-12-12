@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "653f61caac75c29ec30fc306f67beb06a946ef2c",
+    "head": "48ffcf5f89f9be395ab27157c1fe9948b556d399",
+    "diff_sha256": "b0950de466d90cbad6ae30d6510f0a846003c03f953d78395720c6892560b2f7",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "odd/review-results/duckdb-source/653f61caac75-1.sweep.json",
+      "odd/review-results/duckdb-source/653f61caac75-2.exempt.json",
+      "src/drivers/duckdb.rs",
+      "src/drivers/duckdb/tests.rs",
+      "src/drivers/mod.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "653f61caac75c29ec30fc306f67beb06a946ef2c",
+      "head": "48ffcf5f89f9be395ab27157c1fe9948b556d399",
+      "diff_sha256": "b0950de466d90cbad6ae30d6510f0a846003c03f953d78395720c6892560b2f7"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "odd/review-results/duckdb-source/653f61caac75-1.sweep.json",
+        "odd/review-results/duckdb-source/653f61caac75-2.exempt.json",
+        "src/drivers/duckdb.rs",
+        "src/drivers/duckdb/tests.rs",
+        "src/drivers/mod.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/duckdb.rs:86-94",
+        "severity": "WARNING",
+        "claim": "Hiding the lock-holder details depends on DuckDB's message text. reason() drops the message only when it contains the literal 'Could not set lock' or 'Conflicting lock'. Otherwise it only replaces the exact path string, so a lock error worded any other way in DuckDB 2.0.1 would still show the other process's executable path, PID and user name. Those details then reach `source add` and sync errors. The only test of this (src/drivers/duckdb/tests.rs:286-300) feeds reason() a message written by hand. No test opens a file that another process holds for writing, so nothing shows the real 2.0.1 lock message matches the pattern the spec relies on.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/duckdb.rs:86-94",
+          "src/drivers/duckdb/tests.rs:286-300"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/cli.rs:765-777",
+        "severity": "SUGGESTION",
+        "claim": "In a build without the feature, `source add --driver duckdb` now passes clap and by_name, because NAMES and the NotBuilt driver accept the name. The NotBuilt refusal only comes from normalize_dsn, after the DSN has already been read, possibly typed at an interactive prompt from stdin. That breaks the rule stated at src/cli.rs:757-758 that everything able to fail without the secret is checked before the secret is read. Nothing is written: the key file and the store record are created only after normalize_dsn.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/drivers/mod.rs:42-50",
+          "src/drivers/mod.rs:59-88",
+          "src/cli.rs:752-780"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/duckdb/tests.rs:214-238",
+        "severity": "SUGGESTION",
+        "claim": "The 'without quoting it' check in what_names_no_database_file_is_refused_without_quoting_it cannot fail. Every input it uses (empty, :memory:, md:, s3://, https://, a missing file, a directory) is refused by checked_path with a fixed message before DuckDB or canonicalize runs, and the assertion is skipped for the blank inputs. md:, s3:// and https:// are refused only because no relative file of that name exists in the test's working directory, not by a scheme check. The test still shows refusal, but not that error text is cleaned. Only the not-a-DuckDB-file test (tests.rs:240-261) checks that real DuckDB text is cleaned.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/duckdb.rs:52-61",
+          "src/drivers/duckdb/tests.rs:214-238"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/993686191824/scratchpad/u1.diff in full (Cargo.toml, the two review records, src/drivers/duckdb.rs, src/drivers/duckdb/tests.rs, src/drivers/mod.rs)",
+      "Searched Cargo.lock in the worktree for the duckdb 1.20001.0 and libduckdb-sys 1.20001.0 entries (registry source, checksums present)",
+      "Read Cargo.toml in the worktree: rust-version 1.89; feature duckdb = dep:duckdb; [profile.dev.package.libduckdb-sys] debug=false",
+      "Read docs/playbook/works/duckdb-source/spec.md and decisions.md in the worktree",
+      "Searched src for NAMES, by_name and normalize_dsn: the only consumers are src/cli.rs:163 (clap value_parser), src/cli.rs:756-777 (source add) and src/sync.rs:21-28 (sync)",
+      "Read src/sync.rs:1-80: a failed introspect returns an error before apply_snapshot, so a NotBuilt or failing duckdb sync changes nothing in the store",
+      "Read src/cli.rs:745-794 (source add order: by_name, name check, store, key lookup, DSN read, normalize_dsn, then seal and add_source)",
+      "Checked the read-only open path: checked_path at both normalize_dsn and introspect; DSN canonicalized to an absolute path, so DuckDB sees no scheme prefix; READ_ONLY, enable_external_access=false, autoload/autoinstall off, lock_configuration last; only fixed catalog SELECTs run, so no SQL comes from users",
+      "Checked introspection: the current_database() filter, NOT internal and NOT temporary, the view kind, the information_schema join for generated columns, composite PK/FK through list values, FK to_schema = from_schema",
+      "Ran no commands (reviewer contract: never run); test results are the author's claim, not checked here"
+    ]
+  }
+}

@@ -116,6 +116,24 @@ fn source_add_checks_the_name_before_reading_the_secret() {
     assert!(!stderr(&out).contains("hunter2-marker"));
 }
 
+/// A driver this build left out is refused before the connection string is
+/// read: an empty one would otherwise be reported first.
+#[cfg(not(feature = "duckdb"))]
+#[test]
+fn a_driver_left_out_of_the_build_is_refused_before_the_secret_is_read() {
+    let ws = Workspace::new();
+    let out = ws.run(
+        &["source", "add", "lake", "--driver", "duckdb", "--dsn", " "],
+        None,
+    );
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("--features duckdb"),
+        "{}",
+        stderr(&out)
+    );
+}
+
 #[test]
 fn a_wrong_driver_never_echoes_the_connection_string() {
     let ws = Workspace::new();

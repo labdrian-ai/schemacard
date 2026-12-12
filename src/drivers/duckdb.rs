@@ -82,9 +82,21 @@ fn open_read_only(dsn: &str) -> Result<Connection> {
 }
 
 /// DuckDB's message without the file's path. A lock error also names the
-/// other process and its user, so it is reduced to its reason.
+/// other process (its program, PID and user), so any message that looks
+/// like one, worded as DuckDB 2.0 does or otherwise, is reduced to its
+/// reason.
 fn reason(message: &str, path: &str) -> String {
-    if message.contains("Could not set lock") || message.contains("Conflicting lock") {
+    let lower = message.to_ascii_lowercase();
+    if [
+        "could not set lock",
+        "conflicting lock",
+        "(pid ",
+        " pid ",
+        " by user ",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
         return "another process has the file open for writing".into();
     }
     if path.is_empty() {

@@ -756,6 +756,7 @@ fn source(paths: &Paths, cmd: SourceCommand) -> Result<()> {
                 drivers::by_name(&driver).ok_or_else(|| anyhow!("unknown driver {driver}"))?;
             // Everything that can fail without the secret is checked before
             // it is read, and a key file is created only after it passed.
+            driver.available()?;
             crate::store::validate_source_name(&name)?;
             let mut store = paths.store()?;
             if store.source(&name)?.is_some() {

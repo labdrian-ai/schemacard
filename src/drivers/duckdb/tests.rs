@@ -210,29 +210,33 @@ fn the_connection_refuses_writes_other_files_extensions_and_settings() {
     assert_eq!(table(&snap, "main", "customers").row_estimate, Some(2));
 }
 
+/// Each is refused by the path check, before DuckDB sees it, with one of
+/// two fixed messages. `md:`, `s3://` and `https://` are refused as names
+/// of no existing file (no such file exists in the test's directory); a
+/// stored path is always absolute, so DuckDB never reads a scheme.
 #[test]
-fn what_names_no_database_file_is_refused_without_quoting_it() {
+fn what_names_no_database_file_is_refused_with_a_fixed_message() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("absent-x7.duckdb");
     let missing = missing.to_str().unwrap().to_string();
     let folder = dir.path().to_str().unwrap().to_string();
-    for dsn in [
-        "",
-        "  ",
-        ":memory:",
-        ":memory:shop",
-        "md:shop",
-        "s3://bucket/shop.duckdb",
-        "https://example.com/shop.duckdb",
-        &missing,
-        &folder,
+    let not_a_file = "the duckdb database file does not exist or is not a file";
+    let no_file = "a duckdb source must name a database file, not an empty or in-memory database";
+    for (dsn, want) in [
+        ("", no_file),
+        ("  ", no_file),
+        (":memory:", no_file),
+        (":memory:shop", no_file),
+        ("md:shop", not_a_file),
+        ("s3://bucket/shop.duckdb", not_a_file),
+        ("https://example.com/shop.duckdb", not_a_file),
+        (&missing, not_a_file),
+        (&folder, not_a_file),
     ] {
         let err = format!("{:#}", DuckdbDriver.normalize_dsn(dsn).unwrap_err());
-        assert!(
-            dsn.trim().is_empty() || !err.contains(dsn),
-            "{err} quotes {dsn}"
-        );
-        assert!(open_read_only(dsn).is_err());
+        assert_eq!(err, want, "{dsn}");
+        let err = format!("{:#}", open_read_only(dsn).unwrap_err());
+        assert_eq!(err, want, "{dsn}");
     }
     assert!(!PathBuf::from(&missing).exists());
 }
@@ -282,6 +286,73 @@ async fn the_driver_introspects_through_its_trait() {
     assert_eq!(snap.foreign_keys.len(), 2);
 }
 
+/// The file a child process holds open for writing, and the file it
+/// removes to say so.
+const HOLD_ENV: &str = "SCHEMACARD_TEST_DUCKDB_HOLD";
+
+/// Not a test: run in a child process by the test below, it holds the file
+/// named by `HOLD_ENV` open for writing until its `.ready` file is removed
+/// (at most 60 s).
+#[test]
+#[ignore = "a helper run in a child process"]
+fn hold_open_for_writing() {
+    let Ok(path) = std::env::var(HOLD_ENV) else {
+        return;
+    };
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("SELECT 1").unwrap();
+    let ready = PathBuf::from(format!("{path}.ready"));
+    std::fs::write(&ready, "").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while ready.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(conn);
+}
+
+/// DuckDB's real lock message, from a writer in another process, names that
+/// process's program, PID and user; none of it reaches the error.
+#[test]
+fn a_writer_in_another_process_is_reported_without_its_details() {
+    let (_dir, path) = shop();
+    let ready = PathBuf::from(format!("{path}.ready"));
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "drivers::duckdb::tests::hold_open_for_writing",
+        ])
+        .env(HOLD_ENV, &path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !ready.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the writer never started"
+        );
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the writer exited early"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let add = DuckdbDriver.normalize_dsn(&path).map(|_| ());
+    let sync = open_read_only(&path).map(|_| ());
+    std::fs::remove_file(&ready).unwrap();
+    assert!(child.wait().unwrap().success());
+    for result in [add, sync] {
+        assert_eq!(
+            format!("{:#}", result.unwrap_err()),
+            "cannot open the duckdb database read-only: another process has the file open for writing"
+        );
+    }
+    // Once the writer is gone, the file reads again.
+    assert!(DuckdbDriver.normalize_dsn(&path).is_ok());
+}
+
 #[test]
 fn a_lock_message_is_reduced_to_its_reason() {
     let lock = "IO Error: Could not set lock on file \"/data/shop.duckdb\": Conflicting lock \
@@ -290,6 +361,16 @@ fn a_lock_message_is_reduced_to_its_reason() {
         reason(lock, "/data/shop.duckdb"),
         "another process has the file open for writing"
     );
+    // Worded otherwise, a message naming a process is still reduced.
+    for other in [
+        "IO Error: file is locked by /usr/bin/other (PID 4242)",
+        "IO Error: held by user someone",
+    ] {
+        assert_eq!(
+            reason(other, "/data/shop.duckdb"),
+            "another process has the file open for writing"
+        );
+    }
     assert_eq!(
         reason(
             "IO Error: The file \"/data/shop.duckdb\" exists, but it is not a valid DuckDB database file!",
