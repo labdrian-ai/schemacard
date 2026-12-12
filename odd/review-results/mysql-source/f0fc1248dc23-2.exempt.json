@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "60e578ab746cb1c6deffb7100883ee72b73a6363",
+    "head": "f0fc1248dc239785e32ebc0643b3789eff9c7d38",
+    "diff_sha256": "2b3509df4ab56b8d0eb35a2baf39e7d564e4e0c9174667f6e687f2b68f1d012d",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/mysql-source/decisions.md",
+      "docs/playbook/works/mysql-source/spec.md",
+      "odd/review-results/mysql-source/60e578ab746c-1.sweep.json",
+      "odd/review-results/mysql-source/60e578ab746c-2.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 60e578a f0fc124",
+        "result": "pass",
+        "output": "docs/playbook/README.md\ndocs/playbook/works/mysql-source/decisions.md\ndocs/playbook/works/mysql-source/spec.md\nodd/review-results/mysql-source/60e578ab746c-1.sweep.json\nodd/review-results/mysql-source/60e578ab746c-2.exempt.json (all paths are under docs/ or odd/review-results/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show f0fc124 --format=%B -s",
+        "result": "pass",
+        "output": "docs: close the mysql-source work\n\nSpec closed, open work cleared, mysql-source-8 marked replaced, size and build-time measurements and the CI result recorded.\n\nRisk: none\n(has the line 'Risk: none'; no Co-Authored-By or AI attribution)"
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook (cwd /home/labdrian/schemacard)",
+        "result": "pass",
+        "output": "check-wiki passed: 94 decisions (exit=0)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show f0fc124:odd/review-results/mysql-source/60e578ab746c-1.sweep.json | python3 -I -m json.tool > /dev/null; git -C /home/labdrian/schemacard show f0fc124:odd/review-results/mysql-source/60e578ab746c-2.exempt.json | python3 -I -m json.tool > /dev/null",
+        "result": "pass",
+        "output": "60e578ab746c-1.sweep.json exit=0; 60e578ab746c-2.exempt.json exit=0"
+      }
+    ]
+  }
+}
