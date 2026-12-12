@@ -7,6 +7,7 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 ### Added
 
 - MySQL and MariaDB sources: `schemacard source add NAME --driver mysql --dsn mysql://USER:PASSWORD@HOST[:PORT][/DATABASE]?…` catalogs tables, views, columns (full type, nullability, defaults, generated expressions), primary keys, foreign keys, row estimates and comments from `information_schema`, inside one read-only transaction. TLS takes the MySQL client's options (`ssl-mode` disabled, preferred, required, verify-ca or verify-identity; `ssl-ca` as a file or `system`; `ssl-cert` with `ssl-key`), with `verify-identity` the default when `ssl-ca` is given; a failed handshake is never retried in plaintext. Pure Rust (rustls); the release binary grows by about 3.4 MiB.
+- DuckDB sources, in a binary built with the cargo feature `duckdb` (`cargo build --release --features duckdb`): `schemacard source add NAME --driver duckdb --dsn /path/to/file.duckdb` catalogs every schema's tables, views, columns (DuckDB types, nullability, defaults, generated expressions), primary keys, foreign keys, row estimates and comments. The file is opened read-only with external access and extensions off and the configuration locked. The feature compiles DuckDB 2.0.1 into the binary (about 94 MB instead of 30 MB, and minutes of build time), so the prebuilt binaries, the image and the Homebrew formula leave it out; a binary without it says how to build it.
 
 ## [0.3.0] - 2026-12-11
 

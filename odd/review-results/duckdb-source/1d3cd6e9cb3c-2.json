@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "c6d88901a082843f7b5d21e118d0ecd2b3f72587",
+    "head": "1d3cd6e9cb3cefc7d7949132cb086cb83c04c959",
+    "diff_sha256": "1a50f96abd53f748ae16c953e102808bde3d07d90e9d2ecc5b2c6ee5dd5dfeb4",
+    "paths": [
+      ".github/workflows/ci.yml",
+      "odd/review-results/duckdb-source/c6d88901a082-1.sweep.json",
+      "odd/review-results/duckdb-source/c6d88901a082-2.json"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "c6d88901a082843f7b5d21e118d0ecd2b3f72587",
+      "head": "1d3cd6e9cb3cefc7d7949132cb086cb83c04c959",
+      "diff_sha256": "1a50f96abd53f748ae16c953e102808bde3d07d90e9d2ecc5b2c6ee5dd5dfeb4"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/ci.yml",
+        "odd/review-results/duckdb-source/c6d88901a082-1.sweep.json",
+        "odd/review-results/duckdb-source/c6d88901a082-2.json"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".github/workflows/ci.yml:136-140",
+        "severity": "SUGGESTION",
+        "claim": "The guard step's result comes from grep's exit status, not cargo's. The `run:` block names no shell, so GitHub uses `bash -e {0}` without pipefail, and the exit status of `n=$(cargo ... --list | grep -c ...)` is grep's. Today the step still fails in every realistic case. When cargo fails (a build error, the feature missing), nothing reaches stdout, so `grep -c` prints 0 and exits 1. The assignment then returns 1, and errexit stops the step. A count of 0 also stops it at the assignment, before `test`. Two side effects follow. (a) The step would pass if cargo exited non-zero after it had already printed at least one `drivers::duckdb::` line. No realistic trigger was found, because libtest prints the whole list and then exits 0. (b) When the count is 0, the step stops before the `echo \"$n duckdb tests\"` line, so that diagnostic never prints. Adding `shell: bash` (which sets -o pipefail) or `set -o pipefail` would make the step depend on cargo's exit status and not on how grep happens to exit.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          ".github/workflows/ci.yml:136-140"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/993686191824/scratchpad/u2.diff in full (the ci.yml hunk at 117-139 and the two new record files).",
+      "Read .github/workflows/ci.yml in full in the worktree. The top-level `permissions: contents: read` is unchanged, and the new job uses no secrets or env. The check, msrv, tls, mysql and s3 jobs are byte-identical to the context lines, and the new job is only inserted between mysql and s3.",
+      "Grep pattern check: libtest `--list` prints `<module path>: test` with no crate prefix. The module is `drivers::duckdb` (src/drivers/mod.rs:14-15 is `#[cfg(feature = \"duckdb\")] pub mod duckdb;`, and src/drivers/duckdb.rs:259-260 is `#[cfg(test)] mod tests;`), so `^drivers::duckdb::` matches the lines it should. `--list` without `--ignored` also lists ignored tests. CARGO_TERM_COLOR=always colours only cargo's stderr, not libtest's list on stdout.",
+      "Pipeline under `bash -e` without pipefail: the exit status of the assignment `n=$(...)` is the pipeline's, which is grep's. `grep -c` exits 1 on zero matches, so the step fails both when cargo fails and when no duckdb test is listed. This is analysed in F1 and was not run.",
+      "Cross-process lock test, src/drivers/duckdb/tests.rs:289-354: the child runs `current_exe()` with `--ignored --exact drivers::duckdb::tests::hold_open_for_writing`, and that path matches the real test path. Its stdout and stderr go to null, it is driven by the env var SCHEMACARD_TEST_DUCKDB_HOLD, and it has a 60 s deadline. Nothing in it is specific to the runner: ubuntu-latest has /proc/self/exe and tempdirs. The helper returns early when the env var is unset, so the ignored test is harmless if someone runs `--ignored`.",
+      "Cargo.toml: the feature `duckdb = [\"dep:duckdb\"]`, duckdb `=1.20001.0` with `bundled`, and `[profile.dev.package.libduckdb-sys] debug = false` (lines 75-77). This holds the test-build size down, so rust-cache can store the target dir.",
+      "Cache and timeout: rust-cache's key already includes the job id, so `key: duckdb` adds separation and cannot collide with the other jobs. `timeout-minutes: 60` covers only this job. The other jobs keep the default timeout.",
+      "Coverage: `cargo test --features duckdb` runs every unit and integration test with no filter. The tests/cli.rs test gated by cfg(not(feature = \"duckdb\")) is compiled out as intended, and the default-feature `check` job still runs it.",
+      "Record files: well-formed JSON records of the review of 48ffcf5..c6d8890. They are records only and were not judged as code.",
+      "Ran no commands (reviewer contract): CI behaviour, grep and bash semantics are reasoned from the files, not executed."
+    ]
+  }
+}

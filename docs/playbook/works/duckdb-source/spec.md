@@ -44,6 +44,6 @@ None new.
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | Feature `duckdb` and its driver: path checks, read-only open, introspection; the hint in builds without it | Unit tests with and without the feature | 2,3 | Pending |
-| U2 | CI job `duckdb` | CI green | 5 | Pending |
-| U3 | README "DuckDB", CHANGELOG, wiki, size and build-time delta, which targets get it | Reading; wiki check | none | Pending |
+| U1 | Feature `duckdb` and its driver: path checks, read-only open, introspection; the hint in builds without it | Unit tests with and without the feature | 2,3 | Done |
+| U2 | CI job `duckdb` | CI green | 5 | Done |
+| U3 | README "DuckDB", CHANGELOG, wiki, size and build-time delta, which targets get it | Reading; wiki check | none | Done |
