@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "29216c16b68c7f59104944a42b37906b8872119d",
+    "head": "e488705fee37b82f48edf7b286a7992d5bca58f9",
+    "diff_sha256": "5fe2afa483e8cbf0bf342f20a0cba7d1d58c336ece1d5d79fb2bced85fd41572",
+    "paths": [
+      "CHANGELOG.md",
+      "README.md",
+      "docs/playbook/README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/mysql-source/decisions.md",
+      "docs/playbook/works/mysql-source/spec.md",
+      "odd/review-results/mysql-source/29216c16b68c-1.sweep.json",
+      "odd/review-results/mysql-source/29216c16b68c-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 29216c1 e488705",
+        "result": "pass",
+        "output": "CHANGELOG.md, README.md, docs/playbook/README.md, docs/playbook/product.md, docs/playbook/technology.md, docs/playbook/works/mysql-source/decisions.md, docs/playbook/works/mysql-source/spec.md, odd/review-results/mysql-source/29216c16b68c-1.sweep.json, odd/review-results/mysql-source/29216c16b68c-2.json (exit 0). Every path is README.md, CHANGELOG.md, or under docs/ or odd/review-results/."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show e488705 --format=%B -s",
+        "result": "pass",
+        "output": "Subject 'docs: MySQL and MariaDB sources in the README, changelog and wiki', one body paragraph, then the trailer 'Risk: none'. No Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook (cwd /home/labdrian/schemacard)",
+        "result": "pass",
+        "output": "check-wiki passed: 93 decisions (exit 0)"
+      },
+      {
+        "command": "for f in odd/review-results/mysql-source/29216c16b68c-1.sweep.json odd/review-results/mysql-source/29216c16b68c-2.json; do git -C /home/labdrian/schemacard show e488705:$f | python3 -I -m json.tool > /dev/null; done",
+        "result": "pass",
+        "output": "29216c16b68c-1.sweep.json exit 0; 29216c16b68c-2.json exit 0"
+      },
+      {
+        "command": "grep of the commit's README.md, CHANGELOG.md and docs changes for the private clean-room term list (kept out of the repo)",
+        "result": "pass",
+        "output": "no matches"
+      }
+    ]
+  }
+}
