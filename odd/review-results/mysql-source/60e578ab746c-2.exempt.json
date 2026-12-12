@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "e488705fee37b82f48edf7b286a7992d5bca58f9",
+    "head": "60e578ab746cb1c6deffb7100883ee72b73a6363",
+    "diff_sha256": "79882daa3c31cc5b641f19d09d75a619f016a814efb488277ec0932475dbc03e",
+    "paths": [
+      "odd/review-results/mysql-source/e488705fee37-1.sweep.json",
+      "odd/review-results/mysql-source/e488705fee37-2.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only e488705 60e578a",
+        "result": "pass",
+        "output": "odd/review-results/mysql-source/e488705fee37-1.sweep.json\nodd/review-results/mysql-source/e488705fee37-2.exempt.json (both under odd/review-results/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 60e578a --format=%B -s",
+        "result": "pass",
+        "output": "chore: the review records of the mysql-source docs commit\n\nRisk: none (no Co-Authored-By or AI attribution line)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 60e578a:odd/review-results/mysql-source/e488705fee37-1.sweep.json | python3 -I -m json.tool > /dev/null; git -C /home/labdrian/schemacard show 60e578a:odd/review-results/mysql-source/e488705fee37-2.exempt.json | python3 -I -m json.tool > /dev/null",
+        "result": "pass",
+        "output": "e488705fee37-1.sweep.json exit=0; e488705fee37-2.exempt.json exit=0"
+      }
+    ]
+  }
+}
