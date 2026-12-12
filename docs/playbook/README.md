@@ -7,7 +7,7 @@ Owner: Adrian Labrador.
 
 ## Open work
 
-None.
+[bigquery-source](works/bigquery-source/spec.md): BigQuery projects as sources over the REST API. Next: U1, the URL, the credentials and the JWT exchange.
 
 Closed: [duckdb-source](works/duckdb-source/spec.md), DuckDB files as sources behind the cargo feature `duckdb`, off in the release builds (2026-12-12); [mysql-source](works/mysql-source/spec.md), MySQL and MariaDB sources over a read-only `mysql://` URL with the MySQL client's TLS options (2026-12-12); [release-v0-3](works/release-v0-3/spec.md), v0.3.0 with repository sources, forge APIs, docs folders, dbt import and S3 (2026-12-11); [s3-source](works/s3-source/spec.md), Parquet and CSV files in S3-compatible storage as catalog tables (2026-12-11); [schemacard-v0-1](works/schemacard-v0-1/spec.md), the first release (2026-12-11); [postgres-tls](works/postgres-tls/spec.md), TLS for PostgreSQL connections (2026-12-11); [release-v0-2](works/release-v0-2/spec.md), v0.2.0 with prebuilt binaries, an image, a Homebrew tap and a demo (2026-12-11); [fix-broken-pipe](works/fix-broken-pipe/spec.md), a quiet exit when the output pipe closes (2026-12-11); [repo-sources](works/repo-sources/spec.md), code repositories, code study over MCP and evidence-backed links (2026-12-11); [forge-apis](works/forge-apis/spec.md), read-only pull requests, issues, CI runs and docs folders (2026-12-11); [dbt-import](works/dbt-import/spec.md), descriptions and join hints from dbt projects (2026-12-11).
 
@@ -27,3 +27,4 @@ Closed: [duckdb-source](works/duckdb-source/spec.md), DuckDB files as sources be
 - [works/release-v0-3/spec.md](works/release-v0-3/spec.md) and [decisions.md](works/release-v0-3/decisions.md): the v0.3.0 release.
 - [works/mysql-source/spec.md](works/mysql-source/spec.md) and [decisions.md](works/mysql-source/decisions.md): MySQL and MariaDB sources.
 - [works/duckdb-source/spec.md](works/duckdb-source/spec.md) and [decisions.md](works/duckdb-source/decisions.md): DuckDB file sources.
+- [works/bigquery-source/spec.md](works/bigquery-source/spec.md) and [decisions.md](works/bigquery-source/decisions.md): BigQuery project sources.
