@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "46e05caa8d5be3acccb1330c1b5da7238605674e",
+    "head": "653f61caac75c29ec30fc306f67beb06a946ef2c",
+    "diff_sha256": "62959c5d9afbd2a7911e04167f8ef1c8d76aac6c7118db25da8444150485961d",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/duckdb-source/decisions.md",
+      "docs/playbook/works/duckdb-source/spec.md",
+      "odd/review-results/mysql-source/46e05caa8d5b-1.sweep.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 46e05ca 653f61c",
+        "result": "pass",
+        "output": "docs/playbook/README.md\ndocs/playbook/works/duckdb-source/decisions.md\ndocs/playbook/works/duckdb-source/spec.md\nodd/review-results/mysql-source/46e05caa8d5b-1.sweep.json (all paths under docs/ or odd/review-results/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 653f61c --format=%B -s",
+        "result": "pass",
+        "output": "Subject 'docs: define the duckdb-source work', one body paragraph, trailer line 'Risk: none'; no Co-Authored-By or AI attribution line"
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook (cwd /home/labdrian/schemacard)",
+        "result": "pass",
+        "output": "check-wiki passed: 102 decisions (exit 0)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 653f61c:odd/review-results/mysql-source/46e05caa8d5b-1.sweep.json | python3 -I -m json.tool > /dev/null",
+        "result": "pass",
+        "output": "exit=0, no output (the only changed .json file parses)"
+      }
+    ]
+  }
+}

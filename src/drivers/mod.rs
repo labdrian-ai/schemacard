@@ -11,6 +11,8 @@ use anyhow::Result;
 
 use crate::model::Snapshot;
 
+#[cfg(feature = "duckdb")]
+pub mod duckdb;
 pub mod mysql;
 pub mod postgres;
 pub mod postgres_tls;
@@ -35,17 +37,53 @@ pub trait Driver: Send + Sync {
     }
 }
 
-/// Names of the drivers this build supports.
-pub const NAMES: &[&str] = &["mysql", "postgres", "s3", "sqlite"];
+/// Names of the drivers. `duckdb` is listed in every build; one built
+/// without the cargo feature `duckdb` says how to get it.
+pub const NAMES: &[&str] = &["duckdb", "mysql", "postgres", "s3", "sqlite"];
 
 /// Looks up a driver by name.
 pub fn by_name(name: &str) -> Option<Box<dyn Driver>> {
     match name {
+        #[cfg(feature = "duckdb")]
+        "duckdb" => Some(Box::new(duckdb::DuckdbDriver)),
+        #[cfg(not(feature = "duckdb"))]
+        "duckdb" => Some(Box::new(NotBuilt("duckdb"))),
         "mysql" | "mariadb" => Some(Box::new(mysql::MysqlDriver)),
         "postgres" | "postgresql" => Some(Box::new(postgres::PostgresDriver)),
         "sqlite" => Some(Box::new(sqlite::SqliteDriver)),
         "s3" => Some(Box::new(s3::S3Driver)),
         _ => None,
+    }
+}
+
+/// A driver behind a cargo feature this build left out: it refuses to add
+/// or sync a source and names the feature to build with.
+#[cfg(not(feature = "duckdb"))]
+struct NotBuilt(&'static str);
+
+#[cfg(not(feature = "duckdb"))]
+impl NotBuilt {
+    fn refusal(&self) -> anyhow::Error {
+        anyhow::anyhow!(
+            "this schemacard was built without the {0} driver: build it with \
+             `cargo build --release --features {0}`",
+            self.0
+        )
+    }
+}
+
+#[cfg(not(feature = "duckdb"))]
+impl Driver for NotBuilt {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn introspect<'a>(&'a self, _dsn: &'a str) -> BoxFuture<'a, Result<Snapshot>> {
+        Box::pin(async move { Err(self.refusal()) })
+    }
+
+    fn normalize_dsn(&self, _dsn: &str) -> Result<String> {
+        Err(self.refusal())
     }
 }
 
@@ -60,5 +98,19 @@ mod tests {
         }
         assert_eq!(by_name("mariadb").unwrap().name(), "mysql");
         assert!(by_name("oracle").is_none());
+    }
+
+    #[cfg(not(feature = "duckdb"))]
+    #[tokio::test]
+    async fn a_build_without_duckdb_says_how_to_get_it() {
+        let driver = by_name("duckdb").unwrap();
+        for err in [
+            driver.normalize_dsn("/data/shop.duckdb").unwrap_err(),
+            driver.introspect("/data/shop.duckdb").await.unwrap_err(),
+        ] {
+            let err = err.to_string();
+            assert!(err.contains("--features duckdb"), "{err}");
+            assert!(!err.contains("shop"), "{err}");
+        }
     }
 }

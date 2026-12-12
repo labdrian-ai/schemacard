@@ -12,6 +12,10 @@ categories = ["command-line-utilities", "database", "development-tools"]
 # Only what builds the binary: no tests, review records, wiki or local files.
 include = ["/src/**/*.rs", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
+[features]
+# The release builds leave DuckDB out; build with `--features duckdb` for it.
+duckdb = ["dep:duckdb"]
+
 [dependencies]
 aes-gcm = "0.11"
 anyhow = "1"
@@ -20,6 +24,10 @@ clap = { version = "4", features = ["derive", "env"] }
 # CSV heads of files in S3 sources, and their gzip compression.
 csv = "1"
 dirs = "7"
+# DuckDB sources, behind the feature `duckdb`: the engine is compiled from
+# its C++ sources (no system library, no download, no extensions), which
+# more than doubles the binary and the clean build time.
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled"], optional = true }
 flate2 = "1"
 # SigV4 signing of S3 requests; both were already built for tokio-postgres.
 hmac = "0.13"
@@ -63,3 +71,7 @@ libc = "0.2"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 rmcp = { version = "3.13", features = ["client", "transport-io"] }
 tempfile = "3"
+
+# DuckDB's C++ with debug info makes a 2.3 GB archive in test builds.
+[profile.dev.package.libduckdb-sys]
+debug = false
