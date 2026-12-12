@@ -2,7 +2,7 @@
 
 Type: Feature on the project's technology (Define): Snowflake's SQL API v2 over the `reqwest` client schemacard already has.
 
-Status: accepted ([snowflake-source-1](decisions.md)).
+Status: accepted ([snowflake-source-1](decisions.md)); closed 2026-12-12.
 
 Delivery: commit directly to main, one commit per unit.
 
