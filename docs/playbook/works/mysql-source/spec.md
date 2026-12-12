@@ -27,7 +27,7 @@ Many teams keep their data in MySQL or MariaDB. A source with the driver `mysql`
 
 | Need | Choice | Checked |
 |------|--------|---------|
-| MySQL protocol | `mysql_async` 0.37 without default features, with `default-rustls` (rustls on aws-lc-rs, flate2's pure-Rust backend, no OpenSSL, no native-tls) ([mysql-source-8](decisions.md)) | `cargo info mysql_async`, 0.37.1, and its source (`src/io/tls/rustls_io.rs`, `src/conn/mod.rs`), 2026-12-12 |
+| MySQL protocol | `mysql_async` 0.37 from upstream git at 0b8442eb35 (0.37.1 plus the `verify-ca` fix), without default features, with `default-rustls` (rustls on aws-lc-rs, flate2's pure-Rust backend, no OpenSSL, no native-tls) ([mysql-source-10](decisions.md)) | `cargo info mysql_async`, 0.37.1, and its source (`src/io/tls/rustls_io.rs`, `src/conn/mod.rs`), 2026-12-12 |
 | URL parsing | `url` 2, already built for `reqwest` | `cargo tree`, 2026-12-12 |
 | Live tests | MySQL 8.4 and MariaDB 11.4 in a CI job `mysql`, images pinned by digest; MySQL's auto-generated certificates test the TLS modes ([mysql-source-9](decisions.md)) | docker locally, 2026-12-12 |
 
@@ -38,13 +38,13 @@ None new.
 ## Check that says it is done
 
 - Unit tests: URL and TLS option parsing, invalid values, URL-encoded values, refusals, no secret in errors; a fake server that offers TLS and breaks the handshake gets no plaintext retry; a fake server without TLS refuses `required` and gets plaintext under `preferred`.
-- Live tests (skipped unless `SCHEMACARD_TEST_MYSQL_DSN` is set) against MySQL 8.4 and MariaDB 11.4: introspect an acme shop schema (tables, view, columns, defaults, generated column, comments, keys, foreign keys, estimates); writes refused inside the read transaction; bad password not echoed. TLS against MySQL: `required` and `verify-ca` with the server's CA connect; `verify-identity` fails on the auto-generated certificate's name; a wrong CA fails.
+- Live tests in `src/drivers/mysql/tests.rs` (skipped unless `SCHEMACARD_TEST_MYSQL_DSN` is set; `SCHEMACARD_TEST_MYSQL_CA` adds the TLS checks) against MySQL 8.4 and MariaDB 11.4: introspect an acme shop schema (tables, view, columns, defaults, generated column, comments, keys, foreign keys, estimates); writes refused inside the read transaction; bad password not echoed. TLS against MySQL: `required` and `verify-ca` with the server's CA connect; `verify-identity` fails on the auto-generated certificate's name; a wrong CA fails.
 - The checks pass; a CI job `mysql` runs the live tests; existing jobs unchanged; the static musl build still works; `trysm review check --feature mysql-source` clear; CI green; binary size and clean build time before and after recorded.
 
 ## Units
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | `mysql` driver: URL and TLS parsing, connect without plaintext fallback, read-only introspection | Unit tests; live tests locally against MySQL and MariaDB in docker | 2,3 | Next |
-| U2 | CI job `mysql` (MySQL 8.4 with TLS, MariaDB 11.4), pinned by digest | CI green | 5 | Pending |
+| U1 | `mysql` driver: URL and TLS parsing, connect without plaintext fallback, read-only introspection | Unit tests; live tests locally against MySQL and MariaDB in docker | 2,3 | Done |
+| U2 | CI job `mysql` (MySQL 8.4 with TLS, MariaDB 11.4), pinned by digest | CI green | 5 | Next |
 | U3 | README "MySQL and MariaDB", CHANGELOG, wiki, size and build-time delta | Reading; wiki check | none | Pending |

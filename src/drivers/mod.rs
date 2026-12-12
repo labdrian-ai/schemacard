@@ -11,6 +11,7 @@ use anyhow::Result;
 
 use crate::model::Snapshot;
 
+pub mod mysql;
 pub mod postgres;
 pub mod postgres_tls;
 pub mod s3;
@@ -35,11 +36,12 @@ pub trait Driver: Send + Sync {
 }
 
 /// Names of the drivers this build supports.
-pub const NAMES: &[&str] = &["postgres", "s3", "sqlite"];
+pub const NAMES: &[&str] = &["mysql", "postgres", "s3", "sqlite"];
 
 /// Looks up a driver by name.
 pub fn by_name(name: &str) -> Option<Box<dyn Driver>> {
     match name {
+        "mysql" | "mariadb" => Some(Box::new(mysql::MysqlDriver)),
         "postgres" | "postgresql" => Some(Box::new(postgres::PostgresDriver)),
         "sqlite" => Some(Box::new(sqlite::SqliteDriver)),
         "s3" => Some(Box::new(s3::S3Driver)),
@@ -56,6 +58,7 @@ mod tests {
         for name in NAMES {
             assert_eq!(by_name(name).unwrap().name(), *name);
         }
-        assert!(by_name("mysql").is_none());
+        assert_eq!(by_name("mariadb").unwrap().name(), "mysql");
+        assert!(by_name("oracle").is_none());
     }
 }

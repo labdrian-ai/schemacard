@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f7ce622d9524d12ec2988ee0f27680b33c37bcc1",
+    "head": "3a69db3de95ec85e6b2a044be66f6939d050fb13",
+    "diff_sha256": "3566f0d62da973fe5ce4e5a68276d5adabf8c0b68e5767b17e007f2648e110f1",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/mysql-source/decisions.md",
+      "docs/playbook/works/mysql-source/spec.md",
+      "odd/review-results/mysql-source/f7ce622d9524-1.sweep.json",
+      "odd/review-results/mysql-source/f7ce622d9524-2.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only f7ce622 3a69db3",
+        "result": "pass",
+        "output": "docs/playbook/README.md\ndocs/playbook/works/mysql-source/decisions.md\ndocs/playbook/works/mysql-source/spec.md\nodd/review-results/mysql-source/f7ce622d9524-1.sweep.json\nodd/review-results/mysql-source/f7ce622d9524-2.exempt.json (all 5 paths are under docs/ or odd/review-results/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 3a69db3 --format=%B -s",
+        "result": "pass",
+        "output": "docs: define the mysql-source work\n\nPhase 4, first driver: MySQL and MariaDB sources over mysql_async with rustls, its decisions and three units.\n\nRisk: none\n(It has the line 'Risk: none'; no co-author or AI attribution line.)"
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook (cwd /home/labdrian/schemacard)",
+        "result": "pass",
+        "output": "check-wiki passed: 89 decisions (exit=0)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 3a69db3:FILE | python3 -I -m json.tool > /dev/null, for f7ce622d9524-1.sweep.json and f7ce622d9524-2.exempt.json",
+        "result": "pass",
+        "output": "f7ce622d9524-1.sweep.json exit=0; f7ce622d9524-2.exempt.json exit=0"
+      }
+    ]
+  }
+}

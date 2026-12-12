@@ -417,7 +417,7 @@ fn resolve(options: Options) -> Result<Tls> {
 
 /// Certificate and key paths are absolute, so a sync run from another
 /// directory reads the same file.
-fn absolute(option: &str, path: &str) -> Result<PathBuf> {
+pub(crate) fn absolute(option: &str, path: &str) -> Result<PathBuf> {
     let path = Path::new(path);
     if !path.is_absolute() {
         bail!("{option} must be an absolute path");
@@ -445,7 +445,7 @@ pub fn client_config(tls: &Tls) -> Result<Option<ClientConfig>> {
         Some(client) => builder
             .with_client_auth_cert(
                 load_certificates("sslcert", &client.cert)?,
-                load_key(&client.key)?,
+                load_key("sslkey", &client.key)?,
             )
             .map_err(|_| anyhow!("sslcert and sslkey do not form a usable client certificate"))?,
     };
@@ -488,7 +488,7 @@ fn webpki(roots: &Roots, provider: &Arc<CryptoProvider>) -> Result<Arc<WebPkiSer
         .map_err(|_| anyhow!("cannot set up certificate verification"))
 }
 
-fn load_certificates(option: &str, path: &Path) -> Result<Vec<CertificateDer<'static>>> {
+pub(crate) fn load_certificates(option: &str, path: &Path) -> Result<Vec<CertificateDer<'static>>> {
     let unreadable = || anyhow!("cannot read {option}: not a readable PEM certificate file");
     let certificates = CertificateDer::pem_file_iter(path)
         .map_err(|_| unreadable())?
@@ -503,22 +503,22 @@ fn load_certificates(option: &str, path: &Path) -> Result<Vec<CertificateDer<'st
 /// Reads the client's private key. Like libpq, it must be a regular file
 /// that no other user can read: no group or other permission bits (so 0600
 /// or 0700), except group read when root owns it (0640).
-fn load_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
-    let meta =
-        std::fs::metadata(path).map_err(|_| anyhow!("cannot read sslkey: not a readable file"))?;
+pub(crate) fn load_key(option: &str, path: &Path) -> Result<PrivateKeyDer<'static>> {
+    let meta = std::fs::metadata(path)
+        .map_err(|_| anyhow!("cannot read {option}: not a readable file"))?;
     if !meta.is_file() {
-        bail!("cannot read sslkey: not a regular file");
+        bail!("cannot read {option}: not a regular file");
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let allowed = if meta.uid() == 0 { 0o740 } else { 0o700 };
         if meta.mode() & 0o777 & !allowed != 0 {
-            bail!("sslkey can be read by other users; make it 0600 (or 0640 owned by root)");
+            bail!("{option} can be read by other users; make it 0600 (or 0640 owned by root)");
         }
     }
     PrivateKeyDer::from_pem_file(path)
-        .map_err(|_| anyhow!("cannot read sslkey: not a readable PEM private key file"))
+        .map_err(|_| anyhow!("cannot read {option}: not a readable PEM private key file"))
 }
 
 /// `prefer`, and `require` without `sslrootcert`: the connection is
