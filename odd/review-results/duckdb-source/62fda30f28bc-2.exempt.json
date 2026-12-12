@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "57845dc17357527a654b2baa35d48e1e0bbef92c",
+    "head": "62fda30f28bceca8cc57479c0272d27042c128f0",
+    "diff_sha256": "1c679d8cf1c5f8bdf7c294705cbd0681b6e6a2dd7d08cefadf1e5b0048a3b0c5",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/duckdb-source/decisions.md",
+      "docs/playbook/works/duckdb-source/spec.md",
+      "odd/review-results/duckdb-source/57845dc17357-1.sweep.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 57845dc 62fda30",
+        "result": "pass",
+        "output": "docs/playbook/README.md\ndocs/playbook/works/duckdb-source/decisions.md\ndocs/playbook/works/duckdb-source/spec.md\nodd/review-results/duckdb-source/57845dc17357-1.sweep.json (all paths under docs/ or odd/review-results/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 62fda30 --format=%B -s",
+        "result": "pass",
+        "output": "docs: close the duckdb-source work\n\nSpec closed, open work cleared, and the CI result recorded with the size and build-time measurements; with the sweep record of the last records commit.\n\nRisk: none\n(no Co-Authored-By or AI attribution line)"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 104 decisions (exit=0)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 62fda30:odd/review-results/duckdb-source/57845dc17357-1.sweep.json | python3 -I -m json.tool > /dev/null",
+        "result": "pass",
+        "output": "exit=0 (the only changed .json file parses)"
+      }
+    ]
+  }
+}
