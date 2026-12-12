@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "584af2d6a091c88a40b41246f14557bc2aa699fe",
+    "head": "a8fa03ec110bad12d1e45f2141312467fc39e5b3",
+    "diff_sha256": "efd25b1113fdcb9b688d6a214957baa94225d2a7d8e0ec0e7b05d3c0af65c254",
+    "paths": [
+      "CHANGELOG.md",
+      "README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/bigquery-source/decisions.md",
+      "docs/playbook/works/bigquery-source/spec.md",
+      "odd/review-results/bigquery-source/584af2d6a091-1.sweep.json",
+      "odd/review-results/bigquery-source/584af2d6a091-2.json",
+      "odd/review-results/bigquery-source/d7f48116b979-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 584af2d a8fa03e",
+        "result": "pass",
+        "output": "9 paths: CHANGELOG.md, README.md, docs/playbook/product.md, docs/playbook/technology.md, docs/playbook/works/bigquery-source/decisions.md, docs/playbook/works/bigquery-source/spec.md, odd/review-results/bigquery-source/584af2d6a091-1.sweep.json, odd/review-results/bigquery-source/584af2d6a091-2.json, odd/review-results/bigquery-source/d7f48116b979-2.json. Every path is README.md, CHANGELOG.md, under docs/ or under odd/review-results/."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show a8fa03e -s --format=%B",
+        "result": "pass",
+        "output": "Subject 'docs: BigQuery sources in the README, changelog and wiki', a body of one paragraph, and the last line 'Risk: none'. No Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 114 decisions; exit=0"
+      },
+      {
+        "command": "for p in $(git diff --name-only --diff-filter=A 584af2d a8fa03e -- 'odd/review-results/bigquery-source/*.json'); do git show a8fa03e:$p | python3 -I -m json.tool > /dev/null; echo \"$p $?\"; done",
+        "result": "pass",
+        "output": "584af2d6a091-1.sweep.json 0; 584af2d6a091-2.json 0; d7f48116b979-2.json 0 (all 3 added files parse)"
+      },
+      {
+        "command": "rg bigquery-source-9 in decisions.md; size and time statements in README.md, CHANGELOG.md and docs/playbook/technology.md at a8fa03e",
+        "result": "pass",
+        "output": "bigquery-source-9: 77 s and 29,707,480 bytes (22,415,728 stripped) before; 79 s and 29,996,024 bytes (22,610,240 stripped) after. technology.md says 'Release binary +0.29 MB (29.71 to 30.00 MB, +0.19 MB stripped) and clean release build +2 s (77 to 79 s)', which matches. README.md and CHANGELOG.md make no BigQuery size or build-time statement."
+      },
+      {
+        "command": "README BigQuery section and Known limits line against decisions bigquery-source-2..6 and -10 and the code in src/bigquery/ and src/drivers/bigquery.rs at a8fa03e",
+        "result": "pass",
+        "output": "No mismatch found: parameters, exactly one credential, base64 alphabets, the readonly scope, the fixed token endpoint, MAX_TABLES 2,000, GET-only API calls with the one POST to the token endpoint, no redirects or proxies, hidden datasets left out, other-project foreign keys left out, and the limits all agree. Two wording points, not contradictions: the Security model line 'the client sends only GET requests for metadata' leaves the token POST to the BigQuery section; the limits line says 'a field without a type or name' where -10 says 'a nested field without a name'."
+      }
+    ]
+  }
+}
