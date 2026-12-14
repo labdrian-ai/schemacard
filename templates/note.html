@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}note {{ reference }} - schemacard{% endblock %}
+{% block main %}
+    <h1 class="ref">{{ reference }}</h1>
+    <form method="post" action="/ui/note">
+      <input type="hidden" name="id" value="{{ id }}">
+      <table>
+        <caption>add note</caption>
+        <tbody>
+{% if let Some(message) = error %}
+          <tr><td class="error" role="alert">{{ message }}</td></tr>
+{% endif %}
+          <tr><td><textarea name="text" rows="8" aria-label="note">{{ text }}</textarea></td></tr>
+          <tr><td><button type="submit">add note</button> <a href="{{ back }}">back to the table</a></td></tr>
+        </tbody>
+      </table>
+    </form>
+{% endblock %}

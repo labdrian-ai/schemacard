@@ -24,6 +24,7 @@
 {% if !d.primary_key.is_empty() %}
         <tr><th>primary key</th><td>{{ d.primary_key.join(", ") }}</td></tr>
 {% endif %}
+        <tr><th>notes</th><td><a href="/ui/note?id={{ table_id }}">add note</a></td></tr>
       </tbody>
     </table>
     <table>
@@ -37,7 +38,7 @@
           <td>{% if c.nullable %}yes{% else %}<span class="dim">no</span>{% endif %}</td>
           <td>{% if let Some(v) = c.default %}{{ v }}{% else %}<span class="dim">-</span>{% endif %}</td>
           <td>{% if c.primary_key %}pk{% else %}<span class="dim">-</span>{% endif %}</td>
-          <td class="text">{% if let Some(text) = c.description %}{{ text }}{% else %}<span class="dim">-</span>{% endif %}{% if !c.properties.is_empty() %}<br><span class="dim">{{ c.properties }}</span>{% endif %} <a href="/ui/describe?id={{ c.id }}">edit</a></td>
+          <td class="text">{% if let Some(text) = c.description %}{{ text }}{% else %}<span class="dim">-</span>{% endif %}{% if !c.properties.is_empty() %}<br><span class="dim">{{ c.properties }}</span>{% endif %} <a href="/ui/describe?id={{ c.id }}">edit</a> <a href="/ui/note?id={{ c.id }}">add note</a></td>
         </tr>
 {% endfor %}
       </tbody>

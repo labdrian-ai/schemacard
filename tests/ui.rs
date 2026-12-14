@@ -2153,3 +2153,275 @@ async fn a_store_error_on_the_describe_routes_is_a_bare_500() {
     assert_eq!(r.status, 500);
     assert!(!r.body.contains("poison"), "{}", r.body);
 }
+
+// ----- note (U3b) -----
+
+async fn post_note(addr: std::net::SocketAddr, body: &str) -> Reply {
+    send(addr, "POST", "/ui/note", Some(ORIGIN), None, body).await
+}
+
+/// The notes the table view of `table` lists, as (reference, text, author).
+fn notes_of(store: &Arc<Mutex<Store>>, table: i64) -> Vec<(String, String, String)> {
+    let store = store.lock().unwrap();
+    let object = store.object_by_id(table).unwrap();
+    store
+        .describe_table(&object)
+        .unwrap()
+        .notes
+        .into_iter()
+        .map(|n| (n.reference, n.text, n.author))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_table_view_links_an_add_note_page_for_the_table_and_each_column() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let total = column_id(&store, "acme:orders", "total_cents");
+    let addr = serve_store(store, None).await;
+    let r = get(addr, &format!("/ui/table?id={orders}"), "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    let table_link = format!("href=\"/ui/note?id={orders}\"");
+    let column_link = format!("href=\"/ui/note?id={total}\"");
+    assert!(main.contains(&table_link), "{main}");
+    assert!(
+        row_with(main, ">total_cents<").contains(&column_link),
+        "{main}"
+    );
+    // One link per column and one for the table.
+    assert_eq!(main.matches("/ui/note?id=").count(), 4, "{main}");
+    assert!(main.contains("add note"), "{main}");
+}
+
+#[tokio::test]
+async fn the_note_page_is_an_empty_form_naming_the_object() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let total = column_id(&store, "acme:orders", "total_cents");
+    let addr = serve_store(store, None).await;
+    let r = get(addr, &format!("/ui/note?id={orders}"), "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert!(r.body.contains("<nav"));
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    assert!(main.contains("acme:main.orders"), "{main}");
+    assert!(main.contains("method=\"post\""), "{main}");
+    assert!(main.contains("action=\"/ui/note\""), "{main}");
+    assert!(
+        main.contains(&format!(
+            "<input type=\"hidden\" name=\"id\" value=\"{orders}\">"
+        )),
+        "{main}"
+    );
+    assert!(
+        main.contains("name=\"text\"") && main.contains("></textarea>"),
+        "{main}"
+    );
+    assert!(
+        main.contains(&format!("href=\"/ui/table?id={orders}\"")),
+        "{main}"
+    );
+    let r = get(addr, &format!("/ui/note?id={total}"), "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(
+        r.body.contains("acme:main.orders.total_cents"),
+        "{}",
+        r.body
+    );
+    assert!(r.body.contains("></textarea>"), "{}", r.body);
+    assert!(r.body.contains(&format!("href=\"/ui/table?id={orders}\"")));
+}
+
+#[tokio::test]
+async fn a_posted_note_is_stored_as_note_stores_it() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let customers = table_id(&store, "acme:customers");
+    let total = column_id(&store, "acme:orders", "total_cents");
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+
+    // What `note` would store, on a copy of the same catalog.
+    let reference = Arc::new(Mutex::new(acme_store()));
+    let cases = [
+        (orders, orders, "  Refunds are <i>negative</i>.\n"),
+        (total, orders, "Cents, not dollars"),
+        (customers, customers, "Emails are unique"),
+    ];
+    for (id, back, text) in cases {
+        reference
+            .lock()
+            .unwrap()
+            .add_note(id, text, &annotate_author())
+            .unwrap();
+        let r = post_note(addr, &form(&[("id", &id.to_string()), ("text", text)])).await;
+        assert_eq!(r.status, 303, "{id}");
+        assert_eq!(
+            r.header("location"),
+            Some(format!("/ui/table?id={back}").as_str())
+        );
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        assert_security_headers(&r);
+    }
+    for table in [orders, customers] {
+        assert_eq!(notes_of(&shared, table), notes_of(&reference, table));
+    }
+    assert_eq!(notes_of(&shared, orders).len(), 3);
+    // The notes show on the table view, escaped.
+    let r = get(addr, &format!("/ui/table?id={orders}"), "localhost", None).await;
+    assert!(r.body.contains("Totals are in cents."));
+    assert!(
+        r.body
+            .contains("Refunds are &#60;i&#62;negative&#60;/i&#62;.")
+    );
+    assert!(r.body.contains("Cents, not dollars"));
+    assert!(!r.body.contains("<i>negative"));
+}
+
+#[tokio::test]
+async fn a_blank_note_is_a_400_with_the_form_and_stores_nothing() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let before = notes_of(&shared, orders);
+    let id = orders.to_string();
+    for fields in [
+        vec![("id", id.as_str()), ("text", "")],
+        vec![("id", id.as_str()), ("text", " \t ")],
+        vec![("id", id.as_str())],
+    ] {
+        let r = post_note(addr, &form(&fields)).await;
+        assert_eq!(r.status, 400, "{fields:?}");
+        assert_security_headers(&r);
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        assert!(r.header("content-type").unwrap().starts_with("text/html"));
+        assert!(r.body.contains("<nav"), "{}", r.body);
+        assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+        assert!(r.body.contains("note must not be empty"), "{}", r.body);
+        assert!(r.body.contains("acme:main.orders"), "{}", r.body);
+        assert_eq!(notes_of(&shared, orders), before);
+    }
+    // The typed blanks stay in the textarea.
+    let r = post_note(addr, &form(&[("id", &id), ("text", " \t ")])).await;
+    assert!(r.body.contains("> \t </textarea>"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_note_for_an_unknown_or_unnotable_object_is_a_404_and_stores_nothing() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let source = store.resolve(Some("acme"), "").unwrap().id;
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let before = notes_of(&shared, orders);
+    let source = source.to_string();
+    for id in [
+        "999999",
+        "abc",
+        "",
+        "-1",
+        "99999999999999999999",
+        source.as_str(),
+    ] {
+        let r = get(addr, &format!("/ui/note?id={id}"), "localhost", None).await;
+        assert_eq!(r.status, 404, "get {id:?}");
+        assert_security_headers(&r);
+        assert!(r.header("content-type").unwrap().starts_with("text/html"));
+        assert!(r.body.contains("<nav"), "{id:?}");
+        let r = post_note(addr, &form(&[("id", id), ("text", "x")])).await;
+        assert_eq!(r.status, 404, "post {id:?}");
+        assert_security_headers(&r);
+        assert!(r.body.contains("<nav"), "{id:?}");
+    }
+    for body in [
+        "text=x".to_string(),
+        format!("id={orders}&id={orders}&text=x"),
+    ] {
+        let r = post_note(addr, &body).await;
+        assert_eq!(r.status, 404, "{body}");
+        assert!(r.body.contains("<nav"), "{body}");
+    }
+    assert_eq!(notes_of(&shared, orders), before);
+}
+
+#[tokio::test]
+async fn a_note_write_needs_an_allowed_origin_and_a_session() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let before = notes_of(&shared, orders);
+    let body = form(&[("id", &orders.to_string()), ("text", "Changed")]);
+    for origin in [None, Some("http://evil.example"), Some("null")] {
+        let r = send(addr, "POST", "/ui/note", origin, None, &body).await;
+        assert_eq!(r.status, 403, "{origin:?}");
+        assert_security_headers(&r);
+        assert_eq!(notes_of(&shared, orders), before);
+    }
+
+    let shared = Arc::new(Mutex::new(acme_store()));
+    let addr = serve_shared(shared.clone(), Some(TOKEN)).await;
+    let r = send(addr, "POST", "/ui/note", Some(ORIGIN), None, &body).await;
+    assert_eq!(r.status, 401);
+    assert_security_headers(&r);
+    let r = send(addr, "POST", "/ui/note", None, None, &body).await;
+    assert_eq!(r.status, 403);
+    let r = get(addr, &format!("/ui/note?id={orders}"), "localhost", None).await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui/login"));
+    assert_eq!(notes_of(&shared, orders), before);
+    // With a session the write goes through.
+    let pair = login(addr).await;
+    let r = send(addr, "POST", "/ui/note", Some(ORIGIN), Some(&pair), &body).await;
+    assert_eq!(r.status, 303);
+    assert_eq!(notes_of(&shared, orders).len(), before.len() + 1);
+}
+
+#[tokio::test]
+async fn a_note_holding_markup_is_shown_escaped_on_the_table_view_and_the_400_page() {
+    let store = acme_store();
+    let evil = table_id(&store, &format!("acme:{SCRIPT}"));
+    let orders = table_id(&store, "acme:orders");
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let r = post_note(
+        addr,
+        &form(&[("id", &orders.to_string()), ("text", SCRIPT)]),
+    )
+    .await;
+    assert_eq!(r.status, 303);
+    let r = get(addr, &format!("/ui/table?id={orders}"), "localhost", None).await;
+    assert!(r.body.contains(SCRIPT_ESCAPED), "{}", r.body);
+    assert!(!r.body.to_ascii_lowercase().contains("<script"));
+    // The 400 page names a table whose name holds markup, and keeps the
+    // typed text, both escaped.
+    let r = post_note(addr, &form(&[("id", &evil.to_string()), ("text", " ")])).await;
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert!(r.body.contains(SCRIPT_ESCAPED), "{}", r.body);
+    assert!(
+        !r.body.to_ascii_lowercase().contains("<script"),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn a_store_error_on_the_note_routes_is_a_bare_500() {
+    let store = Arc::new(Mutex::new(acme_store()));
+    let poisoned = store.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().unwrap();
+        panic!("poison the store lock");
+    })
+    .join();
+    let addr = serve_shared(store, None).await;
+    let r = get(addr, "/ui/note?id=1", "localhost", None).await;
+    assert_eq!(r.status, 500);
+    assert!(!r.body.contains("poison"), "{}", r.body);
+    let r = post_note(addr, "id=1&text=x").await;
+    assert_eq!(r.status, 500);
+    assert!(!r.body.contains("poison"), "{}", r.body);
+}

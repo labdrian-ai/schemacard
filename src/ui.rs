@@ -462,6 +462,7 @@ pub(crate) fn router(
         .route("/ui", get(index))
         .route("/ui/table", get(table))
         .route("/ui/describe", get(describe_page).post(describe))
+        .route("/ui/note", get(note_page).post(note))
         .route("/ui/search", get(search))
         .route("/ui/style.css", get(style))
         .route("/ui/login", get(login_page).post(login))
@@ -626,6 +627,8 @@ enum Page {
     Search(Box<SearchPage>),
     /// The edit form, or as a 400 the same form with the store's error.
     Describe(Box<DescribePage>),
+    /// The add-note form, or as a 400 the same form with the store's error.
+    Note(Box<NotePage>),
     /// A 303 to a path of the GUI.
     Redirect(String),
 }
@@ -642,6 +645,8 @@ impl Page {
             Page::Describe(p) if p.conflict => html(StatusCode::CONFLICT, &*p),
             Page::Describe(p) if p.error.is_some() => html(StatusCode::BAD_REQUEST, &*p),
             Page::Describe(p) => html(StatusCode::OK, &*p),
+            Page::Note(p) if p.error.is_some() => html(StatusCode::BAD_REQUEST, &*p),
+            Page::Note(p) => html(StatusCode::OK, &*p),
             Page::Redirect(to) => see_other(&to),
         }
     }
@@ -1061,6 +1066,66 @@ fn conflict_page(
             Page::Describe(p)
         }
         other => other,
+    })
+}
+
+#[derive(Template)]
+#[template(path = "note.html")]
+struct NotePage {
+    nav: Nav,
+    id: i64,
+    reference: String,
+    /// Empty, or what was typed when the add failed.
+    text: String,
+    /// The table view to go back to.
+    back: String,
+    error: Option<String>,
+}
+
+fn note_form(
+    gui: &Gui,
+    store: &Store,
+    (object, table): (ObjectRow, i64),
+    text: String,
+    error: Option<String>,
+) -> Result<Page> {
+    Ok(Page::Note(Box::new(NotePage {
+        nav: build_nav(store, gui.token.is_some(), Some(&object.source))?,
+        id: object.id,
+        reference: object.reference(),
+        text,
+        back: table_href(table),
+        error,
+    })))
+}
+
+async fn note_page(
+    State(gui): State<Gui>,
+    query: Result<Query<IdQuery>, QueryRejection>,
+) -> Response {
+    let id = query_or_none(query).id;
+    gui.read(|store| match describable(store, id.as_deref())? {
+        Some(target) => note_form(&gui, store, target, String::new(), None),
+        None => gui.missing(store, no_such_object(id.as_deref())),
+    })
+}
+
+/// Adds a note as `note` does, by `$USER` of this process. A note only
+/// appends, so there is no version to check. A blank text shows the form
+/// again with the store's error and the typed text.
+async fn note(State(gui): State<Gui>, body: Bytes) -> Response {
+    let id = form_field(&body, "id");
+    let text = normalize_newlines(&form_field(&body, "text").unwrap_or_default());
+    gui.write(|store| {
+        let Some(target) = describable(store, id.as_deref())? else {
+            return gui.missing(store, no_such_object(id.as_deref()));
+        };
+        let author = crate::cli::author_or_user(None);
+        match store.add_note(target.0.id, &text, &author) {
+            Ok(_) => Ok(Page::Redirect(table_href(target.1))),
+            Err(e) if is_store_error(&e) => Err(e),
+            Err(e) => note_form(&gui, store, target, text, Some(e.to_string())),
+        }
     })
 }
 
