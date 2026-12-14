@@ -43,7 +43,8 @@ impl Authority {
     }
 
     fn parse(value: &str) -> Option<Self> {
-        let a = axum::http::uri::Authority::try_from(value.trim()).ok()?;
+        // No trim: rmcp refuses a Host with surrounding blanks, so /ui does too.
+        let a = axum::http::uri::Authority::try_from(value).ok()?;
         Some(Self::new(a.host(), a.port_u16()))
     }
 
@@ -66,15 +67,16 @@ fn authority_of(uri: &axum::http::Uri, headers: &axum::http::HeaderMap) -> Optio
 }
 
 /// Whether a request path belongs to the GUI.
-pub fn is_ui_path(path: &str) -> bool {
+pub(crate) fn is_ui_path(path: &str) -> bool {
     path == "/ui" || path.starts_with("/ui/")
 }
 
 /// The `/ui` routes. `allowed_hosts` is the list already normalised by the
 /// caller (never empty). A request whose authority is not allowed gets a
 /// 403, one with no usable authority a 400, as `/mcp` does. The layer also
-/// wraps the fallback, so a path under `/ui` that matches no page gets its
-/// 404 through the same check and headers.
+/// wraps this router's fallback, which the merged app keeps (axum 0.8):
+/// every path that matches no route, under `/ui` or not, gets its 404
+/// through the same check and headers.
 pub fn router(allowed_hosts: &[String]) -> Router {
     let hosts: Arc<Vec<Authority>> = Arc::new(
         allowed_hosts
@@ -103,7 +105,7 @@ pub fn router(allowed_hosts: &[String]) -> Router {
 }
 
 /// The headers every `/ui` response carries, errors included.
-pub fn security_headers(response: &mut Response) {
+pub(crate) fn security_headers(response: &mut Response) {
     let headers = response.headers_mut();
     for (name, value) in [
         ("content-security-policy", CSP),

@@ -62,6 +62,22 @@ async fn get(addr: std::net::SocketAddr, path: &str, host: &str, auth: Option<&s
     }
 }
 
+#[tokio::test]
+async fn a_request_with_no_host_is_a_bad_request() {
+    let addr = serve(&[], None).await;
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(b"GET /ui HTTP/1.0\r\n\r\n").await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let text = String::from_utf8_lossy(&raw);
+    assert!(text.starts_with("HTTP/1.0 400"), "{text}");
+    assert!(
+        text.to_ascii_lowercase()
+            .contains("content-security-policy:"),
+        "{text}"
+    );
+}
+
 const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; \
                    frame-ancestors 'none'; base-uri 'none'";
 
