@@ -14,7 +14,9 @@ The catalog read must hold no lock on a source's tables. The partition tree is w
 
 ## Known limit
 
-- `pg_get_expr(adbin, adrelid)`, which renders column defaults and generated expressions, takes a share lock on the table and releases it at once (measured on PostgreSQL 17). So a sync waits while DDL holds a table that has a default or a generated column, but it holds nothing, so it blocks no DDL and cannot deadlock. Rendering without the relation is not possible for expressions that name columns.
+- `pg_get_expr(adbin, adrelid)`, which renders column defaults and generated expressions, takes a share lock on the table and releases it at once (measured on PostgreSQL 13 and 17). So a sync waits while DDL holds a table that has a default or a generated column, but it holds nothing, so it blocks no DDL and cannot deadlock. Rendering without the relation is not possible for expressions that name columns.
+- A pending detach is filtered on the `pg_inherits` edge, so a pending sub-partitioned partition drops its whole subtree, as `pg_partition_tree` does; the test covers only a pending leaf.
+- In `a_partition_being_detached_is_not_summed`, a detach that fails at once shows up as "never reached its pending state" after 10 s, not as its own error, and a panic before the cleanup leaves its `sc_detach_*` schema in the test database (as the other live tests do).
 
 ## Out of scope
 
@@ -31,4 +33,4 @@ The catalog read must hold no lock on a source's tables. The partition tree is w
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | Partition leaves read through `pg_inherits`; the lock and detach regression tests | The checks above | 4 | Pending |
+| U1 | Partition leaves read through `pg_inherits`; the lock and detach regression tests | The checks above | 4 | Done |

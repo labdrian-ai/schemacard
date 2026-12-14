@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "855301f2caa3e7c482c763383bf761c71f305b2f",
+    "head": "f023a46b95a4733591ba195d1160a1e37e943b0d",
+    "diff_sha256": "821ba8cdb5b608bfe999564aa6199c16007a8268851239b6394f1f19be2efc5f",
+    "paths": [
+      "CHANGELOG.md",
+      "docs/playbook/works/pg-partition-locks/spec.md",
+      "odd/review-results/pg-partition-locks/855301f2caa3-1.sweep.json",
+      "odd/review-results/pg-partition-locks/855301f2caa3-2.json",
+      "src/drivers/postgres.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "855301f2caa3e7c482c763383bf761c71f305b2f",
+      "head": "f023a46b95a4733591ba195d1160a1e37e943b0d",
+      "diff_sha256": "821ba8cdb5b608bfe999564aa6199c16007a8268851239b6394f1f19be2efc5f"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "docs/playbook/works/pg-partition-locks/spec.md",
+        "odd/review-results/pg-partition-locks/855301f2caa3-1.sweep.json",
+        "odd/review-results/pg-partition-locks/855301f2caa3-2.json",
+        "src/drivers/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "CHANGELOG.md:16",
+        "severity": "SUGGESTION",
+        "claim": "The new sentence 'On PostgreSQL 14+ a partition being detached concurrently is no longer summed' sits under [Unreleased] and is read against 0.3.0. Release 0.3.0 used pg_partition_tree, which already left out detach-pending partitions, so no released version ever summed them. Only the unreleased base commit 855301f did. A release reader would take this line as a fix for a bug they never had. It could be dropped, or reworded to say the change keeps pg_partition_tree's behavior.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "CHANGELOG.md:5-18: the entry is under [Unreleased]; 0.3.0 comes before the pg_inherits change (the base commit message and spec.md:11 say the driver used pg_partition_tree)",
+          "spec.md:13 states that pg_partition_tree leaves the pending partition out"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "CHANGELOG.md:16",
+        "severity": "SUGGESTION",
+        "claim": "The CHANGELOG says, for every version, that a sync waits while DDL holds a table with a default or a generated column. spec.md:17 says this was measured only on PostgreSQL 17. From memory of the server source, not checked here: before PG16, pg_get_expr resolved the relation name through the syscache and did not open the relation, so on 12-15 there would be no wait. Neither live test checks the wait: the lock test leaves `orders` unlocked on purpose. So the claim is unverified on 12-15 and may describe a limit those servers do not have. A version qualifier would fix it, for example 'on servers where pg_get_expr opens the relation (measured on 17)'.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": []
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:904",
+        "severity": "SUGGESTION",
+        "claim": "Failure handling in a_partition_being_detached_is_not_summed. (a) The spawned detach task is joined only after the poll. If DETACH ... CONCURRENTLY fails at once (for example a server that rejects it, or an error in phase 1), the loop polls for 10 s and then panics with 'the detach never reached its pending state', and the real detach error is never shown. (b) Any panic between line 875 and line 916 (the poll limit, line 911, the holder ROLLBACK) skips both the holder's ROLLBACK and the DROP SCHEMA. A sc_detach_* schema is then left in the shared test database, possibly with a pending partition. Other tests filter by schema, so it causes no cross-test failure, but it builds up across runs. Cancel timing itself looks sound: the pending row is visible only after phase 1 commits, and the holder's ACCESS SHARE blocks phase 2's wait for lockers on the parent. A cancel that arrives before that wait stays pending (QueryCancelPending) until the next CHECK_FOR_INTERRUPTS and fails phase 2, so the partition stays pending in every case. The tables involved have no defaults, so parallel tests' catalog reads do not interact with these locks.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:888-912: detach spawned at 890, polled at 896-906, joined only at 911; ROLLBACK at 912 and DROP at 915-918 run only on the success path"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres.rs:296",
+        "severity": "SUGGESTION",
+        "claim": "The detach filter is applied on the pg_inherits edge, so a pending sub-partitioned (relkind 'p') partition drops its whole subtree. That matches find_all_inheritors, which never descends into an omitted child. The new test, however, only covers a pending leaf of a one-level tree. A case with a pending intermediate partition would pin this behavior. Other equivalence cases check out against the old correlated subqueries: no leaves or no partitions give a NULL LEFT JOIN row, coalesce turns that into known=true, 0 tuples and 0 pages, the same as bool_and/sum over zero rows before; intermediate 'p' nodes are excluded from the sums; the pre-14 leaf_known test and row_estimate are unchanged; on <14 `attached` is empty, so inhdetachpending is never referenced; restricting the anchor to USER_SCHEMAS changes no output row, because the outer WHERE applies the same filter; sum(real) and sum(int4) give the same types as before.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:285-314 (the version-switched SQL and the LEFT JOIN sums)",
+          "src/drivers/postgres.rs:856-869 (the test schema has a single partition level)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/914317078460/scratchpad/u1b.diff (all 5 paths). As instructed, the content of the two odd/review-results JSON files was not reviewed.",
+      "Read src/drivers/postgres.rs:200-399 in the worktree: USER_SCHEMAS, MIN_SERVER_VERSION, introspect, row_estimate, and read_catalog with the tables, columns and constraints queries.",
+      "Read src/drivers/postgres.rs:600-930: the test helpers, introspects_a_shop_schema_read_only, reading_the_catalog_waits_on_no_table_lock and a_partition_being_detached_is_not_summed.",
+      "Read docs/playbook/works/pg-partition-locks/spec.md in full and CHANGELOG.md:1-20.",
+      "PostgreSQL internals were reasoned from memory, not checked against source: find_all_inheritors omitting detach-pending children, the lock modes and lock wait in DETACH CONCURRENTLY phase 2, query-cancel holdoff, and when pg_get_expr opens the relation. Nothing was run."
+    ]
+  }
+}
