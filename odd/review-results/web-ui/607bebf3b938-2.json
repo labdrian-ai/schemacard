@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "4849a74f3656c4d80ba6f0b99888e7e745d5661e",
+    "head": "607bebf3b938c16e20e953794ac38d5d6e4c4380",
+    "diff_sha256": "6093b721a50569282c5f38f4caaa8f1bc44b1550dc31ee365cd8be813c2a89a8",
+    "paths": [
+      "src/store.rs",
+      "src/ui.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "4849a74f3656c4d80ba6f0b99888e7e745d5661e",
+      "head": "607bebf3b938c16e20e953794ac38d5d6e4c4380",
+      "diff_sha256": "6093b721a50569282c5f38f4caaa8f1bc44b1550dc31ee365cd8be813c2a89a8"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/ui.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "tests/ui.rs:1104-1118",
+        "severity": "SUGGESTION",
+        "claim": "The new GUI test a_table_page_shows_no_key_of_a_table_whose_name_joins_like_its_own passes on the base as well as the head, so it does not catch a revert of this fix. On the base, ui.rs keys_of already matched exact (schema, name) from store.foreign_keys and never read describe_table's foreign_keys_out/in. The table (main.a, b) therefore already showed no keys there. The test guards only the new wiring of keys_of to describe_table. The test that does fail on the base is the store test foreign_keys_match_a_table_by_exact_schema_and_name: the base compared the text \"main.a.b\" with qualified_table() \"main.a.b\", so other.foreign_keys_out would have length 1. Say this in the report, because of the project rule that a regression test must fail when its fix is reverted.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/ui.rs @@ -173,32 +173,26 @@ (the base keys_of used exact `mine(schema,name)` matching)",
+          "templates/table.html:43-59 renders only keys_out/keys_in from keys_of",
+          "diff hunk src/store.rs @@ -1268,22 +1274,27 @@ (the base matched `from == qualified`)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/mcp.rs:676-683",
+        "severity": "SUGGESTION",
+        "claim": "find_join_path (MCP) passes the joined `schema.table` text (qualified_table) to joinpath::find_paths_marked over join_keys. So the same ambiguity between (main, a.b) and (main.a, b) that this commit removes from describe_table may still be in join-path search. This commit does not change that code, and joinpath does not consume ForeignKeyView.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/mcp.rs:676-683",
+          "src/cli.rs:607-608"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff in /tmp/claude-1000/s/805905290029/scratchpad/u2a-fk.diff",
+      "src/store.rs:153-155: qualified_table is format!(\"{}.{}\"), so for ordinary names the new display text in from/to is byte-identical to the base",
+      "src/store.rs:293-306: ForeignKeyView derives only Serialize (no Deserialize), and from_end/to_end are #[serde(skip)], so the MCP JSON keys stay name/from/from_columns/to/to_columns. The new store test asserts this.",
+      "src/store.rs:1277-1300: out and in use exact (schema, table) equality. A self-referencing key sets both out and into and is pushed to both lists, the same as before. A key across schemas compares each part separately.",
+      "src/ui.rs:179-196: out links to_end and in links from_end through table_id(source_id, schema, name). The link is exact, and table_id (src/store.rs:543-555) restricts kind to table/view.",
+      "src/ui.rs:674: the call site passes &d and object.source_id. No guard, header or route code changed in the diff.",
+      "Consumers of ForeignKeyView/describe_table output: src/cli.rs:1240-1256 prints fk.from/fk.to/columns (unchanged fields), src/mcp.rs:655-663 serializes TableDescription, src/dbt.rs:1225/1288 and src/sync.rs:92 read other fields, tests/mcp.rs:504-505 assert the same from/to text. No other constructor of ForeignKeyView exists.",
+      "tests/ui.rs:987-1047 (awkward_store fixture) and templates/table.html foreign keys sections",
+      "Nothing was compiled or run: cargo build/test were not run."
+    ]
+  }
+}
