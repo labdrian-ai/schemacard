@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Refuses a commit whose message has no valid `Risk:` trailer.
+
+The project rule (CLAUDE.md) is that every commit carries `Risk: none` or
+the high-risk item numbers, such as `Risk: 2,3` (items 1 to 6). The trailer
+must sit in the last paragraph of the message, where git keeps trailers.
+Enabled with `git config core.hooksPath .githooks`; tested by
+`python3 .githooks/test_commit_msg.py`.
+"""
+
+import re
+import sys
+
+RISK = re.compile(r"^Risk: (none|[1-6](,[1-6])*)$")
+
+
+def last_paragraph(text: str) -> list[str]:
+    lines = [l.rstrip() for l in text.splitlines() if not l.startswith("#")]
+    while lines and not lines[-1]:
+        lines.pop()
+    block: list[str] = []
+    for line in reversed(lines):
+        if not line:
+            break
+        block.append(line)
+    return block
+
+
+def main() -> int:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        text = f.read()
+    if any(RISK.match(line) for line in last_paragraph(text)):
+        return 0
+    sys.stderr.write(
+        "commit-msg: the last paragraph needs a trailer `Risk: none` or "
+        "`Risk: <items 1-6>` such as `Risk: 2,3` (CLAUDE.md).\n"
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
