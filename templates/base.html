@@ -14,6 +14,11 @@
     <input id="q" name="q" type="search" autocomplete="off" placeholder="table, column, term">
     <button type="submit">go</button>
   </form>
+{% if logout %}
+  <form class="logout" method="post" action="/ui/logout">
+    <button type="submit">logout</button>
+  </form>
+{% endif %}
 </header>
 <div class="frame">
   <nav class="side" aria-label="sources">

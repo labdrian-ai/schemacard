@@ -149,29 +149,277 @@ async fn there_is_no_script_anywhere() {
     assert!(!r.body.to_ascii_lowercase().contains("<script"));
 }
 
-#[tokio::test]
-async fn a_token_keeps_the_gui_closed() {
-    let addr = serve(&[], Some("s3cret-token")).await;
-    assert_eq!(get(addr, "/ui", "localhost", None).await.status, 401);
-    assert_eq!(
-        get(addr, "/ui/style.css", "localhost", None).await.status,
-        401
+const TOKEN: &str = "s3cret-token";
+
+/// A request with a method, optional Origin and Cookie, and a form body.
+async fn send(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    origin: Option<&str>,
+    cookie: Option<&str>,
+    body: &str,
+) -> Reply {
+    let origin = origin
+        .map(|o| format!("Origin: {o}\r\n"))
+        .unwrap_or_default();
+    let cookie = cookie
+        .map(|c| format!("Cookie: {c}\r\n"))
+        .unwrap_or_default();
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost:8080\r\n{origin}{cookie}\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
     );
-    let ok = get(addr, "/ui", "localhost", Some("Bearer s3cret-token")).await;
-    assert_eq!(ok.status, 200);
+    exchange(addr, &request).await
+}
+
+const ORIGIN: &str = "http://localhost:8080";
+
+async fn get_with_cookie(addr: std::net::SocketAddr, path: &str, cookie: &str) -> Reply {
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+    );
+    exchange(addr, &request).await
+}
+
+/// Logs in with the right token and returns the `name=value` cookie pair.
+async fn login(addr: std::net::SocketAddr) -> String {
+    let r = send(
+        addr,
+        "POST",
+        "/ui/login",
+        Some(ORIGIN),
+        None,
+        &format!("token={TOKEN}"),
+    )
+    .await;
+    assert_eq!(r.status, 303);
+    r.header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
 }
 
 #[tokio::test]
-async fn the_unauthorized_reply_carries_the_gui_headers() {
-    let addr = serve(&[], Some("s3cret-token")).await;
-    for path in ["/ui", "/ui/style.css", "/ui/other"] {
+async fn a_token_sends_the_gui_to_the_login_form() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    for path in ["/ui", "/ui/other"] {
         let r = get(addr, path, "localhost", None).await;
-        assert_eq!(r.status, 401, "{path}");
+        assert_eq!(r.status, 303, "{path}");
+        assert_eq!(r.header("location"), Some("/ui/login"));
         assert_security_headers(&r);
     }
+    for path in ["/ui/login", "/ui/style.css"] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 200, "{path}");
+        assert_security_headers(&r);
+    }
+    let login = get(addr, "/ui/login", "localhost", None).await;
+    assert_eq!(login.header("cache-control"), Some("no-store"));
+    assert!(login.body.contains("type=\"password\""));
+    assert!(login.body.contains("action=\"/ui/login\""));
+    assert!(!login.body.to_ascii_lowercase().contains("<script"));
+}
+
+#[tokio::test]
+async fn the_bearer_header_does_not_open_the_gui() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    let r = get(addr, "/ui", "localhost", Some("Bearer s3cret-token")).await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui/login"));
+}
+
+#[tokio::test]
+async fn a_write_without_a_session_is_unauthorized() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    let r = send(addr, "POST", "/ui", Some(ORIGIN), None, "").await;
+    assert_eq!(r.status, 401);
+    assert_security_headers(&r);
+    let r = send(addr, "POST", "/ui/logout", Some(ORIGIN), None, "").await;
+    assert_eq!(r.status, 401);
+}
+
+#[tokio::test]
+async fn a_wrong_token_is_refused_with_no_cookie() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    for body in ["token=nope", "", "other=1", "token="] {
+        let r = send(addr, "POST", "/ui/login", Some(ORIGIN), None, body).await;
+        assert_eq!(r.status, 401, "{body:?}");
+        assert!(r.header("set-cookie").is_none(), "{body:?}");
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        assert_security_headers(&r);
+        assert!(r.body.contains("wrong token"));
+        assert!(r.body.contains("type=\"password\""));
+    }
+}
+
+#[tokio::test]
+async fn the_right_token_opens_a_session_cookie() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    // The token is trimmed, as the configured one is; `+` and %20 are blanks.
+    let r = send(
+        addr,
+        "POST",
+        "/ui/login",
+        Some(ORIGIN),
+        None,
+        "token=%20s3cret-token+",
+    )
+    .await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui"));
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert_security_headers(&r);
+    let cookie = r.header("set-cookie").unwrap();
+    assert!(cookie.starts_with("schemacard_session="), "{cookie}");
+    let id = cookie.split(';').next().unwrap().split_once('=').unwrap().1;
+    assert_eq!(id.len(), 64);
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+    for attr in ["Path=/ui", "HttpOnly", "SameSite=Strict"] {
+        assert!(cookie.split("; ").any(|a| a == attr), "{attr} in {cookie}");
+    }
+    assert!(!cookie.to_ascii_lowercase().contains("secure"));
+    assert!(!cookie.to_ascii_lowercase().contains("max-age"));
+    assert!(!cookie.to_ascii_lowercase().contains("expires"));
+
+    let pair = cookie.split(';').next().unwrap();
+    let page = get_with_cookie(addr, "/ui", pair).await;
+    assert_eq!(page.status, 200);
+    assert_security_headers(&page);
+    assert!(page.body.contains("action=\"/ui/logout\""));
+    // Two logins give two different sessions.
+    assert_ne!(login(addr).await, pair);
+}
+
+#[tokio::test]
+async fn a_session_cookie_never_opens_mcp() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    let pair = login(addr).await;
+    let r = get_with_cookie(addr, "/mcp", &pair).await;
+    assert_eq!(r.status, 401);
+    assert!(r.header("content-security-policy").is_none());
+    let bearer = get(addr, "/mcp", "localhost", Some("Bearer s3cret-token")).await;
+    assert_ne!(bearer.status, 401);
+    let other = get_with_cookie(addr, "/elsewhere", &pair).await;
+    assert_eq!(other.status, 401);
+}
+
+#[tokio::test]
+async fn an_invented_session_id_opens_nothing() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    let fake = format!("schemacard_session={}", "0".repeat(64));
+    let r = get_with_cookie(addr, "/ui", &fake).await;
+    assert_eq!(r.status, 303);
+}
+
+#[tokio::test]
+async fn logout_ends_the_session() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    let pair = login(addr).await;
+    assert_eq!(get_with_cookie(addr, "/ui", &pair).await.status, 200);
+    let r = send(addr, "POST", "/ui/logout", Some(ORIGIN), Some(&pair), "").await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui/login"));
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert_security_headers(&r);
+    let cleared = r.header("set-cookie").unwrap();
+    assert!(cleared.starts_with("schemacard_session=;"), "{cleared}");
+    for attr in ["Path=/ui", "HttpOnly", "SameSite=Strict", "Max-Age=0"] {
+        assert!(
+            cleared.split("; ").any(|a| a == attr),
+            "{attr} in {cleared}"
+        );
+    }
+    let after = get_with_cookie(addr, "/ui", &pair).await;
+    assert_eq!(after.status, 303);
+    assert_eq!(after.header("location"), Some("/ui/login"));
+}
+
+#[tokio::test]
+async fn a_write_needs_an_allowed_origin() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    let body = "token=s3cret-token";
+    for origin in [
+        None,
+        Some("null"),
+        Some("http://evil.example"),
+        Some("https://evil.example:8080"),
+        Some("localhost"),
+        Some("ftp://localhost"),
+        Some("http://"),
+        Some("http://local host"),
+        Some("http://localhost/path"),
+    ] {
+        let r = send(addr, "POST", "/ui/login", origin, None, body).await;
+        assert_eq!(r.status, 403, "{origin:?}");
+        assert!(r.header("set-cookie").is_none(), "{origin:?}");
+        assert_security_headers(&r);
+    }
+    for origin in [
+        "http://localhost",
+        "https://LOCALHOST:8443",
+        "http://[::1]:80",
+    ] {
+        let r = send(addr, "POST", "/ui/login", Some(origin), None, body).await;
+        assert_eq!(r.status, 303, "{origin}");
+    }
+}
+
+#[tokio::test]
+async fn an_origin_entry_with_a_port_matches_only_that_port() {
+    // `send` uses the Host `localhost:8080`, so that one is allowed too.
+    let addr = serve(&["localhost", "catalog.example:8443"], Some(TOKEN)).await;
+    let body = "token=s3cret-token";
+    let ok = send(
+        addr,
+        "POST",
+        "/ui/login",
+        Some("https://catalog.example:8443"),
+        None,
+        body,
+    )
+    .await;
+    assert_eq!(ok.status, 303);
+    for origin in ["https://catalog.example:9000", "https://catalog.example"] {
+        let r = send(addr, "POST", "/ui/login", Some(origin), None, body).await;
+        assert_eq!(r.status, 403, "{origin}");
+    }
+}
+
+#[tokio::test]
+async fn with_no_token_there_is_no_login_but_origin_is_checked() {
+    let addr = serve(&[], None).await;
+    assert_eq!(get(addr, "/ui", "localhost", None).await.status, 200);
+    let r = get(addr, "/ui/login", "localhost", None).await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui"));
+    assert_security_headers(&r);
+    let page = get(addr, "/ui", "localhost", None).await;
+    assert!(!page.body.contains("/ui/logout"));
+    for path in ["/ui/login", "/ui/logout"] {
+        let bad = send(addr, "POST", path, Some("http://evil.example"), None, "").await;
+        assert_eq!(bad.status, 403, "{path}");
+        assert_security_headers(&bad);
+        let none = send(addr, "POST", path, None, None, "").await;
+        assert_eq!(none.status, 403, "{path}");
+        let ok = send(addr, "POST", path, Some(ORIGIN), None, "").await;
+        assert_eq!(ok.status, 303, "{path}");
+        assert_eq!(ok.header("location"), Some("/ui"));
+        assert!(ok.header("set-cookie").is_none());
+    }
+}
+
+#[tokio::test]
+async fn mcp_without_bearer_is_unauthorized_and_unmarked() {
+    let addr = serve(&[], Some(TOKEN)).await;
     let mcp = get(addr, "/mcp", "localhost", None).await;
     assert_eq!(mcp.status, 401);
     assert!(mcp.header("content-security-policy").is_none());
+    assert_eq!(get(addr, "/nowhere", "localhost", None).await.status, 401);
 }
 
 #[tokio::test]

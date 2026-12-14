@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>schemacard login</title>
+<link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+<header class="bar">
+  <span class="name">schemacard<span class="cursor">_</span></span>
+</header>
+<main class="login">
+  <form method="post" action="/ui/login">
+    <p class="dim">login required</p>
+{% if wrong %}
+    <p class="error" role="alert">wrong token</p>
+{% endif %}
+    <label for="token">token</label>
+    <input id="token" name="token" type="password" autocomplete="current-password" autofocus required>
+    <button type="submit">login</button>
+  </form>
+</main>
+</body>
+</html>

@@ -903,7 +903,8 @@ pub struct HttpOptions {
     pub addr: std::net::SocketAddr,
     /// Host header values accepted, guarding against DNS rebinding.
     pub allowed_hosts: Vec<String>,
-    /// When set, every request needs `Authorization: Bearer <token>`.
+    /// When set, `/mcp` needs `Authorization: Bearer <token>` and `/ui`
+    /// needs a session from its login form.
     pub token: Option<String>,
 }
 
@@ -911,10 +912,12 @@ pub struct HttpOptions {
 pub const DEFAULT_ALLOWED_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 
 /// The HTTP app: the MCP endpoint at `/mcp`, the web GUI under `/ui` (its
-/// own Host check and security headers), the Host check, and the bearer
-/// check when a token is set. Until the login form lands, a token also
-/// closes `/ui` behind the bearer. An empty host list means the loopback
-/// defaults, never "any host"; a blank token is refused, never "no auth".
+/// own Host check, security headers and auth), the Host check, and the
+/// bearer check when a token is set. The bearer check covers `/mcp` and
+/// every path outside `/ui`; with a token the GUI is opened only by the
+/// session cookie of its login form, never by the bearer, and the cookie
+/// never opens `/mcp`. An empty host list means the loopback defaults,
+/// never "any host"; a blank token is refused, never "no auth".
 pub fn http_router(
     store: Arc<Mutex<Store>>,
     allowed_hosts: Vec<String>,
@@ -958,14 +961,17 @@ pub fn http_router_for(
 
     let mut router = axum::Router::new()
         .route_service("/mcp", service)
-        .merge(crate::ui::router(&allowed_hosts_ui));
+        .merge(crate::ui::router(&allowed_hosts_ui, token.clone()));
     if let Some(token) = token {
         let expected = Arc::new(token);
         router = router.layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 let expected = expected.clone();
                 async move {
-                    let gui = crate::ui::is_ui_path(request.uri().path());
+                    // The GUI does its own auth, by session cookie.
+                    if crate::ui::is_ui_path(request.uri().path()) {
+                        return next.run(request).await;
+                    }
                     let authorized = request
                         .headers()
                         .get(axum::http::header::AUTHORIZATION)
@@ -977,11 +983,7 @@ pub fn http_router_for(
                     if authorized {
                         next.run(request).await
                     } else {
-                        let mut response = axum::http::StatusCode::UNAUTHORIZED.into_response();
-                        if gui {
-                            crate::ui::security_headers(&mut response);
-                        }
-                        response
+                        axum::http::StatusCode::UNAUTHORIZED.into_response()
                     }
                 }
             },
@@ -1014,6 +1016,6 @@ pub async fn serve_http(server: CatalogServer, options: HttpOptions) -> Result<(
     Ok(())
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
