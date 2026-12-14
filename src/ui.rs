@@ -71,24 +71,27 @@ pub(crate) fn is_ui_path(path: &str) -> bool {
     path == "/ui" || path.starts_with("/ui/")
 }
 
+/// The allowed entries as authorities. Entries are trimmed, as rmcp does
+/// (the Host header is not); a bare IPv6 address is no valid authority, so
+/// it is kept whole with no port.
+fn allowed(entries: &[String]) -> Vec<Authority> {
+    entries
+        .iter()
+        .map(|h| {
+            let h = h.trim();
+            Authority::parse(h).unwrap_or_else(|| Authority::new(h, None))
+        })
+        .collect()
+}
+
 /// The `/ui` routes. `allowed_hosts` is the list already normalised by the
 /// caller (never empty). A request whose authority is not allowed gets a
 /// 403, one with no usable authority a 400, as `/mcp` does. The layer also
 /// wraps this router's fallback, which the merged app keeps (axum 0.8):
 /// every path that matches no route, under `/ui` or not, gets its 404
 /// through the same check and headers.
-pub fn router(allowed_hosts: &[String]) -> Router {
-    let hosts: Arc<Vec<Authority>> = Arc::new(
-        allowed_hosts
-            .iter()
-            .map(|h| {
-                // A bare IPv6 address is no valid authority: keep it whole.
-                // Entries are trimmed, as rmcp does; the Host header is not.
-                let h = h.trim();
-                Authority::parse(h).unwrap_or_else(|| Authority::new(h, None))
-            })
-            .collect(),
-    );
+pub(crate) fn router(allowed_hosts: &[String]) -> Router {
+    let hosts = Arc::new(allowed(allowed_hosts));
     Router::new()
         .route("/ui", get(index))
         .route("/ui/style.css", get(style))
@@ -146,7 +149,19 @@ async fn style() -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{Authority, authority_of};
+    use super::{Authority, allowed, authority_of};
+
+    #[test]
+    fn allowed_entries_are_trimmed_and_keep_their_port() {
+        let entries = [" catalog.example:8443 ".to_string(), " ::1 ".to_string()];
+        assert_eq!(
+            allowed(&entries),
+            [
+                Authority::new("catalog.example", Some(8443)),
+                Authority::new("::1", None)
+            ]
+        );
+    }
     use axum::http::{HeaderMap, HeaderValue, Uri, header};
 
     fn host(value: &str) -> HeaderMap {

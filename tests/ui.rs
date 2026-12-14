@@ -76,15 +76,6 @@ async fn a_request_with_no_host_is_a_bad_request() {
     assert_security_headers(&r);
 }
 
-#[tokio::test]
-async fn allowed_hosts_with_blanks_still_match() {
-    let addr = serve(&[" catalog.example:8443 "], None).await;
-    assert_eq!(
-        get(addr, "/ui", "catalog.example:8443", None).await.status,
-        200
-    );
-}
-
 const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; \
                    frame-ancestors 'none'; base-uri 'none'";
 
