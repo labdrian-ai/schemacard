@@ -239,17 +239,19 @@ pub struct SearchHit {
 }
 
 /// What `Store::set_description_if_current` did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DescriptionSave {
     /// The description was stored, with this id.
     Saved(i64),
     /// The text is the current one: nothing was written.
     Unchanged,
     /// The approved description is not the expected one: nothing was written.
-    Stale,
+    /// It carries the approved description the transaction found (none if
+    /// there is none), so a caller shows that one and reads nothing again.
+    Stale(Option<Description>),
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Description {
     /// The description row's id, the GUI's edit-form version; not in the JSON.
     #[serde(skip)]
@@ -959,7 +961,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = current_description(&tx, object_id)?;
         if current.as_ref().map(|d| d.id) != expected {
-            return Ok(DescriptionSave::Stale);
+            return Ok(DescriptionSave::Stale(current));
         }
         if current.is_some_and(|d| d.text == text.trim()) {
             return Ok(DescriptionSave::Unchanged);
@@ -2089,7 +2091,12 @@ mod tests {
         let mut theirs = Store::open(&path).unwrap();
         let second = theirs.set_description(orders.id, "Second", "bob").unwrap();
         let saved = ours.set_description_if_current(orders.id, Some(first), "Mine", "ada");
-        assert_eq!(saved.unwrap(), DescriptionSave::Stale);
+        // A stale answer carries the description it found, so the caller
+        // needs no second read that another process could change.
+        let DescriptionSave::Stale(Some(found)) = saved.unwrap() else {
+            panic!("not stale with the current description");
+        };
+        assert_eq!((found.id, found.text.as_str()), (second, "Second"));
         let current = theirs.current_description(orders.id).unwrap().unwrap();
         assert_eq!((current.id, current.text.as_str()), (second, "Second"));
         // The version it now holds goes through, once; the same text twice
@@ -2101,7 +2108,10 @@ mod tests {
         let again = ours.set_description_if_current(orders.id, Some(mine), " Mine ", "ada");
         assert_eq!(again.unwrap(), DescriptionSave::Unchanged);
         let none = ours.set_description_if_current(orders.id, None, "Other", "ada");
-        assert_eq!(none.unwrap(), DescriptionSave::Stale);
+        let DescriptionSave::Stale(Some(found)) = none.unwrap() else {
+            panic!("not stale with the current description");
+        };
+        assert_eq!((found.id, found.text.as_str()), (mine, "Mine"));
         let blank = ours.set_description_if_current(orders.id, Some(mine), "  ", "ada");
         assert!(blank.is_err());
         let current = ours.current_description(orders.id).unwrap().unwrap();

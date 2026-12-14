@@ -920,6 +920,18 @@ fn describe_form(
     error: Option<String>,
 ) -> Result<Page> {
     let version = version_string(store.current_description(object.id)?.as_ref());
+    describe_form_at(gui, store, (object, table), text, error, version)
+}
+
+/// The edit form with the version it carries given, not read.
+fn describe_form_at(
+    gui: &Gui,
+    store: &Store,
+    (object, table): (ObjectRow, i64),
+    text: String,
+    error: Option<String>,
+    version: String,
+) -> Result<Page> {
     Ok(Page::Describe(Box::new(DescribePage {
         nav: build_nav(store, gui.token.is_some(), Some(&object.source))?,
         id: object.id,
@@ -995,9 +1007,12 @@ async fn describe(State(gui): State<Gui>, body: Bytes) -> Response {
             Ok(DescriptionSave::Saved(_) | DescriptionSave::Unchanged) => {
                 Ok(Page::Redirect(table_href(target.1)))
             }
-            Ok(DescriptionSave::Stale) => {
-                let newer = store.current_description(target.0.id)?.map(|d| d.text);
-                let page = describe_form(
+            Ok(DescriptionSave::Stale(found)) => {
+                // The text shown and the version carried both come from the
+                // description the transaction found: no second read.
+                let version = version_string(found.as_ref());
+                let newer = found.map(|d| d.text);
+                let page = describe_form_at(
                     &gui,
                     store,
                     target,
@@ -1006,6 +1021,7 @@ async fn describe(State(gui): State<Gui>, body: Bytes) -> Response {
                         "the description changed since the form was opened; save again to replace it"
                             .into(),
                     ),
+                    version,
                 )?;
                 Ok(match page {
                     Page::Describe(mut p) => {
