@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "73c7e6bdd5da8d0a17d68b25dd37fbb7a31bd292",
+    "head": "48748a6785728f061355d223c3f270f881c121c7",
+    "diff_sha256": "237d9d211160a5ec22bd77cd9f988a4db586e02b1ce57a2b90e3c9f0232c2132",
+    "paths": [
+      "src/store.rs",
+      "src/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "73c7e6bdd5da8d0a17d68b25dd37fbb7a31bd292",
+      "head": "48748a6785728f061355d223c3f270f881c121c7",
+      "diff_sha256": "237d9d211160a5ec22bd77cd9f988a4db586e02b1ce57a2b90e3c9f0232c2132"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:1010-1025",
+        "severity": "SUGGESTION",
+        "claim": "No test pins the single-read property of the 409 page. The store test (src/store.rs:2096-2114) proves that Stale carries the description the transaction found. But the ui handler could go back to a second store.current_description read while still matching Stale(_), and every test would still pass: the tests/ui.rs 409 tests (1986-2128) run in one process, where nothing can commit between the save and a re-read. The guard for web-ui-25's 'no other read' is only the shape of the enum, not a test.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/ui.rs:1010-1025",
+          "src/store.rs:2093-2114",
+          "tests/ui.rs:1986-2128"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the whole diff /tmp/claude-1000/s/177215243700/scratchpad/u3a-fix3.diff (src/store.rs, src/ui.rs).",
+      "Read decisions web-ui-24/25 in docs/playbook/works/web-ui/decisions.md at head.",
+      "src/store.rs:241-262: DescriptionSave::Stale(Option<Description>). Copy was dropped from the derive because Description holds Strings. PartialEq and Eq were added to Description, and all its fields are i64 or String.",
+      "src/store.rs:951-974: Stale(current) returns the value current_description(&tx) read inside the IMMEDIATE transaction. The check order (stale, then unchanged, then blank/author checks, then store) is unchanged, and the transaction is still dropped without commit on early return. set_description (934-944) is unchanged.",
+      "src/ui.rs:915-951: describe_form still reads the version and delegates to the new describe_form_at, so the GET page (972-987) and the 400 path (1036) behave as before. In the Stale arm, both version and newer come from `found`, with no further description read (build_nav still reads the store, but only for navigation). The message text, conflict=true and the 409 mapping at 642 are unchanged.",
+      "Grep of the head worktree (edd/ excluded): set_description_if_current and DescriptionSave are used only in src/store.rs and src/ui.rs. No CLI caller is affected.",
+      "tests/ui.rs: the existing 409 tests at 1986-2128 were located. Their bodies were only partly inspected. No cargo build or test was run (not run)."
+    ]
+  }
+}
