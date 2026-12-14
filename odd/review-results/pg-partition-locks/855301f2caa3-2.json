@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f327704b28114f4b43be82dffeee2b6042649fca",
+    "head": "855301f2caa3e7c482c763383bf761c71f305b2f",
+    "diff_sha256": "f8e7f1ff29add45cadad739716cb799c6bbce56155f14d607f139c1ac8198148",
+    "paths": [
+      "CHANGELOG.md",
+      "docs/playbook/README.md",
+      "docs/playbook/works/pg-partition-locks/decisions.md",
+      "docs/playbook/works/pg-partition-locks/spec.md",
+      "src/drivers/postgres.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f327704b28114f4b43be82dffeee2b6042649fca",
+      "head": "855301f2caa3e7c482c763383bf761c71f305b2f",
+      "diff_sha256": "f8e7f1ff29add45cadad739716cb799c6bbce56155f14d607f139c1ac8198148"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "docs/playbook/README.md",
+        "docs/playbook/works/pg-partition-locks/decisions.md",
+        "docs/playbook/works/pg-partition-locks/spec.md",
+        "src/drivers/postgres.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/drivers/postgres.rs:285",
+        "severity": "WARNING",
+        "claim": "The estimates are not fully equivalent to the old ones. The recursive step follows every pg_inherits row, including rows with inhdetachpending = true (PG14+ DETACH PARTITION ... CONCURRENTLY, either still running or interrupted and waiting for FINALIZE). pg_partition_tree gets its rows from find_all_inheritors, which leaves out a detach-pending partition when the detach is visible to the active snapshot. So the new query now adds that partition's reltuples and relpages to its old root's sum. If that partition was never analyzed, it also turns the root's estimate into NULL (unknown). Spec line 63 and the code comment both say 'the estimates stay the same'. Adding 'AND NOT i.inhdetachpending' would restore the old behavior on 14+, but the column does not exist on 12-13, so the query would need a version switch like leaf_known. The other cases behave the same as before: sub-partitions (only relkind <> 'p' counts as a leaf), foreign-table partitions (relkind 'f' is a leaf in both), a partitioned table with no partitions (no leaf rows, so the sum is 0, as before), and the pre-14 reltuples test (unchanged).",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:282-291 (diff lines 100-109): recursive CTE joins pg_inherits on inhparent with no inhdetachpending filter",
+          "docs/playbook/works/pg-partition-locks/spec.md:63 claims the estimates stay the same"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/drivers/postgres.rs:296",
+        "severity": "WARNING",
+        "claim": "The new query can be much slower on catalogs with many partitions. 'leaves' is referenced twice, so it is materialized (as is the recursive 'tree'). It is read through two correlated scalar subqueries, 'FROM leaves l WHERE l.root = c.oid' (lines 296 and 300), and a CTE scan has no index. Each partitioned root in the user schemas therefore rescans every leaf in the whole database twice, which costs O(roots x total leaves). The old pg_partition_tree(c.oid) walked only that root's own tree through the pg_inherits index. On a source with thousands of partitioned tables and many leaves, the tables query can run toward the 60 s STATEMENT_TIMEOUT (line 30) and fail the sync. The anchor also takes every partitioned root, including ones outside USER_SCHEMAS. A fix: aggregate once (GROUP BY root, computing bool_and(leaf_known), sum(reltuples), sum(relpages)) and LEFT JOIN the result to c.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff lines 100-122: two correlated subqueries over the materialized 'leaves' CTE replace pg_partition_tree(c.oid)",
+          "src/drivers/postgres.rs:30 STATEMENT_TIMEOUT = 60s"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/drivers/postgres.rs:337",
+        "severity": "WARNING",
+        "claim": "read_catalog may still take relation locks. In the columns query, pg_get_expr(d.adbin, d.adrelid) runs for every non-partition table, view or materialized view column that has a default or a generation expression. Recent PostgreSQL releases open the relation inside pg_get_expr (try_relation_open with AccessShareLock) and hold that lock until the transaction ends. This is recalled from the server source, not confirmed in this review; please check it against the PG16+ ruleutils.c. If it holds, a sync on those servers still waits on, and blocks, the owner's DDL on such tables, and a lock-order deadlock with a multi-table DROP stays possible. That contradicts spec.md:63 ('The catalog read must take no lock on a source's tables'). The new test does not cover this: it locks only a partition, which the columns query filters out, and the locked parent has no defaults. The pg_get_expr call itself is unchanged (pre-existing). The spec claim is new. The other functions in read_catalog (format_type, pg_partition_root) take no relation lock.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/drivers/postgres.rs:337 pg_get_expr(d.adbin, d.adrelid) unchanged by the diff",
+          "docs/playbook/works/pg-partition-locks/spec.md:63 (added) states no lock on a source's tables; Out of scope lists only pg_partition_root"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/drivers/postgres.rs:754",
+        "severity": "SUGGESTION",
+        "claim": "The regression test covers only a lock on a leaf partition of a one-level tree. It would not catch a lock taken on a sub-partitioned (relkind 'p') intermediate partition, or a lock on a regular table taken by another catalog function (see F3). The failure paths are sound. If the 10 s timeout fires, the dropped introspect future closes its connection, the holder's ROLLBACK runs before DROP SCHEMA, and the orphaned backend ends after the lock is released, so DROP waits on it at worst. A panic in setup or holder BEGIN/LOCK leaves an empty sc_lock schema in place, the same pattern as the existing shop test, and a leftover schema does not break other tests. Suggested additions: a lock on a table with a column default, and a lock on a sub-partition.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/drivers/postgres.rs:754-800 (diff lines 133-177): test locks only payments_2026, a leaf partition excluded from the columns query"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/914317078460/scratchpad/u1.diff (all 5 paths)",
+      "Read src/drivers/postgres.rs:180-479 in the worktree (begin_read_only, introspect, row_estimate, read_catalog with tables, columns and constraints queries)",
+      "Read src/drivers/postgres.rs:595-754 (test helpers dsn, admin, unique_schema and introspects_a_shop_schema_read_only with its partition estimate assertions)",
+      "Grep for STATEMENT_TIMEOUT (60s, line 30), CONNECT_TIMEOUT (10s) and Duration imports",
+      "PostgreSQL server internals (find_all_inheritors detach-pending handling, pg_get_expr locking, CTE materialization) were reasoned from recalled server behavior; none was run or checked against source; nothing was executed"
+    ]
+  }
+}

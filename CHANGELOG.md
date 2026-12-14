@@ -13,7 +13,7 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 
 ### Fixed
 
-- A PostgreSQL sync no longer locks partitions: the row estimate of a partitioned table is read by walking `pg_inherits` instead of calling `pg_partition_tree`, which held a share lock on every partition until the catalog read ended. Such a lock blocked DDL on those partitions while the sync ran, and a sync and a `DROP` could deadlock.
+- A PostgreSQL sync no longer locks partitions: the row estimate of a partitioned table is read by walking `pg_inherits` instead of calling `pg_partition_tree`, which held a share lock on every partition until the catalog read ended. Such a lock blocked DDL on those partitions while the sync ran, and a sync and a `DROP` could deadlock. On PostgreSQL 14+ a partition being detached concurrently is no longer summed. A sync still waits while DDL holds a table with a default or a generated column, since rendering the expression takes a share lock briefly, but it holds none.
 
 ## [0.3.0] - 2026-12-11
 

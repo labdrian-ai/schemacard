@@ -272,34 +272,44 @@ async fn read_catalog(client: &Client) -> Result<Snapshot> {
     // The partition tree is walked through pg_inherits rather than with
     // pg_partition_tree, which takes a share lock on every partition until
     // the read ends: that blocks the owner's DDL on those tables and can
-    // deadlock with it. A leaf is any partition that is not partitioned.
+    // deadlock with it. A leaf is any partition that is not partitioned. On
+    // 14+ a partition being detached (DETACH ... CONCURRENTLY) is left out,
+    // as pg_partition_tree leaves it out. The leaves are summed once per
+    // root, so the cost grows with the number of partitions, not with roots
+    // times partitions.
     let leaf_known = if version < 140000 {
         "l.reltuples > 0 OR l.relpages > 0"
     } else {
         "l.reltuples >= 0"
     };
+    let attached = if version < 140000 {
+        ""
+    } else {
+        " AND NOT i.inhdetachpending"
+    };
     let tables_sql = format!(
         "WITH RECURSIVE tree(root, relid) AS (
-             SELECT oid, oid FROM pg_class WHERE relkind = 'p' AND NOT relispartition
+             SELECT c.oid, c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind = 'p' AND NOT c.relispartition AND {USER_SCHEMAS}
              UNION ALL
-             SELECT t.root, i.inhrelid FROM tree t JOIN pg_inherits i ON i.inhparent = t.relid
+             SELECT t.root, i.inhrelid FROM tree t
+             JOIN pg_inherits i ON i.inhparent = t.relid{attached}
          ),
-         leaves AS (
-             SELECT t.root, l.reltuples, l.relpages
+         sums AS (
+             SELECT t.root, bool_and({leaf_known}) AS known,
+                    sum(l.reltuples) AS tuples, sum(l.relpages) AS pages
              FROM tree t JOIN pg_class l ON l.oid = t.relid
              WHERE l.relkind <> 'p'
+             GROUP BY t.root
          )
          SELECT n.nspname::text, c.relname::text, c.relkind::text,
                 CASE WHEN c.relkind = 'p' THEN
-                     (SELECT CASE WHEN coalesce(bool_and({leaf_known}), true)
-                                  THEN coalesce(sum(l.reltuples), 0)::bigint END
-                      FROM leaves l WHERE l.root = c.oid)
+                     CASE WHEN coalesce(s.known, true) THEN coalesce(s.tuples, 0)::bigint END
                      ELSE c.reltuples::bigint END,
-                CASE WHEN c.relkind = 'p' THEN
-                     (SELECT coalesce(sum(l.relpages), 0)::bigint
-                      FROM leaves l WHERE l.root = c.oid)
+                CASE WHEN c.relkind = 'p' THEN coalesce(s.pages, 0)::bigint
                      ELSE c.relpages::bigint END
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         LEFT JOIN sums s ON s.root = c.oid
          WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT c.relispartition AND {USER_SCHEMAS}
          ORDER BY 1, 2"
     );
@@ -748,10 +758,14 @@ mod tests {
         );
     }
 
-    /// A sync must not lock the source's tables: a lock held until the read
-    /// ends blocks the owner's DDL, and two syncs and a DROP can deadlock.
+    /// A sync must hold no lock on the source's tables: a lock held until the
+    /// read ends blocks the owner's DDL, and two syncs and a DROP can
+    /// deadlock. `orders` is left unlocked (a lock on a view also locks the
+    /// tables it reads, so the view reads `customers`): pg_get_expr takes a share lock
+    /// on a table with a default or generated column and releases it at
+    /// once, so the read waits while DDL holds that table but holds nothing.
     #[tokio::test]
-    async fn reading_the_catalog_waits_on_no_partition_lock() {
+    async fn reading_the_catalog_waits_on_no_table_lock() {
         let Some(dsn) = dsn() else {
             eprintln!("skipped: SCHEMACARD_TEST_PG_DSN is not set");
             return;
@@ -761,16 +775,30 @@ mod tests {
         setup
             .batch_execute(&format!(
                 "CREATE SCHEMA {s};
-                 CREATE TABLE {s}.payments (id bigint, at date) PARTITION BY RANGE (at);
+                 CREATE TABLE {s}.customers (id bigint PRIMARY KEY);
+                 CREATE TABLE {s}.orders (
+                     id bigint PRIMARY KEY,
+                     customer_id bigint REFERENCES {s}.customers(id),
+                     total numeric(12,2) NOT NULL DEFAULT 0,
+                     total_cents bigint GENERATED ALWAYS AS ((total * 100)::bigint) STORED
+                 );
+                 CREATE VIEW {s}.recent_customers AS SELECT * FROM {s}.customers WHERE id > 100;
+                 CREATE TABLE {s}.payments (id bigint, at date, region text)
+                     PARTITION BY RANGE (at);
                  CREATE TABLE {s}.payments_2026 PARTITION OF {s}.payments
-                     FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');"
+                     FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')
+                     PARTITION BY LIST (region);
+                 CREATE TABLE {s}.payments_2026_eu PARTITION OF {s}.payments_2026
+                     FOR VALUES IN ('eu');"
             ))
             .await
             .unwrap();
         let holder = admin(&dsn).await;
         holder
             .batch_execute(&format!(
-                "BEGIN; LOCK TABLE {s}.payments_2026 IN ACCESS EXCLUSIVE MODE"
+                "BEGIN; LOCK TABLE {s}.customers, {s}.recent_customers,
+                     {s}.payments, {s}.payments_2026, {s}.payments_2026_eu
+                     IN ACCESS EXCLUSIVE MODE"
             ))
             .await
             .unwrap();
@@ -784,8 +812,18 @@ mod tests {
             .unwrap();
 
         let snapshot = read
-            .expect("the catalog read waited on a lock held on a partition")
+            .expect("the catalog read waited on a lock held on a table")
             .unwrap();
+        let ours: Vec<_> = snapshot.tables.iter().filter(|t| t.schema == s).collect();
+        let names: Vec<_> = ours.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["customers", "orders", "payments", "recent_customers"]
+        );
+        let orders = ours.iter().find(|t| t.name == "orders").unwrap();
+        let total = orders.columns.iter().find(|c| c.name == "total").unwrap();
+        assert_eq!(total.default.as_deref(), Some("0"));
+        assert!(snapshot.foreign_keys.iter().any(|fk| fk.from_schema == s));
         let payments = snapshot
             .tables
             .iter()
@@ -794,6 +832,100 @@ mod tests {
         assert_eq!(
             payments.row_estimate, None,
             "its partition was never analyzed"
+        );
+    }
+
+    /// A partition whose `DETACH ... CONCURRENTLY` was interrupted stays in
+    /// pg_inherits as pending; it no longer counts toward its root.
+    #[tokio::test]
+    async fn a_partition_being_detached_is_not_summed() {
+        let Some(dsn) = dsn() else {
+            eprintln!("skipped: SCHEMACARD_TEST_PG_DSN is not set");
+            return;
+        };
+        let s = unique_schema("sc_detach");
+        let setup = admin(&dsn).await;
+        let version: i32 = setup
+            .query_one("SELECT current_setting('server_version_num')::int", &[])
+            .await
+            .unwrap()
+            .get(0);
+        if version < 140000 {
+            eprintln!("skipped: DETACH CONCURRENTLY needs PostgreSQL 14");
+            return;
+        }
+        setup
+            .batch_execute(&format!(
+                "CREATE SCHEMA {s};
+                 CREATE TABLE {s}.visits (id bigint, at date) PARTITION BY RANGE (at);
+                 CREATE TABLE {s}.visits_2026 PARTITION OF {s}.visits
+                     FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+                 CREATE TABLE {s}.visits_2027 PARTITION OF {s}.visits
+                     FOR VALUES FROM ('2027-01-01') TO ('2028-01-01')
+                     WITH (autovacuum_enabled = false);
+                 INSERT INTO {s}.visits SELECT g, '2026-05-01' FROM generate_series(1, 20) g;
+                 ANALYZE {s}.visits_2026;"
+            ))
+            .await
+            .unwrap();
+
+        // An older transaction on the root makes the detach wait in its
+        // second phase, after the pending mark is committed; cancelling it
+        // there leaves the partition pending.
+        let holder = admin(&dsn).await;
+        holder
+            .batch_execute(&format!(
+                "BEGIN; LOCK TABLE {s}.visits IN ACCESS SHARE MODE"
+            ))
+            .await
+            .unwrap();
+        let detacher = admin(&dsn).await;
+        let pid: i32 = detacher
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let detach_sql =
+            format!("ALTER TABLE {s}.visits DETACH PARTITION {s}.visits_2027 CONCURRENTLY");
+        let detach = tokio::spawn(async move { detacher.batch_execute(&detach_sql).await });
+        let pending = format!(
+            "SELECT count(*) FROM pg_inherits WHERE inhdetachpending
+                 AND inhrelid = '{s}.visits_2027'::regclass"
+        );
+        let mut waited = 0;
+        while setup
+            .query_one(&pending, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 0
+        {
+            waited += 1;
+            assert!(waited < 200, "the detach never reached its pending state");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        setup
+            .query_one("SELECT pg_cancel_backend($1)", &[&pid])
+            .await
+            .unwrap();
+        assert!(detach.await.unwrap().is_err(), "the detach was cancelled");
+        holder.batch_execute("ROLLBACK").await.unwrap();
+
+        let snapshot = PostgresDriver.introspect(&dsn).await;
+        setup
+            .batch_execute(&format!("DROP SCHEMA {s} CASCADE"))
+            .await
+            .unwrap();
+        let snapshot = snapshot.unwrap();
+        let visits = snapshot
+            .tables
+            .iter()
+            .find(|t| t.schema == s && t.name == "visits")
+            .unwrap();
+        assert_eq!(
+            visits.row_estimate,
+            Some(20),
+            "the never-analyzed partition being detached is not summed"
         );
     }
 
