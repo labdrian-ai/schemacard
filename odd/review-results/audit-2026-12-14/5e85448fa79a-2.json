@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "d3c7d4779edc44352a83859b632c7c9412c8ade3",
+    "head": "5e85448fa79a3a8098c3e27406fafdbc84bb2d44",
+    "diff_sha256": "2fa04c36058203ae4673740c47b9ca08d0592f47692d3c309e7b5c63bf259f34",
+    "paths": [
+      ".claude/settings.json"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "d3c7d4779edc44352a83859b632c7c9412c8ade3",
+      "head": "5e85448fa79a3a8098c3e27406fafdbc84bb2d44",
+      "diff_sha256": "2fa04c36058203ae4673740c47b9ca08d0592f47692d3c309e7b5c63bf259f34"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".claude/settings.json"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".claude/settings.json:22",
+        "severity": "WARNING",
+        "claim": "The allow rule 'Bash(cargo test *)' matches any arguments after 'cargo test', not just test filters or harness flags. It auto-approves forms such as 'cargo test --config target.<triple>.runner=\"<any program>\"' or 'cargo test --config build.rustc-wrapper=...'. Those run any binary with no prompt, and 'cargo test --manifest-path <path outside repo>/Cargo.toml' builds and runs code outside the project. That is much more than the intended 'run the project's tests' check. A narrower set would close this, for example 'Bash(cargo test)', 'Bash(cargo test -- *)' and named filter forms, or a deny/ask rule for 'Bash(cargo test *--config*)' and 'Bash(cargo test *--manifest-path*)'.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "perm.diff:16 adds \"Bash(cargo test *)\""
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".claude/settings.json:28",
+        "severity": "WARNING",
+        "claim": "The rm ask patterns 'Bash(rm -rf *)' and 'Bash(rm -fr *)' need that exact flag token followed by a space. Common recursive-force variants do not match them: 'rm -Rf', 'rm -fR', 'rm -r -f', 'rm -f -r', 'rm -rfv', 'rm --recursive --force' and 'rm -rf' with nothing after it. If a broader allow rule exists (user-level or a remembered 'always allow' for rm), these variants get no ask prompt.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "perm.diff:22-23"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".claude/settings.json:30",
+        "severity": "WARNING",
+        "claim": "The force-push ask patterns ('git push -f*', 'git push * -f*', 'git push *--force*') miss these force-push forms: a '+' refspec ('git push origin +main'), combined short flags where f is not first ('git push -uf origin main', which matches neither '-f*' nor ' -f*'), 'git -C <dir> push -f' and 'git push --mirror'. 'git push --delete' and ':branch' deletions are also uncovered, but they may be out of the intended scope.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "perm.diff:24-26"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": ".claude/settings.json:26",
+        "severity": "SUGGESTION",
+        "claim": "'Bash(git reset --hard*)' and 'Bash(git clean *)' only match when the subcommand comes right after 'git'. They miss 'git -C <dir> reset --hard', 'git -c k=v clean -fdx', and option-after-target forms such as 'git reset HEAD~1 --hard'. 'git checkout -- .' and 'git restore .', which also discard work, are not covered either (they were not in the accepted list).",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "perm.diff:20-21"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": ".claude/settings.json:35",
+        "severity": "SUGGESTION",
+        "claim": "The deny rules cover only the Read and Edit tools at the project root. They do not stop Bash reads such as 'cat .env', 'grep . .env' or 'source .env', and './.env' does not cover nested files like 'crates/x/.env' (a '**/.env' pattern would). The rules are a guard against accidental tool reads, not real protection for secrets.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "perm.diff:29-34"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read /tmp/claude-1000/s/914317078460/scratchpad/perm.diff (single hunk, only .claude/settings.json changed)",
+      "Read /home/labdrian/schemacard-worktrees/review-5e85448fa79a/.claude/settings.json in full (44 lines). Read by eye, it is well-formed JSON: balanced braces and brackets, correct commas, no trailing commas. No JSON parser was run.",
+      "Hook block (lines 2-15) is unchanged. The diff only turns the closing '}' of 'hooks' into '},' and appends 'permissions'. The PreToolUse matcher, command and timeout are untouched.",
+      "The rule sets match the accepted intent exactly: 6 allow, 7 ask, 6 deny. There are no extra rules and no 'Bash' or 'Bash(*)' wildcard.",
+      "No secrets, credentials, hostnames, emails or personal data appear in the diff.",
+      "Nothing was run (read-only review). fmt, clippy and tests were not run."
+    ]
+  }
+}
