@@ -1411,3 +1411,111 @@ async fn search_shows_at_most_fifty_hits() {
     let main = &r.body[r.body.find("<main").unwrap()..];
     assert_eq!(main.matches("<tr><td class=\"dim\">").count(), 50);
 }
+
+/// The ids a results page links with `/ui/table?id=`, one per linked row.
+fn table_links(main: &str) -> Vec<String> {
+    main.split("<tr>")
+        .filter_map(|row| {
+            let at = row.find("href=\"/ui/table?id=")?;
+            Some(row[at..].split('"').nth(1)?.to_string())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_search_hit_links_its_own_table_whatever_the_dots_and_blanks() {
+    let store = awkward_store();
+    let tables = awkward_ids(&store);
+    let id_of = |own: &str| tables.iter().find(|(_, c)| *c == own).unwrap().0;
+    let addr = serve_store(store, None).await;
+    // A column hit links the table that holds it, not the one its text names.
+    for own in ["col_dotted_name", "col_dotted_schema", "col_blank"] {
+        let r = get(addr, &format!("/ui/search?q={own}"), "localhost", None).await;
+        assert_eq!(r.status, 200, "{own}");
+        let main = &r.body[r.body.find("<main").unwrap()..];
+        assert_eq!(
+            table_links(main),
+            [format!("/ui/table?id={}", id_of(own))],
+            "{own}: {main}"
+        );
+    }
+    // A table hit links its own id: "main.a.b" names both dotted tables.
+    let r = get(addr, "/ui/search?q=b", "localhost", None).await;
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    let table_rows: Vec<&str> = main
+        .split("<tr>")
+        .filter(|row| row.contains(">table<"))
+        .collect();
+    let mut got: Vec<String> = table_rows.iter().flat_map(|row| table_links(row)).collect();
+    got.sort();
+    let mut want = vec![
+        format!("/ui/table?id={}", id_of("col_dotted_name")),
+        format!("/ui/table?id={}", id_of("col_dotted_schema")),
+    ];
+    want.sort();
+    assert_eq!(got, want, "{main}");
+}
+
+#[tokio::test]
+async fn a_source_filter_given_with_blanks_is_trimmed_before_it_is_used() {
+    let addr = serve_store(acme_store(), None).await;
+    let r = get(
+        addr,
+        "/ui/search?q=orders&source=%20acme%20",
+        "localhost",
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains(" hits in acme</caption>"), "{}", r.body);
+    assert!(
+        nav_of(&r.body).contains("<tr class=\"source open\">"),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn the_search_field_keeps_the_source_filter_only_on_a_filtered_results_page() {
+    let addr = serve_store(acme_store(), None).await;
+    let hidden = "<input type=\"hidden\" name=\"source\" value=\"acme\">";
+    for path in [
+        "/ui/search?q=orders&source=acme",
+        "/ui/search?q=orders&source=%20acme",
+    ] {
+        let r = get(addr, path, "localhost", None).await;
+        assert!(r.body.contains(hidden), "{path}: {}", r.body);
+    }
+    for path in [
+        "/ui/search?q=orders",
+        "/ui/search?q=orders&source=%20",
+        "/ui",
+        "/ui?source=acme",
+    ] {
+        let r = get(addr, path, "localhost", None).await;
+        assert!(!r.body.contains("name=\"source\""), "{path}: {}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn a_source_hit_links_the_source_page() {
+    let mut store = acme_store();
+    let id = store.add_source("ship-ment", "sqlite", b"sealed").unwrap();
+    let snapshot = schemacard::model::Snapshot {
+        tables: vec![shop_table("parcels", &["id"])],
+        foreign_keys: vec![],
+    };
+    store.apply_snapshot(id, 0, &snapshot).unwrap();
+    let addr = serve_store(store, None).await;
+    let r = get(addr, "/ui/search?q=database", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    let acme = row_with(main, ">acme<");
+    assert!(acme.contains(">database<"), "{acme}");
+    assert!(acme.contains("href=\"/ui?source=acme\""), "{acme}");
+    let shipment = row_with(main, ">ship-ment<");
+    assert!(
+        shipment.contains("href=\"/ui?source=ship-ment\""),
+        "{shipment}"
+    );
+}

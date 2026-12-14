@@ -33,6 +33,9 @@ struct Nav {
     logout: bool,
     /// What the search field holds: the query on the results page.
     query: String,
+    /// The source a results page is limited to: the search field carries it
+    /// on, so a new search stays in that source.
+    source_filter: Option<String>,
     sources: Vec<NavSource>,
 }
 
@@ -102,6 +105,7 @@ fn build_nav(store: &Store, logout: bool, selected: Option<&str>) -> Result<Nav>
     Ok(Nav {
         logout,
         query: String::new(),
+        source_filter: None,
         sources,
     })
 }
@@ -758,13 +762,19 @@ struct SearchParams {
 }
 
 /// The link of a hit: a table or view opens by its id, a column opens its
-/// table (found by exact schema and name), a glossary term has none yet.
+/// table (found by exact schema and name), a source opens its page (by the
+/// name of its object), a glossary term has none.
 fn hit_href(store: &Store, kind: &str, id: Option<i64>) -> Result<Option<String>> {
     let Some(id) = id else {
         return Ok(None);
     };
     match kind {
         "table" | "view" => Ok(Some(table_href(id))),
+        "database" => match store.object_by_id(id) {
+            Ok(o) => Ok(Some(source_href(&o.source))),
+            Err(e) if is_store_error(&e) => Err(e),
+            Err(_) => Ok(None),
+        },
         "column" => match store.object_by_id(id) {
             Ok(o) => Ok(store
                 .table_id(o.source_id, &o.schema, &o.table)?
@@ -782,7 +792,12 @@ async fn search(
 ) -> Response {
     let params = query_or_none(query);
     let text = params.q.unwrap_or_default();
-    let source = params.source.filter(|s| !s.trim().is_empty());
+    // Trimmed once: the filter, the left column, the caption and the search
+    // field all see the same name.
+    let source = params
+        .source
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     gui.read(|store| {
         // Markers no catalog text can hold: a nonce nobody can predict.
         let nonce = &new_session_id()[..16];
@@ -790,6 +805,7 @@ async fn search(
         let close = format!("\u{3}{nonce}\u{4}");
         let mut nav = build_nav(store, gui.token.is_some(), source.as_deref())?;
         nav.query = text.clone();
+        nav.source_filter = source.clone();
         let found = store.search_marked(&text, source.as_deref(), SEARCH_LIMIT, &open, &close);
         let (hits, error) = match found {
             Ok(found) => {

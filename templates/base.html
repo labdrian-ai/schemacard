@@ -12,6 +12,9 @@
   <form method="get" action="/ui/search" role="search">
     <label for="q">search</label>
     <input id="q" name="q" type="search" autocomplete="off" placeholder="table, column, term" value="{{ nav.query }}">
+{% if let Some(name) = nav.source_filter %}
+    <input type="hidden" name="source" value="{{ name }}">
+{% endif %}
     <button type="submit">go</button>
   </form>
 {% if nav.logout %}
