@@ -46,7 +46,7 @@
       <thead><tr><th>name</th><th>columns</th><th>references</th></tr></thead>
       <tbody>
 {% for k in keys_out %}
-        <tr><td>{{ k.name }}</td><td>{{ k.from_columns }}</td><td><a href="{{ k.href }}">{{ k.other }}</a> ({{ k.to_columns }})</td></tr>
+        <tr><td>{{ k.name }}</td><td>{{ k.from_columns }}</td><td>{% if let Some(href) = k.href %}<a href="{{ href }}">{{ k.other }}</a>{% else %}{{ k.other }}{% endif %} ({{ k.to_columns }})</td></tr>
 {% endfor %}
       </tbody>
     </table>
@@ -57,7 +57,7 @@
       <thead><tr><th>name</th><th>from</th><th>columns</th></tr></thead>
       <tbody>
 {% for k in keys_in %}
-        <tr><td>{{ k.name }}</td><td><a href="{{ k.href }}">{{ k.other }}</a> ({{ k.from_columns }})</td><td>{{ k.to_columns }}</td></tr>
+        <tr><td>{{ k.name }}</td><td>{% if let Some(href) = k.href %}<a href="{{ href }}">{{ k.other }}</a>{% else %}{{ k.other }}{% endif %} ({{ k.from_columns }})</td><td>{{ k.to_columns }}</td></tr>
 {% endfor %}
       </tbody>
     </table>

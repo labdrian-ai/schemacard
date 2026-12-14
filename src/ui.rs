@@ -9,7 +9,7 @@ use askama::Template;
 use axum::{
     Router,
     body::Bytes,
-    extract::{Query, Request, State},
+    extract::{Query, Request, State, rejection::QueryRejection},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -18,7 +18,7 @@ use axum::{
 
 use serde::Deserialize;
 
-use crate::store::{ForeignKeyView, SourceSummary, Store, TableDescription};
+use crate::store::{ObjectRow, SourceSummary, Store, TableDescription};
 
 const STYLE: &str = include_str!("ui/style.css");
 
@@ -62,9 +62,10 @@ fn source_href(source: &str) -> String {
     format!("/ui?source={}", encode(source))
 }
 
-/// The link to a table; the reference resolver takes `schema.table` whole.
-fn table_href(source: &str, qualified: &str) -> String {
-    format!("/ui/table?ref={}", encode(&format!("{source}:{qualified}")))
+/// The link to a table or view: by its object id, so a name with blanks,
+/// dots or another case opens exactly that object.
+fn table_href(id: i64) -> String {
+    format!("/ui/table?id={id}")
 }
 
 fn build_nav(store: &Store, logout: bool, selected: Option<&str>) -> Result<Nav> {
@@ -82,7 +83,7 @@ fn build_nav(store: &Store, logout: bool, selected: Option<&str>) -> Result<Nav>
                 }
                 if let Some(schema) = schemas.last_mut() {
                     schema.tables.push(NavTable {
-                        href: table_href(&name, &format!("{}.{}", t.schema, t.name)),
+                        href: table_href(t.id),
                         name: t.name,
                         kind: t.kind,
                     });
@@ -150,11 +151,11 @@ struct ColumnView {
 }
 
 /// A foreign key seen from the open table: the table at its other end,
-/// linked, and the two column lists.
+/// linked when the catalog holds it, and the two column lists.
 struct KeyView {
     name: String,
     other: String,
-    href: String,
+    href: Option<String>,
     from_columns: String,
     to_columns: String,
 }
@@ -172,25 +173,39 @@ fn properties_rows(properties: Option<&crate::model::Properties>) -> Vec<(String
         .unwrap_or_default()
 }
 
-fn table_page(nav: Nav, d: TableDescription) -> TablePage {
-    let source = d.source.clone();
-    let key = |fk: &ForeignKeyView, other: &str| KeyView {
-        name: fk.name.clone(),
-        other: other.to_string(),
-        href: table_href(&source, other),
-        from_columns: fk.from_columns.join(", "),
-        to_columns: fk.to_columns.join(", "),
-    };
-    let keys_out = d
-        .foreign_keys_out
-        .iter()
-        .map(|fk| key(fk, &fk.to))
-        .collect();
-    let keys_in = d
-        .foreign_keys_in
-        .iter()
-        .map(|fk| key(fk, &fk.from))
-        .collect();
+/// The foreign keys out of and into a table, each linked to the table at
+/// its other end by id. Ends are matched by exact schema and name, never
+/// through the reference resolver.
+fn keys_of(store: &Store, table: &ObjectRow) -> Result<(Vec<KeyView>, Vec<KeyView>)> {
+    let (mut out, mut into) = (Vec::new(), Vec::new());
+    for fk in store.foreign_keys(table.source_id)? {
+        let mine = |schema: &str, name: &str| schema == table.schema && name == table.table;
+        let view = |schema: &str, name: &str| -> Result<KeyView> {
+            Ok(KeyView {
+                name: fk.name.clone(),
+                other: format!("{schema}.{name}"),
+                href: store
+                    .table_id(table.source_id, schema, name)?
+                    .map(table_href),
+                from_columns: fk.from_columns.join(", "),
+                to_columns: fk.to_columns.join(", "),
+            })
+        };
+        if mine(&fk.from_schema, &fk.from_table) {
+            out.push(view(&fk.to_schema, &fk.to_table)?);
+        }
+        if mine(&fk.to_schema, &fk.to_table) {
+            into.push(view(&fk.from_schema, &fk.from_table)?);
+        }
+    }
+    Ok((out, into))
+}
+
+fn table_page(
+    nav: Nav,
+    d: TableDescription,
+    (keys_out, keys_in): (Vec<KeyView>, Vec<KeyView>),
+) -> TablePage {
     let columns = d
         .columns
         .iter()
@@ -587,13 +602,23 @@ fn is_store_error(error: &anyhow::Error) -> bool {
     error.chain().any(|c| c.is::<rusqlite::Error>())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct SourceQuery {
     source: Option<String>,
 }
 
-async fn index(State(gui): State<Gui>, Query(query): Query<SourceQuery>) -> Response {
-    let selected = query.source.filter(|s| !s.is_empty());
+/// The query a request carries, or none when it cannot be read (a repeated
+/// key, say): the page then shows as if no parameter was given, not axum's
+/// plain-text rejection.
+fn query_or_none<T: Default>(query: Result<Query<T>, QueryRejection>) -> T {
+    query.map(|Query(q)| q).unwrap_or_default()
+}
+
+async fn index(
+    State(gui): State<Gui>,
+    query: Result<Query<SourceQuery>, QueryRejection>,
+) -> Response {
+    let selected = query_or_none(query).source.filter(|s| !s.is_empty());
     gui.read(|store| {
         let logout = gui.token.is_some();
         let Some(name) = selected else {
@@ -607,7 +632,7 @@ async fn index(State(gui): State<Gui>, Query(query): Query<SourceQuery>) -> Resp
             .live_tables(&name)?
             .into_iter()
             .map(|t| TableRow {
-                href: table_href(&name, &format!("{}.{}", t.schema, t.name)),
+                href: table_href(t.id),
                 schema: t.schema,
                 name: t.name,
                 kind: t.kind,
@@ -622,22 +647,40 @@ async fn index(State(gui): State<Gui>, Query(query): Query<SourceQuery>) -> Resp
     })
 }
 
-#[derive(Deserialize)]
+/// `id` is the object id the GUI's own links carry; `ref` is a typed
+/// `source:schema.table`. With both, the id wins. The id stays text so a
+/// value that is no number is a 404, not a rejected request.
+#[derive(Deserialize, Default)]
 struct TableQuery {
+    id: Option<String>,
     r#ref: Option<String>,
 }
 
-async fn table(State(gui): State<Gui>, Query(query): Query<TableQuery>) -> Response {
-    let reference = query.r#ref.unwrap_or_default();
+async fn table(
+    State(gui): State<Gui>,
+    query: Result<Query<TableQuery>, QueryRejection>,
+) -> Response {
+    let query = query_or_none(query);
     gui.read(|store| {
-        let object = match store.resolve_table(None, &reference) {
-            Ok(object) => object,
-            Err(e) if is_store_error(&e) => return Err(e),
-            Err(_) => return gui.missing(store, format!("no table matches {reference:?}")),
+        let object = match (&query.id, &query.r#ref) {
+            (Some(id), _) => match id.parse::<i64>().map(|id| store.object_by_id(id)) {
+                Ok(Ok(object)) if object.is_table() => object,
+                Ok(Err(e)) if is_store_error(&e) => return Err(e),
+                _ => return gui.missing(store, format!("no table with id {id:?}")),
+            },
+            (None, reference) => {
+                let reference = reference.as_deref().unwrap_or_default();
+                match store.resolve_table(None, reference) {
+                    Ok(object) => object,
+                    Err(e) if is_store_error(&e) => return Err(e),
+                    Err(_) => return gui.missing(store, format!("no table matches {reference:?}")),
+                }
+            }
         };
         let d = store.describe_table(&object)?;
+        let keys = keys_of(store, &object)?;
         let nav = build_nav(store, gui.token.is_some(), Some(&d.source))?;
-        Ok(Page::Table(Box::new(table_page(nav, d))))
+        Ok(Page::Table(Box::new(table_page(nav, d, keys))))
     })
 }
 
@@ -654,7 +697,23 @@ async fn style() -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{Authority, allowed, authority_of, origin_authority};
+    use super::{Authority, allowed, authority_of, is_store_error, origin_authority};
+
+    #[test]
+    fn a_database_error_in_the_chain_is_a_store_error() {
+        use anyhow::Context;
+        let db = rusqlite::Error::QueryReturnedNoRows;
+        assert!(is_store_error(&anyhow::Error::new(db)));
+        let wrapped = Err::<(), _>(rusqlite::Error::InvalidQuery)
+            .context("reading the table")
+            .context("loading the page")
+            .unwrap_err();
+        assert!(is_store_error(&wrapped));
+        assert!(!is_store_error(&anyhow::anyhow!("no table matches")));
+        assert!(!is_store_error(
+            &anyhow::anyhow!("not found").context("loading the page")
+        ));
+    }
 
     #[test]
     fn an_origin_is_a_scheme_and_an_authority() {

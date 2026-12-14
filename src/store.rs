@@ -176,6 +176,8 @@ fn object_ref(source: &str, schema: &str, table: &str, column: &str) -> String {
 /// One table or view in a source's listing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableEntry {
+    /// The object id, which survives syncs.
+    pub id: i64,
     pub schema: String,
     pub name: String,
     /// `table` or `view`.
@@ -513,19 +515,37 @@ impl Store {
     pub fn live_tables(&self, source: &str) -> Result<Vec<TableEntry>> {
         collect(
             &self.conn,
-            "SELECT o.schema_name, o.table_name, o.kind
+            "SELECT o.id, o.schema_name, o.table_name, o.kind
              FROM objects o JOIN sources s ON s.id = o.source_id
              WHERE s.name = ?1 AND o.kind IN ('table', 'view') AND o.dropped_at IS NULL
              ORDER BY o.schema_name, o.table_name",
             [source],
             |r| {
                 Ok(TableEntry {
-                    schema: r.get(0)?,
-                    name: r.get(1)?,
-                    kind: r.get(2)?,
+                    id: r.get(0)?,
+                    schema: r.get(1)?,
+                    name: r.get(2)?,
+                    kind: r.get(3)?,
                 })
             },
         )
+    }
+
+    /// The id of the table or view with exactly this schema and name in a
+    /// source, a live one before a dropped one. No name is split or
+    /// matched loosely, so a name holding dots or blanks is found as stored.
+    pub fn table_id(&self, source_id: i64, schema: &str, table: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM objects
+                 WHERE source_id = ?1 AND schema_name = ?2 AND table_name = ?3
+                   AND kind IN ('table', 'view')
+                 ORDER BY dropped_at IS NOT NULL, id LIMIT 1",
+                params![source_id, schema, table],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     // ----- sync -----
@@ -2029,19 +2049,34 @@ mod tests {
         store
             .apply_snapshot(id, generation(&store, id), &snapshot)
             .unwrap();
-        let entry = |schema: &str, name: &str, kind: &str| TableEntry {
-            schema: schema.into(),
-            name: name.into(),
-            kind: kind.into(),
-        };
+        let entries = store.live_tables("shop").unwrap();
+        let shown: Vec<_> = entries
+            .iter()
+            .map(|t| (t.schema.as_str(), t.name.as_str(), t.kind.as_str()))
+            .collect();
         assert_eq!(
-            store.live_tables("shop").unwrap(),
+            shown,
             [
-                entry("aux", "a_view", "view"),
-                entry("main", "customers", "table"),
-                entry("main", "orders", "table"),
+                ("aux", "a_view", "view"),
+                ("main", "customers", "table"),
+                ("main", "orders", "table"),
             ]
         );
+        // Each entry carries the id of its object, found again by name.
+        for t in &entries {
+            let object = store.object_by_id(t.id).unwrap();
+            assert_eq!(
+                (object.schema, object.table),
+                (t.schema.clone(), t.name.clone())
+            );
+            assert_eq!(
+                store
+                    .table_id(object.source_id, &t.schema, &t.name)
+                    .unwrap(),
+                Some(t.id)
+            );
+        }
+        assert_eq!(store.table_id(id, "main", "nope").unwrap(), None);
         // A table gone from the next sync is dropped, so no longer listed.
         store
             .apply_snapshot(id, generation(&store, id), &shop_snapshot())

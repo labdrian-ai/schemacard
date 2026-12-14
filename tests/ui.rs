@@ -560,22 +560,42 @@ fn acme_store() -> Store {
     use schemacard::model::{ForeignKey, Snapshot};
     let mut store = Store::open_in_memory().unwrap();
     let acme = store.add_source("acme", "sqlite", b"sealed").unwrap();
+    let mut evil_table = shop_table(SCRIPT, &["id", SCRIPT]);
+    evil_table.columns[1].data_type = payload("type");
+    evil_table.columns[1].default = Some(payload("default"));
+    evil_table.columns[1]
+        .properties
+        .insert("k".into(), serde_json::Value::String(payload("colprop")));
+    evil_table
+        .properties
+        .insert("k".into(), serde_json::Value::String(payload("prop")));
     let snapshot = Snapshot {
         tables: vec![
             shop_table("customers", &["id", "email"]),
             shop_table("orders", &["id", "customer_id", "total_cents"]),
             shop_table("products", &["id", "title"]),
-            shop_table(SCRIPT, &["id", SCRIPT]),
+            evil_table,
         ],
-        foreign_keys: vec![ForeignKey {
-            name: "orders_customer".into(),
-            from_schema: "main".into(),
-            from_table: "orders".into(),
-            from_columns: vec!["customer_id".into()],
-            to_schema: "main".into(),
-            to_table: "customers".into(),
-            to_columns: vec!["id".into()],
-        }],
+        foreign_keys: vec![
+            ForeignKey {
+                name: "orders_customer".into(),
+                from_schema: "main".into(),
+                from_table: "orders".into(),
+                from_columns: vec!["customer_id".into()],
+                to_schema: "main".into(),
+                to_table: "customers".into(),
+                to_columns: vec!["id".into()],
+            },
+            ForeignKey {
+                name: payload("fkname"),
+                from_schema: "main".into(),
+                from_table: SCRIPT.into(),
+                from_columns: vec![SCRIPT.into()],
+                to_schema: "main".into(),
+                to_table: "customers".into(),
+                to_columns: vec!["id".into()],
+            },
+        ],
     };
     store.apply_snapshot(acme, 0, &snapshot).unwrap();
     let ledger = store.add_source("ledger", "sqlite", b"sealed").unwrap();
@@ -627,7 +647,66 @@ fn acme_store() -> Store {
         .unwrap();
     let acme_db = store.resolve(Some("acme"), "").unwrap();
     store.set_description(acme_db.id, SCRIPT, "owner").unwrap();
+
+    // Markup in every other field the table page prints.
+    let customer_id = store
+        .resolve_target(None, Some("acme:customers"), Some("id"))
+        .unwrap();
     store
+        .add_relation(&evil_column, &customer_id, "agent:x", "models/x.yml", "x")
+        .unwrap();
+    store
+        .add_sample_query(evil.id, &payload("qtitle"), &payload("qsql"), "owner", true)
+        .unwrap();
+    store
+        .glossary_upsert(&payload("term"), "A definition.", "owner", &[evil.id])
+        .unwrap();
+    store
+        .propose_description(evil.id, &payload("proposal"), "agent")
+        .unwrap();
+    let repo = store
+        .add_repo(&schemacard::store::NewRepo {
+            name: "models",
+            provider: schemacard::repos::Provider::Git,
+            url: "https://git.acme.test/models.git",
+            username: "",
+            branch: "main",
+            token_sealed: None,
+        })
+        .unwrap();
+    let note = |text: &str| schemacard::store::NewEvidence::Note { text: text.into() };
+    let path = payload("path");
+    let (link, _) = store
+        .link_code(
+            evil.id,
+            repo,
+            &path,
+            &payload("explanation"),
+            "agent:x",
+            &[note("a")],
+        )
+        .unwrap();
+    store.review_link(link, true).unwrap();
+    store
+        .link_code(
+            evil.id,
+            repo,
+            &path,
+            &payload("linkproposal"),
+            "agent:y",
+            &[note("b")],
+        )
+        .unwrap();
+    store
+}
+
+/// A markup payload tagged so a test sees which field it came out of.
+fn payload(tag: &str) -> String {
+    format!("<script>{tag}</script>")
+}
+
+fn evil_escaped(tag: &str) -> String {
+    format!("&#60;script&#62;{tag}&#60;/script&#62;")
 }
 
 async fn serve_store(store: Store, token: Option<&str>) -> std::net::SocketAddr {
@@ -648,6 +727,11 @@ async fn serve_shared(store: Arc<Mutex<Store>>, token: Option<&str>) -> std::net
     addr
 }
 
+/// The object id of a table, as the store gives it.
+fn table_id(store: &Store, reference: &str) -> i64 {
+    store.resolve_table(None, reference).unwrap().id
+}
+
 /// The left column of a page.
 fn nav_of(body: &str) -> &str {
     let start = body.find("<nav").expect("a nav");
@@ -657,7 +741,9 @@ fn nav_of(body: &str) -> &str {
 
 #[tokio::test]
 async fn the_column_lists_every_source_and_expands_the_selected_one() {
-    let addr = serve_store(acme_store(), None).await;
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let addr = serve_store(store, None).await;
     let r = get(addr, "/ui?source=acme", "localhost", None).await;
     assert_eq!(r.status, 200);
     assert_security_headers(&r);
@@ -666,7 +752,7 @@ async fn the_column_lists_every_source_and_expands_the_selected_one() {
     assert!(nav.contains("href=\"/ui?source=acme\""), "{nav}");
     assert!(nav.contains("href=\"/ui?source=ledger\""), "{nav}");
     assert!(
-        nav.contains("href=\"/ui/table?ref=acme%3Amain.orders\""),
+        nav.contains(&format!("href=\"/ui/table?id={orders}\"")),
         "{nav}"
     );
     assert!(nav.contains("main"), "{nav}");
@@ -693,7 +779,10 @@ async fn an_empty_store_says_no_sources_yet() {
 
 #[tokio::test]
 async fn a_source_page_shows_its_summary_and_tables() {
-    let addr = serve_store(acme_store(), None).await;
+    let store = acme_store();
+    let customers = table_id(&store, "acme:customers");
+    let products = table_id(&store, "acme:products");
+    let addr = serve_store(store, None).await;
     let r = get(addr, "/ui?source=acme", "localhost", None).await;
     assert_eq!(r.status, 200);
     let main = &r.body[r.body.find("<main").unwrap()..];
@@ -701,15 +790,24 @@ async fn a_source_page_shows_its_summary_and_tables() {
     assert!(main.contains("sqlite"));
     assert!(main.contains("last sync"), "{main}");
     assert!(main.contains("<th>tables</th><td>4</td>"), "{main}");
-    assert!(main.contains("href=\"/ui/table?ref=acme%3Amain.customers\""));
-    assert!(main.contains("href=\"/ui/table?ref=acme%3Amain.products\""));
+    assert!(main.contains(&format!("href=\"/ui/table?id={customers}\"")));
+    assert!(main.contains(&format!("href=\"/ui/table?id={products}\"")));
     assert!(!main.contains("entries"));
 }
 
 #[tokio::test]
 async fn the_table_view_shows_columns_keys_and_a_note() {
-    let addr = serve_store(acme_store(), None).await;
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let customers = table_id(&store, "acme:customers");
+    let products = table_id(&store, "acme:products");
+    let addr = serve_store(store, None).await;
+    // A hand-typed `?ref=` still opens the table.
     let r = get(addr, "/ui/table?ref=acme%3Amain.orders", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let by_ref = r.body;
+    let r = get(addr, &format!("/ui/table?id={orders}"), "localhost", None).await;
+    assert_eq!(by_ref, r.body);
     assert_eq!(r.status, 200);
     assert_security_headers(&r);
     assert_eq!(r.header("cache-control"), Some("no-store"));
@@ -733,15 +831,21 @@ async fn the_table_view_shows_columns_keys_and_a_note() {
     }
     // The foreign key links the table it points at, and the source stays
     // expanded in the column with the open table.
-    assert!(main.contains("href=\"/ui/table?ref=acme%3Amain.customers\""));
-    assert!(nav_of(&r.body).contains("href=\"/ui/table?ref=acme%3Amain.products\""));
+    assert!(main.contains(&format!("href=\"/ui/table?id={customers}\"")));
+    assert!(nav_of(&r.body).contains(&format!("href=\"/ui/table?id={products}\"")));
     // Read-only: no write form or button in the pane.
     assert!(!main.contains("<form") && !main.contains("<button"));
     // The referenced table sees the key coming in.
-    let r = get(addr, "/ui/table?ref=acme:main.customers", "localhost", None).await;
+    let r = get(
+        addr,
+        &format!("/ui/table?id={customers}"),
+        "localhost",
+        None,
+    )
+    .await;
     assert_eq!(r.status, 200);
     assert!(r.body.contains("orders_customer"));
-    assert!(r.body.contains("href=\"/ui/table?ref=acme%3Amain.orders\""));
+    assert!(r.body.contains(&format!("href=\"/ui/table?id={orders}\"")));
 }
 
 #[tokio::test]
@@ -797,6 +901,56 @@ async fn catalog_text_holding_html_is_shown_escaped() {
     assert!(r.body.matches(SCRIPT_ESCAPED).count() >= 5, "{}", r.body);
 }
 
+/// The table with the caption, up to its closing tag.
+fn section<'a>(body: &'a str, caption: &str) -> &'a str {
+    let at = body
+        .find(&format!("<caption>{caption}</caption>"))
+        .unwrap_or_else(|| panic!("no {caption} table in {body}"));
+    let rest = &body[at..];
+    &rest[..rest.find("</table>").unwrap()]
+}
+
+#[tokio::test]
+async fn every_field_of_the_table_page_is_escaped() {
+    let store = acme_store();
+    let id = table_id(&store, &format!("acme:{SCRIPT}"));
+    let customers = table_id(&store, "acme:customers");
+    let addr = serve_store(store, None).await;
+    let r = get(addr, &format!("/ui/table?id={id}"), "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(
+        !r.body.to_ascii_lowercase().contains("<script"),
+        "{}",
+        r.body
+    );
+    for (caption, tags) in [
+        ("columns", vec!["type", "default", "colprop"]),
+        ("foreign keys out", vec!["fkname"]),
+        ("sample queries", vec!["qtitle", "qsql"]),
+        ("glossary terms", vec!["term"]),
+        ("code links", vec!["path", "explanation", "linkproposal"]),
+        ("pending proposals", vec!["proposal"]),
+    ] {
+        let text = section(&r.body, caption);
+        for tag in tags {
+            assert!(text.contains(&evil_escaped(tag)), "{caption} {tag}: {text}");
+        }
+    }
+    // A table property, and a relation that names the table.
+    assert!(section(&r.body, "table").contains(&evil_escaped("prop")));
+    assert!(section(&r.body, "relations").contains(SCRIPT_ESCAPED));
+    // The table the key comes in to shows the other end escaped, too.
+    let r = get(
+        addr,
+        &format!("/ui/table?id={customers}"),
+        "localhost",
+        None,
+    )
+    .await;
+    assert!(!r.body.to_ascii_lowercase().contains("<script"));
+    assert!(section(&r.body, "foreign keys in").contains(&evil_escaped("fkname")));
+}
+
 #[tokio::test]
 async fn the_browse_pages_need_a_session_when_there_is_a_token() {
     let addr = serve_store(acme_store(), Some(TOKEN)).await;
@@ -827,5 +981,224 @@ async fn a_store_error_is_a_500_with_no_detail() {
         assert_security_headers(&r);
         assert_eq!(r.header("cache-control"), Some("no-store"));
         assert!(!r.body.contains("poison"), "{path}: {}", r.body);
+    }
+}
+
+const OWN_COLUMNS: [&str; 4] = [
+    "col_plain",
+    "col_blank",
+    "col_dotted_name",
+    "col_dotted_schema",
+];
+
+/// One source whose table names the reference resolver cannot tell apart:
+/// a trailing blank, a dot inside a name, and the same dotted path read as
+/// another schema and table. Each table has a column of its own.
+fn awkward_store() -> Store {
+    use schemacard::model::{ForeignKey, Snapshot};
+    let mut store = Store::open_in_memory().unwrap();
+    let id = store.add_source("odd", "sqlite", b"sealed").unwrap();
+    let table = |schema: &str, name: &str, column: &str| {
+        let mut table = shop_table(name, &["id", column]);
+        table.schema = schema.into();
+        table
+    };
+    let snapshot = Snapshot {
+        tables: vec![
+            table("main", "orders", OWN_COLUMNS[0]),
+            table("main", "orders ", OWN_COLUMNS[1]),
+            table("main", "a.b", OWN_COLUMNS[2]),
+            table("main.a", "b", OWN_COLUMNS[3]),
+        ],
+        foreign_keys: vec![ForeignKey {
+            name: "dotted_to_blank".into(),
+            from_schema: "main".into(),
+            from_table: "a.b".into(),
+            from_columns: vec![OWN_COLUMNS[2].into()],
+            to_schema: "main".into(),
+            to_table: "orders ".into(),
+            to_columns: vec!["id".into()],
+        }],
+    };
+    store.apply_snapshot(id, 0, &snapshot).unwrap();
+    store
+}
+
+/// The id and own column of each table of `awkward_store`, from the store.
+fn awkward_ids(store: &Store) -> Vec<(i64, &'static str)> {
+    let tables: Vec<_> = (1..100)
+        .filter_map(|id| store.object_by_id(id).ok())
+        .filter(|o| o.kind == "table")
+        .collect();
+    assert_eq!(tables.len(), 4);
+    tables
+        .iter()
+        .map(|t| {
+            let column = match (t.schema.as_str(), t.table.as_str()) {
+                ("main", "orders") => 0,
+                ("main", "orders ") => 1,
+                ("main", "a.b") => 2,
+                ("main.a", "b") => 3,
+                other => panic!("{other:?}"),
+            };
+            (t.id, OWN_COLUMNS[column])
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_table_link_opens_exactly_that_table_whatever_its_name() {
+    let store = awkward_store();
+    let tables = awkward_ids(&store);
+    let addr = serve_store(store, None).await;
+    let source = get(addr, "/ui?source=odd", "localhost", None).await;
+    assert_eq!(source.status, 200);
+    let nav = nav_of(&source.body);
+    let pane = &source.body[source.body.find("<main").unwrap()..];
+    for (id, own) in &tables {
+        let href = format!("href=\"/ui/table?id={id}\"");
+        assert!(nav.contains(&href), "{href} in {nav}");
+        assert!(pane.contains(&href), "{href} in {pane}");
+        let r = get(addr, &format!("/ui/table?id={id}"), "localhost", None).await;
+        assert_eq!(r.status, 200, "{id}");
+        let columns = section(&r.body, "columns");
+        for column in OWN_COLUMNS {
+            assert_eq!(columns.contains(column), column == *own, "{id} {column}");
+        }
+    }
+    // Nothing else in the nav or the pane links a table.
+    assert_eq!(nav.matches("/ui/table?").count(), 4, "{nav}");
+    assert_eq!(pane.matches("/ui/table?").count(), 4, "{pane}");
+    // The key out of "a.b" links the blank-named table by its id.
+    let id_of = |own: &str| tables.iter().find(|(_, c)| *c == own).unwrap().0;
+    let r = get(
+        addr,
+        &format!("/ui/table?id={}", id_of("col_dotted_name")),
+        "localhost",
+        None,
+    )
+    .await;
+    let keys = section(&r.body, "foreign keys out");
+    assert!(
+        keys.contains(&format!("href=\"/ui/table?id={}\"", id_of("col_blank"))),
+        "{keys}"
+    );
+    // And the key comes in to it from the dotted table.
+    let r = get(
+        addr,
+        &format!("/ui/table?id={}", id_of("col_blank")),
+        "localhost",
+        None,
+    )
+    .await;
+    let keys = section(&r.body, "foreign keys in");
+    assert!(
+        keys.contains(&format!(
+            "href=\"/ui/table?id={}\"",
+            id_of("col_dotted_name")
+        )),
+        "{keys}"
+    );
+}
+
+#[tokio::test]
+async fn the_table_page_takes_an_id_first_and_a_ref_for_a_typed_url() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let customers = table_id(&store, "acme:customers");
+    let column = store
+        .resolve_target(None, Some("acme:orders"), Some("id"))
+        .unwrap()
+        .id;
+    let source = store.resolve(Some("acme"), "").unwrap().id;
+    let addr = serve_store(store, None).await;
+    // With both, the id wins.
+    let r = get(
+        addr,
+        &format!("/ui/table?id={orders}&ref=acme%3Amain.customers"),
+        "localhost",
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("<h1 class=\"ref\">acme:main.orders</h1>"));
+    // A bad id is a 404 in the layout, even beside a good ref.
+    for id in [
+        "abc".to_string(),
+        "".to_string(),
+        "-1".to_string(),
+        "999999".to_string(),
+        "99999999999999999999".to_string(),
+        column.to_string(),
+        source.to_string(),
+    ] {
+        for path in [
+            format!("/ui/table?id={id}"),
+            format!("/ui/table?id={id}&ref=acme%3Amain.customers"),
+        ] {
+            let r = get(addr, &path, "localhost", None).await;
+            assert_eq!(r.status, 404, "{path}");
+            assert_security_headers(&r);
+            assert_eq!(r.header("cache-control"), Some("no-store"), "{path}");
+            assert!(r.body.contains("<nav"), "{path}");
+        }
+    }
+    let r = get(
+        addr,
+        &format!("/ui/table?id={customers}"),
+        "localhost",
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 200);
+}
+
+#[tokio::test]
+async fn the_new_routes_refuse_a_foreign_or_malformed_host() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let addr = serve_store(store, None).await;
+    for path in [
+        "/ui?source=acme".to_string(),
+        format!("/ui/table?id={orders}"),
+        "/ui/table?ref=acme%3Amain.orders".to_string(),
+    ] {
+        for host in ["evil.example", "evil.example:8080"] {
+            let r = get(addr, &path, host, None).await;
+            assert_eq!(r.status, 403, "{path} {host}");
+            assert_security_headers(&r);
+            assert!(!r.body.contains("orders"), "{path} {host}");
+        }
+        let r = get(addr, &path, "bad host", None).await;
+        assert_eq!(r.status, 400, "{path}");
+        assert_security_headers(&r);
+        assert_eq!(get(addr, &path, "localhost", None).await.status, 200);
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_query_string_is_no_parameter_not_a_plain_error() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let addr = serve_store(store, None).await;
+    for path in ["/ui?source=acme&source=ledger".to_string()] {
+        let r = get(addr, &path, "localhost", None).await;
+        assert_eq!(r.status, 200, "{path}");
+        assert_security_headers(&r);
+        assert_eq!(r.header("cache-control"), Some("no-store"), "{path}");
+        assert!(r.body.contains("pick a source"), "{path}: {}", r.body);
+        assert!(r.body.contains("<nav"), "{path}");
+    }
+    for path in [
+        "/ui/table?ref=acme%3Amain.orders&ref=acme%3Amain.customers".to_string(),
+        format!("/ui/table?id={orders}&id={orders}"),
+    ] {
+        let r = get(addr, &path, "localhost", None).await;
+        assert_eq!(r.status, 404, "{path}");
+        assert_security_headers(&r);
+        assert_eq!(r.header("cache-control"), Some("no-store"), "{path}");
+        assert!(r.header("content-type").unwrap().starts_with("text/html"));
+        assert!(r.body.contains("<nav"), "{path}: {}", r.body);
+        assert!(!r.body.contains("duplicate"), "{path}: {}", r.body);
     }
 }
