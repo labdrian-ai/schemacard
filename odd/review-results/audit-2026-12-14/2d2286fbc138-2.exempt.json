@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "3777d6b92efdf67f8607e987b5cca58a404a8c26",
+    "head": "2d2286fbc1388d5ec7682999f940d1e209f84a45",
+    "diff_sha256": "6d9af02045db71c303f0a1f246226508139e0d514fff78df19b2d8203179e446",
+    "paths": [
+      "docs/playbook/works/audit-2026-12-14/decisions.md",
+      "odd/review-results/audit-2026-12-14/3777d6b92efd-1.sweep.json",
+      "odd/review-results/audit-2026-12-14/3777d6b92efd-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 3777d6b92efdf67f8607e987b5cca58a404a8c26 2d2286fbc1388d5ec7682999f940d1e209f84a45",
+        "result": "pass",
+        "output": "exit 0; 3 paths, all in allowed dirs: docs/playbook/works/audit-2026-12-14/decisions.md, odd/review-results/audit-2026-12-14/3777d6b92efd-1.sweep.json, odd/review-results/audit-2026-12-14/3777d6b92efd-2.json"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 2d2286fbc1388d5ec7682999f940d1e209f84a45 -s --format=%B",
+        "result": "pass",
+        "output": "exit 0; subject 'docs: record the limits of the permission rules'; last non-empty line is 'Risk: none'; no Co-Authored-By or AI attribution in the message"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "printed 'check-wiki passed: 139 decisions'; exit 0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff 3777d6b92efdf67f8607e987b5cca58a404a8c26 2d2286fbc1388d5ec7682999f940d1e209f84a45 -- docs/",
+        "result": "pass",
+        "output": "exit 0; prose-only edits to 2 table rows in docs/playbook/works/audit-2026-12-14/decisions.md. Row audit-2026-12-14-12 adds `cargo test *` to the allow list it records. Row audit-2026-12-14-14 adds the limits the second review found (Proposed by Claude): combined push flags with f not first, the rm spellings -f -r / --force --recursive / -rfv / -vrf / -dfr, and `git push * -*f*` asking on ordinary pushes such as --follow-tags. The ids, dates, status and quote columns are unchanged, and no rows were added or removed."
+      }
+    ]
+  }
+}
