@@ -279,6 +279,9 @@ pub struct SampleQuery {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ColumnDescription {
+    /// The column's object id, for the GUI's edit link; not in the JSON.
+    #[serde(skip)]
+    pub id: i64,
     pub name: String,
     pub data_type: String,
     pub nullable: bool,
@@ -1283,6 +1286,7 @@ impl Store {
                 primary_key.push((pos, name.clone()));
             }
             columns.push(ColumnDescription {
+                id,
                 description: self.current_description(id)?.map(|d| d.text),
                 name,
                 data_type: data_type.unwrap_or_default(),

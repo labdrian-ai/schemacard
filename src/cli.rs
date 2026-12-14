@@ -1152,7 +1152,7 @@ fn resolve_target(store: &Store, target: &Target) -> Result<crate::store::Object
     store.resolve_target(target.source.as_deref(), table, target.column.as_deref())
 }
 
-fn author_or_user(author: Option<String>) -> String {
+pub(crate) fn author_or_user(author: Option<String>) -> String {
     pick_author(author, std::env::var("USER").ok())
 }
 

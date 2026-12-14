@@ -1563,3 +1563,357 @@ async fn a_source_hit_links_the_source_page() {
         "{shipment}"
     );
 }
+
+// ----- describe (U3a) -----
+
+fn form(fields: &[(&str, &str)]) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(fields)
+        .finish()
+}
+
+/// The author `annotate` stores with no `--author`: `$USER`, else "human".
+fn annotate_author() -> String {
+    std::env::var("USER")
+        .ok()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| "human".into())
+}
+
+async fn post_describe(addr: std::net::SocketAddr, body: &str) -> Reply {
+    send(addr, "POST", "/ui/describe", Some(ORIGIN), None, body).await
+}
+
+fn description_of(store: &Arc<Mutex<Store>>, id: i64) -> Option<(String, String)> {
+    let store = store.lock().unwrap();
+    store
+        .current_description(id)
+        .unwrap()
+        .map(|d| (d.text, d.author))
+}
+
+fn column_id(store: &Store, table: &str, column: &str) -> i64 {
+    store
+        .resolve_target(None, Some(table), Some(column))
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn the_table_view_links_an_edit_page_for_the_table_and_each_column() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let total = column_id(&store, "acme:orders", "total_cents");
+    let addr = serve_store(store, None).await;
+    let r = get(addr, &format!("/ui/table?id={orders}"), "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    let table_edit = format!("href=\"/ui/describe?id={orders}\"");
+    let column_edit = format!("href=\"/ui/describe?id={total}\"");
+    assert!(
+        row_with(main, ">description<").contains(&table_edit),
+        "{main}"
+    );
+    assert!(
+        row_with(main, ">total_cents<").contains(&column_edit),
+        "{main}"
+    );
+    // One link per column and one for the table.
+    assert_eq!(main.matches("/ui/describe?id=").count(), 4, "{main}");
+    // A table with no description still offers the link.
+    let customers = table_id(&acme_store(), "acme:customers");
+    let r = get(
+        addr,
+        &format!("/ui/table?id={customers}"),
+        "localhost",
+        None,
+    )
+    .await;
+    assert!(
+        r.body
+            .contains(&format!("href=\"/ui/describe?id={customers}\"")),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn the_edit_page_holds_the_current_description_escaped() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let customers = table_id(&store, "acme:customers");
+    let evil = table_id(&store, &format!("acme:{SCRIPT}"));
+    let total = column_id(&store, "acme:orders", "total_cents");
+    let addr = serve_store(store, None).await;
+
+    let r = get(
+        addr,
+        &format!("/ui/describe?id={orders}"),
+        "localhost",
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert!(r.body.contains("<nav"));
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    assert!(main.contains("acme:main.orders"), "{main}");
+    assert!(main.contains("method=\"post\""), "{main}");
+    assert!(main.contains("action=\"/ui/describe\""), "{main}");
+    assert!(
+        main.contains(&format!(
+            "<input type=\"hidden\" name=\"id\" value=\"{orders}\">"
+        )),
+        "{main}"
+    );
+    assert!(
+        main.contains("name=\"text\"") && main.contains("One purchase by a customer.</textarea>"),
+        "{main}"
+    );
+    assert!(
+        main.contains(&format!("href=\"/ui/table?id={orders}\"")),
+        "{main}"
+    );
+    assert!(!r.body.to_ascii_lowercase().contains("<script"));
+
+    let r = get(addr, &format!("/ui/describe?id={total}"), "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("acme:main.orders.total_cents"));
+    assert!(r.body.contains("Order total in cents.</textarea>"));
+    // The back link goes to the table of the column.
+    assert!(r.body.contains(&format!("href=\"/ui/table?id={orders}\"")));
+
+    // No description yet: an empty textarea.
+    let r = get(
+        addr,
+        &format!("/ui/describe?id={customers}"),
+        "localhost",
+        None,
+    )
+    .await;
+    assert!(r.body.contains("></textarea>"), "{}", r.body);
+
+    // Markup in the text and the name is escaped.
+    let r = get(addr, &format!("/ui/describe?id={evil}"), "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(
+        !r.body.to_ascii_lowercase().contains("<script"),
+        "{}",
+        r.body
+    );
+    assert!(
+        r.body.contains(&format!("{SCRIPT_ESCAPED}</textarea>")),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn a_posted_description_is_stored_as_annotate_stores_it() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let total = column_id(&store, "acme:orders", "total_cents");
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+
+    // What `annotate` would store, on a copy of the same catalog.
+    let mut reference = acme_store();
+    let want_table = "  A purchase <b>by</b> a customer.\n";
+    let want_column = "Total, in cents";
+    reference
+        .set_description(orders, want_table, &annotate_author())
+        .unwrap();
+    reference
+        .set_description(total, want_column, &annotate_author())
+        .unwrap();
+
+    for (id, text, back) in [(orders, want_table, orders), (total, want_column, orders)] {
+        let r = post_describe(addr, &form(&[("id", &id.to_string()), ("text", text)])).await;
+        assert_eq!(r.status, 303, "{id}");
+        assert_eq!(
+            r.header("location"),
+            Some(format!("/ui/table?id={back}").as_str())
+        );
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        assert_security_headers(&r);
+        let want = reference.current_description(id).unwrap().unwrap();
+        assert_eq!(
+            description_of(&shared, id),
+            Some((want.text, want.author.clone())),
+            "{id}"
+        );
+        assert_eq!(want.author, annotate_author());
+    }
+    // The earlier approved text is gone from the table view; the new one is
+    // shown escaped.
+    let r = get(addr, &format!("/ui/table?id={orders}"), "localhost", None).await;
+    assert!(!r.body.contains("One purchase by a customer."));
+    assert!(!r.body.contains("Order total in cents."));
+    assert!(
+        r.body
+            .contains("A purchase &#60;b&#62;by&#60;/b&#62; a customer.")
+    );
+    assert!(r.body.contains("Total, in cents"));
+    assert!(!r.body.contains("<b>by"));
+}
+
+#[tokio::test]
+async fn a_blank_description_is_a_400_with_the_edit_page_and_stores_nothing() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let before = description_of(&shared, orders);
+    assert_eq!(before.as_ref().unwrap().0, "One purchase by a customer.");
+    let id = orders.to_string();
+    for fields in [
+        vec![("id", id.as_str()), ("text", "")],
+        vec![("id", id.as_str()), ("text", " \t ")],
+        vec![("id", id.as_str())],
+    ] {
+        let r = post_describe(addr, &form(&fields)).await;
+        assert_eq!(r.status, 400, "{fields:?}");
+        assert_security_headers(&r);
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        assert!(r.header("content-type").unwrap().starts_with("text/html"));
+        assert!(r.body.contains("<nav"), "{}", r.body);
+        assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+        assert!(
+            r.body.contains("description must not be empty"),
+            "{}",
+            r.body
+        );
+        assert!(r.body.contains("acme:main.orders"), "{}", r.body);
+        assert_eq!(description_of(&shared, orders), before);
+    }
+    // The typed blanks stay in the textarea.
+    let r = post_describe(addr, &form(&[("id", &id), ("text", " \t ")])).await;
+    assert!(r.body.contains("> \t </textarea>"), "{}", r.body);
+    // A repeated text is no text.
+    let body = format!("id={orders}&text=a&text=b");
+    let r = post_describe(addr, &body).await;
+    assert_eq!(r.status, 400);
+    assert!(!r.body.contains("duplicate"), "{}", r.body);
+    assert_eq!(description_of(&shared, orders), before);
+}
+
+#[tokio::test]
+async fn an_unknown_or_undescribable_object_is_a_404_in_the_layout() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let source = store.resolve(Some("acme"), "").unwrap().id;
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let before = description_of(&shared, source);
+    assert!(before.is_some());
+    let source = source.to_string();
+    for id in [
+        "999999",
+        "abc",
+        "",
+        "-1",
+        "99999999999999999999",
+        source.as_str(),
+    ] {
+        let r = get(addr, &format!("/ui/describe?id={id}"), "localhost", None).await;
+        assert_eq!(r.status, 404, "get {id:?}");
+        assert_security_headers(&r);
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        assert!(r.header("content-type").unwrap().starts_with("text/html"));
+        assert!(r.body.contains("<nav"), "{id:?}");
+        let r = post_describe(addr, &form(&[("id", id), ("text", "x")])).await;
+        assert_eq!(r.status, 404, "post {id:?}");
+        assert_security_headers(&r);
+        assert!(r.body.contains("<nav"), "{id:?}");
+    }
+    // No id, or a repeated one: no object, not axum's plain-text rejection.
+    let repeated = format!("/ui/describe?id={orders}&id={orders}");
+    for path in ["/ui/describe", repeated.as_str()] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 404, "{path}");
+        assert!(r.body.contains("<nav"), "{path}");
+        assert!(!r.body.contains("duplicate"), "{path}");
+    }
+    for body in [
+        "text=x".to_string(),
+        format!("id={orders}&id={orders}&text=x"),
+    ] {
+        let r = post_describe(addr, &body).await;
+        assert_eq!(r.status, 404, "{body}");
+        assert!(r.body.contains("<nav"), "{body}");
+        assert!(!r.body.contains("duplicate"), "{body}");
+    }
+    assert_eq!(description_of(&shared, source.parse().unwrap()), before);
+    assert_eq!(
+        description_of(&shared, orders).unwrap().0,
+        "One purchase by a customer."
+    );
+}
+
+#[tokio::test]
+async fn a_description_write_needs_an_allowed_origin_and_a_session() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let before = description_of(&shared, orders);
+    let body = form(&[("id", &orders.to_string()), ("text", "Changed")]);
+    for origin in [None, Some("http://evil.example"), Some("null")] {
+        let r = send(addr, "POST", "/ui/describe", origin, None, &body).await;
+        assert_eq!(r.status, 403, "{origin:?}");
+        assert_security_headers(&r);
+        assert_eq!(description_of(&shared, orders), before);
+    }
+
+    let shared = Arc::new(Mutex::new(acme_store()));
+    let addr = serve_shared(shared.clone(), Some(TOKEN)).await;
+    let r = send(addr, "POST", "/ui/describe", Some(ORIGIN), None, &body).await;
+    assert_eq!(r.status, 401);
+    assert_security_headers(&r);
+    let r = send(addr, "POST", "/ui/describe", None, None, &body).await;
+    assert_eq!(r.status, 403);
+    let r = get(
+        addr,
+        &format!("/ui/describe?id={orders}"),
+        "localhost",
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui/login"));
+    assert_eq!(description_of(&shared, orders), before);
+    // With a session the write goes through.
+    let pair = login(addr).await;
+    let r = send(
+        addr,
+        "POST",
+        "/ui/describe",
+        Some(ORIGIN),
+        Some(&pair),
+        &body,
+    )
+    .await;
+    assert_eq!(r.status, 303);
+    assert_eq!(description_of(&shared, orders).unwrap().0, "Changed");
+}
+
+#[tokio::test]
+async fn a_store_error_on_the_describe_routes_is_a_bare_500() {
+    let store = Arc::new(Mutex::new(acme_store()));
+    let poisoned = store.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().unwrap();
+        panic!("poison the store lock");
+    })
+    .join();
+    let addr = serve_shared(store, None).await;
+    let r = get(addr, "/ui/describe?id=1", "localhost", None).await;
+    assert_eq!(r.status, 500);
+    assert_security_headers(&r);
+    assert!(!r.body.contains("poison"), "{}", r.body);
+    let r = post_describe(addr, "id=1&text=x").await;
+    assert_eq!(r.status, 500);
+    assert!(!r.body.contains("poison"), "{}", r.body);
+}

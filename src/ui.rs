@@ -18,7 +18,7 @@ use axum::{
 
 use serde::Deserialize;
 
-use crate::store::{ForeignKeyView, SourceSummary, Store, TableDescription};
+use crate::store::{ForeignKeyView, ObjectRow, SourceSummary, Store, TableDescription};
 
 const STYLE: &str = include_str!("ui/style.css");
 
@@ -204,6 +204,8 @@ struct ErrorPage {
 #[template(path = "table.html")]
 struct TablePage {
     nav: Nav,
+    /// The table's object id, for its edit link.
+    table_id: i64,
     d: TableDescription,
     properties: Vec<(String, String)>,
     columns: Vec<ColumnView>,
@@ -212,6 +214,7 @@ struct TablePage {
 }
 
 struct ColumnView {
+    id: i64,
     name: String,
     data_type: String,
     nullable: bool,
@@ -269,6 +272,7 @@ fn keys_of(
 
 fn table_page(
     nav: Nav,
+    table_id: i64,
     d: TableDescription,
     (keys_out, keys_in): (Vec<KeyView>, Vec<KeyView>),
 ) -> TablePage {
@@ -276,6 +280,7 @@ fn table_page(
         .columns
         .iter()
         .map(|c| ColumnView {
+            id: c.id,
             name: c.name.clone(),
             data_type: c.data_type.clone(),
             nullable: c.nullable,
@@ -293,6 +298,7 @@ fn table_page(
     TablePage {
         properties: properties_rows(d.properties.as_ref()),
         nav,
+        table_id,
         d,
         columns,
         keys_out,
@@ -453,6 +459,7 @@ pub(crate) fn router(
     Router::new()
         .route("/ui", get(index))
         .route("/ui/table", get(table))
+        .route("/ui/describe", get(describe_page).post(describe))
         .route("/ui/search", get(search))
         .route("/ui/style.css", get(style))
         .route("/ui/login", get(login_page).post(login))
@@ -499,11 +506,14 @@ async fn guard(State(gui): State<Gui>, request: Request, next: Next) -> Response
 }
 
 /// A 303 to a path of the GUI.
-fn see_other(to: &'static str) -> Response {
+fn see_other(to: &str) -> Response {
+    let Ok(location) = HeaderValue::from_str(to) else {
+        return failed();
+    };
     (
         StatusCode::SEE_OTHER,
         [
-            (header::LOCATION, HeaderValue::from_static(to)),
+            (header::LOCATION, location),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
         ],
     )
@@ -612,6 +622,10 @@ enum Page {
     Missing(ErrorPage),
     /// The results, or the `search` error as a 400 with the full layout.
     Search(Box<SearchPage>),
+    /// The edit form, or as a 400 the same form with the store's error.
+    Describe(Box<DescribePage>),
+    /// A 303 to a path of the GUI.
+    Redirect(String),
 }
 
 impl Page {
@@ -623,6 +637,9 @@ impl Page {
             Page::Missing(p) => html(StatusCode::NOT_FOUND, &p),
             Page::Search(p) if p.error.is_some() => html(StatusCode::BAD_REQUEST, &*p),
             Page::Search(p) => html(StatusCode::OK, &*p),
+            Page::Describe(p) if p.error.is_some() => html(StatusCode::BAD_REQUEST, &*p),
+            Page::Describe(p) => html(StatusCode::OK, &*p),
+            Page::Redirect(to) => see_other(&to),
         }
     }
 }
@@ -653,6 +670,15 @@ impl Gui {
     /// `.await`. A store error gives a bare 500.
     fn read(&self, load: impl FnOnce(&Store) -> Result<Page>) -> Response {
         let page = crate::sync::lock(&self.store).and_then(|store| load(&store));
+        match page {
+            Ok(page) => page.respond(),
+            Err(_) => failed(),
+        }
+    }
+
+    /// Like `read`, for a write: the lock is gone before any render too.
+    fn write(&self, change: impl FnOnce(&mut Store) -> Result<Page>) -> Response {
+        let page = crate::sync::lock(&self.store).and_then(|mut store| change(&mut store));
         match page {
             Ok(page) => page.respond(),
             Err(_) => failed(),
@@ -751,7 +777,7 @@ async fn table(
         let d = store.describe_table(&object)?;
         let keys = keys_of(store, &d, object.source_id)?;
         let nav = build_nav(store, gui.token.is_some(), Some(&d.source))?;
-        Ok(Page::Table(Box::new(table_page(nav, d, keys))))
+        Ok(Page::Table(Box::new(table_page(nav, object.id, d, keys))))
     })
 }
 
@@ -839,6 +865,110 @@ async fn search(
             hits,
             error,
         })))
+    })
+}
+
+#[derive(Template)]
+#[template(path = "describe.html")]
+struct DescribePage {
+    nav: Nav,
+    id: i64,
+    reference: String,
+    /// The approved description, or what was typed when the save failed.
+    text: String,
+    /// The table view to go back to.
+    back: String,
+    error: Option<String>,
+}
+
+/// The object an edit form is for, a table, a view or a column, and the id of
+/// the table to go back to. `None` for an id that is no number, no object, or
+/// an object of another kind (a source).
+fn describable(store: &Store, id: Option<&str>) -> Result<Option<(ObjectRow, i64)>> {
+    let Some(Ok(id)) = id.map(str::parse::<i64>) else {
+        return Ok(None);
+    };
+    let object = match store.object_by_id(id) {
+        Ok(object) => object,
+        Err(e) if is_store_error(&e) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let table = if object.is_table() {
+        Some(object.id)
+    } else if object.kind == "column" {
+        store.table_id(object.source_id, &object.schema, &object.table)?
+    } else {
+        None
+    };
+    Ok(table.map(|table| (object, table)))
+}
+
+fn describe_form(
+    gui: &Gui,
+    store: &Store,
+    (object, table): (ObjectRow, i64),
+    text: String,
+    error: Option<String>,
+) -> Result<Page> {
+    Ok(Page::Describe(Box::new(DescribePage {
+        nav: build_nav(store, gui.token.is_some(), Some(&object.source))?,
+        id: object.id,
+        reference: object.reference(),
+        text,
+        back: table_href(table),
+        error,
+    })))
+}
+
+/// The value of a form field that appears exactly once; a missing or
+/// repeated field is none.
+fn form_field(body: &[u8], name: &str) -> Option<String> {
+    let mut found = url::form_urlencoded::parse(body).filter(|(n, _)| n == name);
+    let (_, value) = found.next()?;
+    found.next().is_none().then(|| value.into_owned())
+}
+
+#[derive(Deserialize, Default)]
+struct IdQuery {
+    id: Option<String>,
+}
+
+async fn describe_page(
+    State(gui): State<Gui>,
+    query: Result<Query<IdQuery>, QueryRejection>,
+) -> Response {
+    let id = query_or_none(query).id;
+    gui.read(|store| {
+        let Some(target) = describable(store, id.as_deref())? else {
+            return gui.missing(store, no_such_object(id.as_deref()));
+        };
+        let text = store
+            .current_description(target.0.id)?
+            .map(|d| d.text)
+            .unwrap_or_default();
+        describe_form(&gui, store, target, text, None)
+    })
+}
+
+fn no_such_object(id: Option<&str>) -> String {
+    format!("no table or column with id {:?}", id.unwrap_or_default())
+}
+
+/// Saves a description as `annotate` does, by `$USER` of this process. A
+/// blank text shows the form again with the store's error and the typed text.
+async fn describe(State(gui): State<Gui>, body: Bytes) -> Response {
+    let id = form_field(&body, "id");
+    let text = form_field(&body, "text").unwrap_or_default();
+    gui.write(|store| {
+        let Some(target) = describable(store, id.as_deref())? else {
+            return gui.missing(store, no_such_object(id.as_deref()));
+        };
+        let author = crate::cli::author_or_user(None);
+        match store.set_description(target.0.id, &text, &author) {
+            Ok(_) => Ok(Page::Redirect(table_href(target.1))),
+            Err(e) if is_store_error(&e) => Err(e),
+            Err(e) => describe_form(&gui, store, target, text, Some(e.to_string())),
+        }
     })
 }
 

@@ -17,7 +17,9 @@
         <tr><th>{{ key }}</th><td>{{ value }}</td></tr>
 {% endfor %}
 {% if let Some(text) = d.description %}
-        <tr><th>description</th><td class="text">{{ text.text }}<br><span class="dim">{{ text.author }}, {{ text.updated_at }}</span></td></tr>
+        <tr><th>description</th><td class="text">{{ text.text }}<br><span class="dim">{{ text.author }}, {{ text.updated_at }}</span> <a href="/ui/describe?id={{ table_id }}">edit</a></td></tr>
+{% else %}
+        <tr><th>description</th><td class="text"><span class="dim">-</span> <a href="/ui/describe?id={{ table_id }}">edit</a></td></tr>
 {% endif %}
 {% if !d.primary_key.is_empty() %}
         <tr><th>primary key</th><td>{{ d.primary_key.join(", ") }}</td></tr>
@@ -35,7 +37,7 @@
           <td>{% if c.nullable %}yes{% else %}<span class="dim">no</span>{% endif %}</td>
           <td>{% if let Some(v) = c.default %}{{ v }}{% else %}<span class="dim">-</span>{% endif %}</td>
           <td>{% if c.primary_key %}pk{% else %}<span class="dim">-</span>{% endif %}</td>
-          <td class="text">{% if let Some(text) = c.description %}{{ text }}{% else %}<span class="dim">-</span>{% endif %}{% if !c.properties.is_empty() %}<br><span class="dim">{{ c.properties }}</span>{% endif %}</td>
+          <td class="text">{% if let Some(text) = c.description %}{{ text }}{% else %}<span class="dim">-</span>{% endif %}{% if !c.properties.is_empty() %}<br><span class="dim">{{ c.properties }}</span>{% endif %} <a href="/ui/describe?id={{ c.id }}">edit</a></td>
         </tr>
 {% endfor %}
       </tbody>
