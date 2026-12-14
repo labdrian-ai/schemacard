@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "acc8450ec72b0c718b9b3d3c9c1b1e335e13ddc1",
+    "head": "0df0192375a9144feb6d4d61a45da4a639f6bd62",
+    "diff_sha256": "d77910f3acf57eee90396b265a3c5c1d99780c77a2989e814ccb2544bbc76f32",
+    "paths": [
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "acc8450ec72b0c718b9b3d3c9c1b1e335e13ddc1",
+      "head": "0df0192375a9144feb6d4d61a45da4a639f6bd62",
+      "diff_sha256": "d77910f3acf57eee90396b265a3c5c1d99780c77a2989e814ccb2544bbc76f32"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/593362891459/scratchpad/u1b-test.diff: one hunk adds the_gui_boundary_is_the_ui_path_prefix to tests/ui.rs (lines 476-501 at head).",
+      "Read /home/labdrian/schemacard-worktrees/review-0df0192375a9/src/ui.rs lines 60-324. is_ui_path (75-77) is path == \"/ui\" || starts_with(\"/ui/\"). In guard (198-220), non-GET/HEAD requests without an allowed Origin get 403; with a token, paths other than /ui/login and /ui/style.css with no session get 303 on reads and 401 on writes. The Host and security-headers layer (183-194) wraps the router's fallback.",
+      "Read /home/labdrian/schemacard-worktrees/review-0df0192375a9/src/mcp.rs lines 900-999. The bearer layer (967-990) skips is_ui_path paths and returns 401 when the bearer is missing or wrong. It exists only when a token is set.",
+      "Read the tests/ui.rs helpers (1-200: serve, get, send, exchange, assert_security_headers, TOKEN, ORIGIN with Host localhost:8080 and default loopback hosts) and the neighbouring tests at 440-510.",
+      "Traced every assertion by hand at head. With a token: POST /ui/anything and /ui/a/b with no Origin give 403 from the guard, and the 403 carries the security headers from the outer Host layer. With ORIGIN and no session they give 401 from the guard. GET /uix and /ui-x with the right bearer pass the bearer layer, the guard skips them, and the fallback gives 404. With no bearer the bearer layer gives 401. With no token: POST /uix and /ui-x with no Origin give 404, and POST /ui/anything gives 403. All match the code.",
+      "Checked by hand that the test would fail if the bypass were widened. If is_ui_path became starts_with(\"/ui\"), GET /uix with the bearer would give 303, not 404 (line 491); without the bearer it would give 303, not 401 (line 492); and the Origin-less POST /uix with no token would give 403, not 404 (line 497). If only the guard's check were widened, lines 491 and 497 fail. If only the bearer layer's bypass were widened, line 492 gets 404, not 401. If the guard checked only known routes, line 482 gets 404, not 403. If the bearer bypass were narrowed to known GUI routes, line 482 gets 401, not 403.",
+      "Not run: cargo test, cargo fmt --check, cargo clippy. No command was run; this review only read the code and traced the assertions by hand."
+    ]
+  }
+}

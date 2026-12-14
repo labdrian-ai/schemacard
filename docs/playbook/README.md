@@ -9,7 +9,7 @@ Last audit: 2026-12-14, after work pg-partition-locks. Contradictions: 1, 1.
 
 ## Open work
 
-- [web-ui](works/web-ui/spec.md): a browser GUI under `serve --http` for one catalog steward. U1a is done. Next: U1b (login, session cookie, `Origin` check), through the trysm chain.
+- [web-ui](works/web-ui/spec.md): a browser GUI under `serve --http` for one catalog steward. U1a and U1b are done. Next: U2 (browse and read: the sources column, the table view, search), through the trysm chain.
 
 Closed, newest first ([audit-2026-12-14-1](works/audit-2026-12-14/decisions.md)): [pg-partition-locks](works/pg-partition-locks/spec.md) (2026-12-14); [snowflake-source](works/snowflake-source/spec.md), [bigquery-source](works/bigquery-source/spec.md), [duckdb-source](works/duckdb-source/spec.md), [mysql-source](works/mysql-source/spec.md) (2026-12-12); [release-v0-3](works/release-v0-3/spec.md), [s3-source](works/s3-source/spec.md), [schemacard-v0-1](works/schemacard-v0-1/spec.md), [postgres-tls](works/postgres-tls/spec.md), [release-v0-2](works/release-v0-2/spec.md), [fix-broken-pipe](works/fix-broken-pipe/spec.md), [repo-sources](works/repo-sources/spec.md), [forge-apis](works/forge-apis/spec.md), [dbt-import](works/dbt-import/spec.md) (2026-12-11).
 

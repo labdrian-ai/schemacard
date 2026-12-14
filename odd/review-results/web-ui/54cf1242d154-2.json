@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "99177e686dd99804cb44b64b55040ed05c32a8c7",
+    "head": "54cf1242d154e0a53fedbb9bcceceecc2173aa4c",
+    "diff_sha256": "4a8e3490d37f5c9b9189603b2794a1d63b61ed64aa25d9ffbab4f3646b08f628",
+    "paths": [
+      "docs/playbook/works/web-ui/decisions.md",
+      "docs/playbook/works/web-ui/spec.md",
+      "src/mcp.rs",
+      "src/ui.rs",
+      "src/ui/style.css",
+      "templates/base.html",
+      "templates/login.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "99177e686dd99804cb44b64b55040ed05c32a8c7",
+      "head": "54cf1242d154e0a53fedbb9bcceceecc2173aa4c",
+      "diff_sha256": "4a8e3490d37f5c9b9189603b2794a1d63b61ed64aa25d9ffbab4f3646b08f628"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/web-ui/decisions.md",
+        "docs/playbook/works/web-ui/spec.md",
+        "src/mcp.rs",
+        "src/ui.rs",
+        "src/ui/style.css",
+        "templates/base.html",
+        "templates/login.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:171-177",
+        "severity": "WARNING",
+        "claim": "The new `guard` layer sits on the /ui router, and that router's fallback is the fallback of the whole merged app (the router docstring at src/ui.rs:158-163 says so for axum 0.8). So the guard now also runs on unmatched paths outside /ui. With a token set, a request to an unknown path such as GET /nowhere that carries a valid bearer passes the bearer layer (src/mcp.rs:972-984) and then gets a 303 to /ui/login instead of the 404 it got before. A POST to any unknown non-/ui path with no allowed Origin now gets 403 instead of 404, with or without a token. That changes replies outside the GUI, which other clients rely on. No test covers it: tests/ui.rs:308 and :422 only check unknown paths without a bearer, which still get 401. A fix is to let `guard` pass non-/ui paths straight through (`if !is_ui_path(path) { return next.run(request).await }`).",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:155-163 docstring: layers wrap the fallback for paths under /ui or not",
+          "src/ui.rs:193-209 guard has no is_ui_path filter",
+          "src/mcp.rs:962-990 bearer layer lets an authorized non-/ui request reach the merged router"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/ui.rs:121-124",
+        "severity": "SUGGESTION",
+        "claim": "Sessions never expire on the server, and the set has no size limit. Each successful login adds an id that stays live until logout or a restart, and a second login does not end the first. Decision web-ui-12 sends the cookie without Secure over plain HTTP, so a cookie captured off loopback stays valid indefinitely. An idle or absolute timeout would limit that, and so would replacing the presented session on re-login.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:262-282",
+          "src/ui.rs:284-299"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/ui.rs:105-111",
+        "severity": "SUGGESTION",
+        "claim": "`origin_authority(\"http://localhost:\")` (an empty port) appears to be accepted as host localhost with no port. `rsplit_once(':')` gives an empty tail, so the guard that rejects a non-numeric port is skipped, and an entry with no port then matches it. Browsers do not send that form, so this is not a CSRF path. It does contradict the parser's own 'malformed is no authority' contract, and anything_else_is_no_origin has no test for it. This rests on http's Authority accepting 'localhost:'; it was not run.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:106-110"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "tests/ui.rs:688-716",
+        "severity": "SUGGESTION",
+        "claim": "No test sends a write that carries a live session cookie and a foreign or missing Origin, for example POST /ui/logout. The Origin tests only use /ui/login with no session. So a regression that skipped the Origin check for requests that already have a session would pass the whole suite.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/ui.rs:688-760"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/593362891459/scratchpad/u1b.diff (the path named in the prompt)",
+      "Read src/ui.rs:1-340 at head: origin_authority, Gui, guard, login, logout, router layer order (Host check outermost and adds security headers to every reply, including the guard's 403/401/303)",
+      "Read src/mcp.rs:915-1019 at head: token trimmed before it reaches ui::router; bearer layer skips is_ui_path and still guards /mcp and every non-/ui path; constant_time_eq used for both the bearer and the login",
+      "Checked the cookie attributes (Path=/ui; HttpOnly; SameSite=Strict; no Secure, as web-ui-12 decides), the 256-bit random session id, logout removing the id and clearing the cookie with Max-Age=0, and a missing/null/malformed/foreign Origin giving 403 (web-ui-10) against the spec at line 42 and decisions web-ui-2, 9, 10, 11, 12",
+      "Grep of README.md: the GUI login and the TLS-proxy advice are not there yet; spec unit U6 schedules the README, so this is not reported",
+      "Read tests/ui.rs at head for the auth, Origin and fallback tests",
+      "Nothing was compiled or run; every runtime claim is inferential"
+    ]
+  }
+}

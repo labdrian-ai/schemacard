@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "54cf1242d154e0a53fedbb9bcceceecc2173aa4c",
+    "head": "acc8450ec72b0c718b9b3d3c9c1b1e335e13ddc1",
+    "diff_sha256": "e1f4a15c25a07c7de07a1b82a38f7ed2bc3f14dfe2c90a4eea09f829bf333859",
+    "paths": [
+      "src/ui.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "54cf1242d154e0a53fedbb9bcceceecc2173aa4c",
+      "head": "acc8450ec72b0c718b9b3d3c9c1b1e335e13ddc1",
+      "diff_sha256": "e1f4a15c25a07c7de07a1b82a38f7ed2bc3f14dfe2c90a4eea09f829bf333859"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/ui.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "tests/ui.rs:459-474",
+        "severity": "SUGGESTION",
+        "claim": "The new early return in guard (src/ui.rs:201-203) bypasses the Origin and session checks for every path that is_ui_path rejects. No test pins where that boundary sits. Nothing sends a write to an unknown /ui path (for example POST /ui/anything with no Origin should be 403, and with an allowed Origin but no session should be 401 when a token is set). Nothing checks a near-miss prefix such as /uix or /ui-x, which should get 404 with no GUI check. The existing tests cover only GET /ui/other (303) and POST /ui (401 with an allowed Origin). So a later change that widens the bypass, such as testing the path after normalisation or matching on a route list, would not be caught for writes to unknown /ui paths. The current code is correct: is_ui_path at src/ui.rs:75-77 matches '/ui' or '/ui/' prefixes on the raw path, the same path axum routes on.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:198-220",
+          "src/ui.rs:74-77",
+          "tests/ui.rs:207-244"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff at /tmp/claude-1000/s/593362891459/scratchpad/u1b-fix.diff (src/ui.rs and tests/ui.rs hunks).",
+      "Read src/ui.rs:60-320 in the worktree: origin_authority, Gui, router layering, guard, login and logout handlers.",
+      "Read src/mcp.rs:930-1000: the merged app (route_service /mcp, merged ui::router) and the outer bearer layer, which skips is_ui_path paths. This confirms the GUI layers wrap the merged fallback, so the old guard reached /nowhere.",
+      "Read the whole of tests/ui.rs, including the helpers serve, send, get, get_with_cookie and login.",
+      "Read decisions web-ui-9, 10 and 11 and spec rows U1b and U3 in docs/playbook/works/web-ui.",
+      "Old F1 is settled. guard now returns next.run for paths that are not /ui (src/ui.rs:201-203). Known /ui routes and unknown /ui paths (/ui, /ui/...) still go through the Origin-on-write check and the token session check, unchanged. The Host check and the security headers still wrap every path, as the doc comment now says.",
+      "Old F1 test would fail if reverted. With the base guard, GET /nowhere with a bearer and a token gets 303, because there is no session. POST /nowhere with no Origin gets 403, with or without a token. paths_outside_ui_are_not_checked_by_the_gui_guard expects 404 for all three, so it fails at base. This is inferred from the code; the test was not run.",
+      "Old F3 is settled. rest.ends_with(':') returns None before Authority parsing (src/ui.rs:105-108). At base, 'localhost:' reached the port-number check with an empty tail, which skips the check, so it returned Some(host, None). The new unit cases 'http://localhost:' and 'http://[::1]:' would therefore fail if reverted. This is inferred; not run.",
+      "Old F4 is settled. logout_needs_an_allowed_origin_even_with_a_live_session sends a write with a live session cookie and no Origin, then with a foreign Origin. It expects 403 each time and checks that the session stays live. It passes at base by design, because F4 was a missing test, not a code defect. It would fail if the Origin check were removed from guard or moved after the session check.",
+      "The fix opens nothing under /ui. Every route in ui::router is a /ui path, and axum routes on the same raw URI path that guard checks, with no normalisation. Encoded or case-variant paths (/UI, /%75i) match no GUI route and get only a 404.",
+      "No cargo command, test, clippy or fmt was run (reviewer is read-only): not run."
+    ]
+  }
+}
