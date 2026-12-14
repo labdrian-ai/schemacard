@@ -173,6 +173,15 @@ fn object_ref(source: &str, schema: &str, table: &str, column: &str) -> String {
     }
 }
 
+/// One table or view in a source's listing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableEntry {
+    pub schema: String,
+    pub name: String,
+    /// `table` or `view`.
+    pub kind: String,
+}
+
 /// A registered source, with its sealed connection string.
 #[derive(Debug, Clone)]
 pub struct SourceRecord {
@@ -494,6 +503,26 @@ impl Store {
                     columns: r.get(7)?,
                     foreign_keys: r.get(8)?,
                     dropped_objects: r.get(9)?,
+                })
+            },
+        )
+    }
+
+    /// The live (not dropped) tables and views of one source, by schema then
+    /// name. A source that does not exist has none.
+    pub fn live_tables(&self, source: &str) -> Result<Vec<TableEntry>> {
+        collect(
+            &self.conn,
+            "SELECT o.schema_name, o.table_name, o.kind
+             FROM objects o JOIN sources s ON s.id = o.source_id
+             WHERE s.name = ?1 AND o.kind IN ('table', 'view') AND o.dropped_at IS NULL
+             ORDER BY o.schema_name, o.table_name",
+            [source],
+            |r| {
+                Ok(TableEntry {
+                    schema: r.get(0)?,
+                    name: r.get(1)?,
+                    kind: r.get(2)?,
                 })
             },
         )
@@ -1981,6 +2010,50 @@ mod tests {
             .apply_snapshot(id, generation(&store, id), &shop_snapshot())
             .unwrap();
         (store, id)
+    }
+
+    #[test]
+    fn live_tables_lists_one_source_without_dropped_ones() {
+        let (mut store, id) = store_with_shop();
+        let other = store.add_source("other", "sqlite", b"sealed").unwrap();
+        let mut snapshot = Snapshot::default();
+        snapshot.tables.push(table("elsewhere", &["id"]));
+        store
+            .apply_snapshot(other, generation(&store, other), &snapshot)
+            .unwrap();
+        let mut view = table("a_view", &["id"]);
+        view.kind = TableKind::View;
+        view.schema = "aux".into();
+        let mut snapshot = shop_snapshot();
+        snapshot.tables.push(view);
+        store
+            .apply_snapshot(id, generation(&store, id), &snapshot)
+            .unwrap();
+        let entry = |schema: &str, name: &str, kind: &str| TableEntry {
+            schema: schema.into(),
+            name: name.into(),
+            kind: kind.into(),
+        };
+        assert_eq!(
+            store.live_tables("shop").unwrap(),
+            [
+                entry("aux", "a_view", "view"),
+                entry("main", "customers", "table"),
+                entry("main", "orders", "table"),
+            ]
+        );
+        // A table gone from the next sync is dropped, so no longer listed.
+        store
+            .apply_snapshot(id, generation(&store, id), &shop_snapshot())
+            .unwrap();
+        let names: Vec<_> = store
+            .live_tables("shop")
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(names, ["customers", "orders"]);
+        assert!(store.live_tables("nope").unwrap().is_empty());
     }
 
     #[test]
