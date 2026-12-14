@@ -474,6 +474,33 @@ async fn paths_outside_ui_are_not_checked_by_the_gui_guard() {
 }
 
 #[tokio::test]
+async fn the_gui_boundary_is_the_ui_path_prefix() {
+    // A write to an unknown path under /ui is still guarded.
+    let addr = serve(&[], Some(TOKEN)).await;
+    for path in ["/ui/anything", "/ui/a/b"] {
+        let r = send(addr, "POST", path, None, None, "").await;
+        assert_eq!(r.status, 403, "{path}");
+        assert_security_headers(&r);
+        let r = send(addr, "POST", path, Some(ORIGIN), None, "").await;
+        assert_eq!(r.status, 401, "{path}");
+    }
+    // A near-miss prefix is outside the GUI: the bearer guards it, the GUI
+    // guard does not.
+    for path in ["/uix", "/ui-x"] {
+        let r = get(addr, path, "localhost", Some("Bearer s3cret-token")).await;
+        assert_eq!(r.status, 404, "{path}");
+        assert_eq!(get(addr, path, "localhost", None).await.status, 401);
+    }
+    let addr = serve(&[], None).await;
+    for path in ["/uix", "/ui-x"] {
+        let r = send(addr, "POST", path, None, None, "").await;
+        assert_eq!(r.status, 404, "{path}");
+    }
+    let r = send(addr, "POST", "/ui/anything", None, None, "").await;
+    assert_eq!(r.status, 403);
+}
+
+#[tokio::test]
 async fn logout_needs_an_allowed_origin_even_with_a_live_session() {
     let addr = serve(&[], Some(TOKEN)).await;
     let pair = login(addr).await;
