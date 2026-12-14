@@ -12,5 +12,32 @@
         ]
       }
     ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(cargo fmt --check)",
+      "Bash(cargo fmt)",
+      "Bash(cargo clippy --all-targets -- -D warnings)",
+      "Bash(cargo test)",
+      "Bash(cargo test *)",
+      "Bash(python3 .claude/hooks/test_no_multiline_sd.py)"
+    ],
+    "ask": [
+      "Bash(git reset --hard*)",
+      "Bash(git clean *)",
+      "Bash(rm -rf *)",
+      "Bash(rm -fr *)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
+      "Bash(git push *--force*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./secrets/**)",
+      "Edit(./.env)",
+      "Edit(./.env.*)",
+      "Edit(./secrets/**)"
+    ]
   }
 }
