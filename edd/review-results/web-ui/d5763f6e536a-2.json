@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "61c2d81b8af9ef31ec6413741796bc63f8656610",
+    "head": "d5763f6e536ac26ae3848ad3dc0fc0a7a91145d5",
+    "diff_sha256": "51bbf36019b5e09214fd753d0a85396d7cd2328359f69c33459f34b57b23b582",
+    "paths": [
+      "src/store.rs",
+      "src/ui.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "61c2d81b8af9ef31ec6413741796bc63f8656610",
+      "head": "d5763f6e536ac26ae3848ad3dc0fc0a7a91145d5",
+      "diff_sha256": "51bbf36019b5e09214fd753d0a85396d7cd2328359f69c33459f34b57b23b582"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/ui.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store.rs:2078-2109",
+        "severity": "SUGGESTION",
+        "claim": "The new store test runs the other connection's write before the conditional save starts, not during it. So it would still pass if set_description_if_current went back to a deferred `self.conn.transaction()`. Nothing tests the BEGIN IMMEDIATE, which is the part of the F1 fix that keeps another process from writing between the check and the write. The test is a regression test for F1 only in that it does not compile on base, because the method does not exist there. It does not guard the locking behavior that web-ui-24 and the F1 fix depend on.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store.rs:957-959 (transaction_with_behavior(TransactionBehavior::Immediate))",
+          "src/store.rs:2087-2090 (theirs.set_description commits before ours.set_description_if_current is called; no interleaving)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/ui.rs:997-1017",
+        "severity": "SUGGESTION",
+        "claim": "In the Stale branch, the 409 page reads its state twice after the immediate transaction has been dropped. It reads the newer text at line 999, and describe_form reads the hidden version again at src/ui.rs:922. Neither read is in one transaction with the stale decision or with the other read. If another process (CLI annotate) commits between the two reads, the page shows one description's text but carries the id of a later one. A re-save from that page would then replace text the user never saw. The window is narrow, and base already read newer and version separately, so this is not a clear regression.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/ui.rs:999 (newer read after the Stale return)",
+          "src/ui.rs:922 (describe_form reads current_description again for the version)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the whole diff at /tmp/claude-1000/s/177215243700/scratchpad/u3a-fix2.diff (src/store.rs, src/ui.rs, tests/ui.rs)",
+      "Read decisions web-ui-23 and web-ui-24 in docs/playbook/works/web-ui/decisions.md and the prior ledger edd/review-results/web-ui/24855f8cbdd0-2.json (findings F1, F2)",
+      "Read src/store.rs:375-435 (open/init: busy_timeout 5s, WAL mode), src/store.rs:1700-1716 (free current_description on &Connection, used inside the tx), the set_description refactor and the store_description helper: same SQL as base, so set_description and the CLI path behave as before",
+      "Checked set_description_if_current: early returns of Stale and Unchanged drop the tx, which rolls back and writes nothing; the version check comes before the unchanged and blank checks, as in base; non_empty errors are anyhow errors, not rusqlite ones, so they give the 400 form; a BEGIN IMMEDIATE that is still busy after the 5s busy_timeout is a rusqlite error and gives a 500, as base's write did",
+      "Checked expected_version: an empty version is None; a missing one is Some(-1); a malformed or non-canonical one ('+5', '-0', '05', 'x') is Some(-1). Description ids are rowids >= 1, so -1 never matches and is always Stale, and the answer is a 409 through Page::Describe conflict at src/ui.rs:642",
+      "Read src/ui.rs:896-1020 (describable, describe_form, version_string, form_field, describe) and templates/describe.html: 'the description now saved' renders only when newer is Some, so the new F2 assertion that it is absent means something",
+      "Read tests/ui.rs:2049-2087: the F2 case now posts version '5' to the column acme:orders.id, which has no approved description (asserted with version_of == ''), and expects a 409 that stores nothing, as asked",
+      "Nothing was compiled, run or tested: cargo fmt, clippy and test were not run"
+    ]
+  }
+}
