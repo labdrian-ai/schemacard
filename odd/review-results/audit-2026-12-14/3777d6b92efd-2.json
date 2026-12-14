@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "5e85448fa79a3a8098c3e27406fafdbc84bb2d44",
+    "head": "3777d6b92efdf67f8607e987b5cca58a404a8c26",
+    "diff_sha256": "afd858b56e3ff1a7eb653df52544926d9532c324f52074e08dd44d7cc4c79635",
+    "paths": [
+      ".claude/settings.json",
+      "docs/playbook/works/audit-2026-12-14/decisions.md",
+      "odd/review-results/audit-2026-12-14/5e85448fa79a-1.sweep.json",
+      "odd/review-results/audit-2026-12-14/5e85448fa79a-2.json"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "5e85448fa79a3a8098c3e27406fafdbc84bb2d44",
+      "head": "3777d6b92efdf67f8607e987b5cca58a404a8c26",
+      "diff_sha256": "afd858b56e3ff1a7eb653df52544926d9532c324f52074e08dd44d7cc4c79635"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".claude/settings.json",
+        "docs/playbook/works/audit-2026-12-14/decisions.md",
+        "odd/review-results/audit-2026-12-14/5e85448fa79a-1.sweep.json",
+        "odd/review-results/audit-2026-12-14/5e85448fa79a-2.json"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".claude/settings.json:39",
+        "severity": "WARNING",
+        "claim": "The new rule 'Bash(git push * -*f*)' does not catch 'git push -uf origin main', which is the combined-flag example the first review gave (F3) and the form decisions.md:18 lists as missed and then covered. After the literal 'git push ' prefix, the pattern needs a space followed by '-' later in the command. In 'git push -uf origin main' the only '-' comes straight after the prefix's own space, so neither this rule nor 'git push -f*' matches. The same applies to 'git push -vf' and any other combined flag where f is not first and the flag is the first argument. A rule such as 'Bash(git push -*f*)' would close the gap.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "perm2.diff:26 adds \"Bash(git push * -*f*)\"",
+          "perm2.diff:43 (decisions row 14 lists `git push -uf` among the missed forms the added rules address)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": ".claude/settings.json:39",
+        "severity": "SUGGESTION",
+        "claim": "'Bash(git push * -*f*)' is wider than force pushes. It matches any push that has a later argument starting with '-' and any 'f' anywhere after it. Examples are 'git push origin -u feature/x', 'git push origin main --follow-tags' and 'git push origin --set-upstream fix'. Those ordinary pushes now get an ask prompt. None of the listed routine commands (cargo fmt/clippy/test, git status/diff/log/add/commit, rg, fd, eza, jq, gh run, trysm review) match any new ask rule, so the over-prompting only affects git push.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "perm2.diff:26"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".claude/settings.json:36",
+        "severity": "SUGGESTION",
+        "claim": "Several recursive-delete spellings still match no ask rule, because each rule is a literal prefix: 'rm -f -r x', 'rm --force --recursive x', 'rm -rfv x', 'rm -vrf x' and 'rm -dfr x'. 'rm -r -f' is now covered through 'rm -r *'. decisions.md:18 records the ask rules as 'a guard, not a parser of shell', so this is a remaining limit, not a broken promise.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "perm2.diff:19-23"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "docs/playbook/works/audit-2026-12-14/decisions.md:16",
+        "severity": "SUGGESTION",
+        "claim": "Row 12 quotes the owner's answer 'Add all six (Recommended)' for allow rules but names only five of them. 'Bash(cargo test *)', the sixth rule added in the earlier commit, is left out. Row 17 then says it 'Replaces part of audit-2026-12-14-12' and that 'it is removed', yet row 12 never records it as added. The history does not read consistently.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "perm2.diff:41",
+          "perm2.diff:42"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read /tmp/claude-1000/s/914317078460/scratchpad/perm2.diff in full (4 files).",
+      "Read /home/labdrian/schemacard-worktrees/review-3777d6b92efd/.claude/settings.json in full (53 lines). Read by eye, the JSON is well-formed: braces and brackets balance, commas are correct and none trail. No parser was run.",
+      "Hook block (settings.json:2-15) is not touched by the diff.",
+      "The allow list now has 5 exact rules and no wildcard. 'Bash(cargo test *)' is gone and 'Bash(cargo test)' remains.",
+      "The 11 added ask rules (settings.json:32-42) are exactly the 11 the owner chose, and decisions.md:18 lists the same 11.",
+      "The deny list is unchanged. decisions.md:18 records F5 as a limit.",
+      "Grep located the new decision rows at decisions.md:16-18.",
+      "The odd/review-results record files are tooling output. They were listed only, and their content was not reviewed, as instructed.",
+      "Nothing was run. JSON validation, fmt, clippy and tests were not run."
+    ]
+  }
+}
