@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "34aa8e06ba327d0750b09f3f781b5a55adb29917",
+    "head": "a0ea50aa2554c7a1c55604d2dbf252fd32d22ee5",
+    "diff_sha256": "2f96030b591cef05ee9af8332408933d4d6c9cbf7141f99f7c86872e817cefdb",
+    "paths": [
+      "src/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "34aa8e06ba327d0750b09f3f781b5a55adb29917",
+      "head": "a0ea50aa2554c7a1c55604d2dbf252fd32d22ee5",
+      "diff_sha256": "2f96030b591cef05ee9af8332408933d4d6c9cbf7141f99f7c86872e817cefdb"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:1240-1304",
+        "severity": "SUGGESTION",
+        "claim": "The new test calls conflict_page directly, so it guards that function but not the wiring. If the Stale arm of describe (src/ui.rs:1010) went back to building the page inline, or called describe_form, which reads current_description at src/ui.rs:922, this test would still pass. It also never covers found=None (version empty, no newer text) and never checks the 409 message or status. The fix's stated aim (a unit test fails if that function read the description again) is met. Protection of the handler path relies on other tests, and this review did not check them.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:1010",
+          "src/ui.rs:922",
+          "src/ui.rs:1240-1304"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the whole diff at /tmp/claude-1000/s/177215243700/scratchpad/u3a-fix4.diff (one path, src/ui.rs)",
+      "Read src/ui.rs:880-1079 at head: describable, describe_form (reads current_description), describe_form_at (reads no description; build_nav only), version_string, describe_page (GET, unchanged), describe handler, and the new conflict_page. The body of conflict_page is a verbatim move of the old Stale arm: same version_string(found), newer = found text, same message string, conflict=true. The Saved/Unchanged and Err arms, the 400 path and the order of checks are unchanged.",
+      "Read templates/describe.html: the hidden input renders as name=\"version\" value=\"{{ version }}\" and newer renders inside <q>. So the test's positive assertions (found text, version y) and negative assertions (stored text, version x) match the real markup. value=\"{x}\" cannot be a substring of value=\"{y}\" because of the closing quote.",
+      "Checked the test's reasoning. A re-read through the store parameter would give X's text or version, and the negative assertions would fail. A re-read through gui.store (a separate empty in-memory store) would give no description, and the positive assertions would fail. So the test detects a second read either way.",
+      "Checked that the APIs the test uses exist at head: Store::open_in_memory, add_source, apply_snapshot, table_id, and set_description (returns i64) in src/store.rs; the pub fields of Description (src/store.rs:255-261); the fields of Gui (src/ui.rs:402-409), which are reachable from the child tests module.",
+      "Not run: cargo build, cargo test, cargo clippy, cargo fmt (reviewer role runs nothing). Not checked: that the new test fails at base (base has no conflict_page)."
+    ]
+  }
+}
