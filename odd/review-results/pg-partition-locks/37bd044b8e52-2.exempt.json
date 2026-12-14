@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "ff3f00497106f674aba7c0d607624396c1ca5dc4",
+    "head": "37bd044b8e52b482a95f2510ca5f9941a27cfd98",
+    "diff_sha256": "ebe29dc68d0597650c1cba9423353d642b6ca6a2780be27a5d6c7dad0ce56c02",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/works/pg-partition-locks/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only ff3f00497106f674aba7c0d607624396c1ca5dc4 37bd044b8e52b482a95f2510ca5f9941a27cfd98",
+        "result": "pass",
+        "output": "Lists 3 paths, all under docs/playbook/: docs/playbook/README.md, docs/playbook/product.md, docs/playbook/works/pg-partition-locks/spec.md"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 37bd044b8e52b482a95f2510ca5f9941a27cfd98 -s --format=%B",
+        "result": "pass",
+        "output": "Subject 'docs: close the pg-partition-locks work'; body says CI is green on ff3f004 (run 49187067496); last non-empty line is 'Risk: none'; no Co-Authored-By line and no AI attribution"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "Printed 'check-wiki passed: 125 decisions'; exit=0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff ff3f00497106f674aba7c0d607624396c1ca5dc4 37bd044b8e52b482a95f2510ca5f9941a27cfd98",
+        "result": "pass",
+        "output": "Prose only, Markdown edits in 3 files. README.md: Open work changes to 'None.' and pg-partition-locks goes first in the Closed list (2026-12-14). product.md: adds one bullet saying a PostgreSQL sync holds no lock on the source's tables (partitions found through pg_inherits, not pg_partition_tree), citing pg-partition-locks-1. spec.md: Status line adds 'closed 2026-12-14, CI green on ff3f004 (run 49187067496)'. No code, config or test files changed."
+      }
+    ]
+  }
+}
