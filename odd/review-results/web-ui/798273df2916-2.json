@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "56a0c19eb6fec3d82c9ec107d43d94fc3b1b4cd8",
+    "head": "798273df29167dea51b023cb17a1e93faaa96e84",
+    "diff_sha256": "4421e2b8bd94190374bd54392cbc30f785c9ab69c14cc31165c8161dd37a5a92",
+    "paths": [
+      "src/ui.rs",
+      "templates/base.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "56a0c19eb6fec3d82c9ec107d43d94fc3b1b4cd8",
+      "head": "798273df29167dea51b023cb17a1e93faaa96e84",
+      "diff_sha256": "4421e2b8bd94190374bd54392cbc30f785c9ab69c14cc31165c8161dd37a5a92"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/ui.rs",
+        "templates/base.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:797-808",
+        "severity": "WARNING",
+        "claim": "The hidden source field is set from the requested source name before anyone checks that the source exists. On a results page that shows the 'no source named X' error, the top search field still carries source=X. Every new search from that field then shows the same error, and the user can leave the filter only through the left column. web-ui-19 asks for the filter to be kept while a results page is filtered. This page shows no results, so carrying the unknown name keeps the user stuck. No test covers this case.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:808 nav.source_filter = source.clone() runs before search_marked at line 809, whose 'no source named' failure (store.rs:1191-1195) becomes the page error at ui.rs:824",
+          "templates/base.html (+) {% if let Some(name) = nav.source_filter %} hidden input, with no condition on error"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/ui.rs:152-172",
+        "severity": "SUGGESTION",
+        "claim": "No test checks that the new hidden source value is escaped. The tests only use the plain name 'acme'. Askama's default HTML escaping covers it, as it does for the q field, which is tested at tests/ui.rs:1347-1360. An unknown source name sent in the URL reaches this attribute (see F1), so a test like the q one, with a quote and angle brackets in source=, would guard it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "templates/base.html (+) value=\"{{ name }}\"",
+          "tests/ui.rs:1360 escapes only the q value"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "tests/ui.rs:99-131",
+        "severity": "SUGGESTION",
+        "claim": "The test a_search_hit_links_its_own_table_whatever_the_dots_and_blanks checks hit_href for 'table', 'view' and 'column', and this diff does not change those branches. It most likely passes at base 56a0c19, so it does not fail when a fix in this diff is reverted. It is valid only as a coverage test asked for by an earlier finding. The project rule says a regression test must fail at base. I could not confirm against the deed57c findings file, which lies outside the worktree, and I did not run the test at base.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/ui.rs:772 and 778-784 are context lines in the diff, not changed lines"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/745684454749/scratchpad/u2b-fix.diff",
+      "web-ui-18 and web-ui-19 in docs/playbook/works/web-ui/decisions.md (worktree)",
+      "src/ui.rs Nav and build_nav (lines 29-111), index, table and search handlers, hit_href, is_store_error (660-833)",
+      "src/store.rs search_marked (1182-1232): the store already trimmed the source at base, so base sent the untrimmed name only to the left column and the caption. object_by_id (1409); the 'database' object kind and its reference (56, 440, 1569)",
+      "templates/search.html: the caption uses the trimmed source. templates/base.html: hidden input with autoescape and no |safe",
+      "tests/ui.rs: helpers row_with, nav_of, awkward_store; existing escaping tests at 885-951 and 1347-1360",
+      "Without the fix the new tests should fail at base: the trim test (base left column and caption used ' acme '), the hidden-field test (no hidden input at base) and the source-hit test (base returned no link for kind 'database'). This is inferred from code reading only; nothing was run",
+      "Did not read odd/review-results/web-ui/deed57c84167-2.json: it is in the main checkout, outside the allowed worktree path, so the F1/F2/F3 texts were checked against web-ui-19 and the diff only"
+    ]
+  }
+}

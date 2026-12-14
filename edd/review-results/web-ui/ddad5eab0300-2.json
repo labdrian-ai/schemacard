@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "abd46e7a5761be211a7cbc04a407cd57481fe491",
+    "head": "ddad5eab0300e80df24ced565632f6df9d9d1d08",
+    "diff_sha256": "7773391a5f5f7987372f7570284b6d00c79b6518d487a3ab959f6ae5212f8f00",
+    "paths": [
+      "src/ui.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "abd46e7a5761be211a7cbc04a407cd57481fe491",
+      "head": "ddad5eab0300e80df24ced565632f6df9d9d1d08",
+      "diff_sha256": "7773391a5f5f7987372f7570284b6d00c79b6518d487a3ab959f6ae5212f8f00"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/ui.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:828-832",
+        "severity": "SUGGESTION",
+        "claim": "The new store lookup `store.source(name)?` in the non-store Err arm propagates a rusqlite error, so a store failure there still fails the page, which matches the rule that a store error fails the page. No test exercises this new failure path, though. A later change to `?`-less handling (for example `.ok()`) would turn a store failure into a silently dropped filter, and no test would catch it. This lookup also repeats the existence check that search_marked already ran (store.rs:1191-1195), so a request with a known source and no word queries `sources` twice.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:829",
+          "src/store.rs:464-481",
+          "src/store.rs:1190-1198",
+          "src/ui.rs:672-674"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/ui.rs:1479",
+        "severity": "SUGGESTION",
+        "claim": "The test name `the_search_field_keeps_the_source_filter_only_on_a_filtered_results_page` (unchanged) now contradicts web-ui-20: a known source is also kept on an error page, as the new test at tests/ui.rs:1511 checks. Its assertions still hold, but the name now states the amended web-ui-19 rule.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "tests/ui.rs:1479-1498",
+          "docs/playbook/works/web-ui/decisions.md:24"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/745684454749/scratchpad/u2b-fix3.diff (src/ui.rs Err arm; new test a_known_source_error_page_keeps_the_source_filter).",
+      "Read src/ui.rs:760-843 (search handler, hit_href) at head: the Ok arm sets nav.source_filter, the store-error arm still returns Err(e) before the new arm, and the new arm sets the filter only when store.source(trimmed name) is Some.",
+      "Read src/store.rs:464-481 (Store::source: rusqlite query_row().optional(), so a store fault surfaces as a rusqlite::Error, which is_store_error matches) and src/store.rs:1182-1198 (search_marked trims the same way and checks the source before the word, so 'no source named X' and the new existence check agree; a known source plus no word gives the 'give at least one word' error).",
+      "Read templates/base.html:13-17: the hidden source input renders only when nav.source_filter is Some, and askama escapes the value.",
+      "Read decisions.md web-ui-19 and web-ui-20 rows (web-ui-18 matched only as a long line): the change implements web-ui-20 (keep the filter when the source exists, drop it when unknown, store error fails the page).",
+      "Read tests/ui.rs:1459-1523: the existing tests for a trimmed filter, results-page-only and unknown-source error page still hold with the change (the unknown source fails store.source, so there is no hidden field; q=orders&source=%20 trims to None).",
+      "Fails-without-fix (project rule): NOT RUN. By reading only: at base the Err arm never set nav.source_filter, so the hidden input is missing on all three test paths and the `contains(hidden)` assertion would fail. The test was not executed against base or head.",
+      "cargo fmt, clippy and test: not run (reviewer does not run commands)."
+    ]
+  }
+}

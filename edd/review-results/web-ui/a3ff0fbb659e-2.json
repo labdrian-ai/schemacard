@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "798273df29167dea51b023cb17a1e93faaa96e84",
+    "head": "a3ff0fbb659e1687e72032dc7822ba73813f337e",
+    "diff_sha256": "cf5af4284688ff0f511abbce09c2069cd4ae2c25a809630369346f6ab69d3e90",
+    "paths": [
+      "src/ui.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "798273df29167dea51b023cb17a1e93faaa96e84",
+      "head": "a3ff0fbb659e1687e72032dc7822ba73813f337e",
+      "diff_sha256": "cf5af4284688ff0f511abbce09c2069cd4ae2c25a809630369346f6ab69d3e90"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/ui.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:806-826",
+        "severity": "SUGGESTION",
+        "claim": "The hidden source field is now set only when search_marked returns Ok. A search can also fail with a valid source when the query has no word or number: store.rs:1196-1197 says 'give at least one word or number to search for'. That happens when someone on a filtered results page submits an empty query or one made only of punctuation, e.g. q=!!&source=acme. Before this change that error page kept source=acme. Now it drops the filter without telling the user, and the next search on that page looks through every source. The left nav is still built with source.as_deref() (line 806), so the acme source still shows as open. web-ui-19 says only 'while a results page has a source filter', and an error page shows no 'N hits in X' caption (search.html:5-11), so the wording does not plainly conflict. Still, the decision's aim is that 'a new search stays in that source', and this change drops that for a valid source. No test pins this case either way. A narrower fix is to keep the filter whenever the named source exists (store.source(name) is Some) and drop it only on the unknown-source error. The other choice is to record in web-ui-19 that any error page drops the filter and add a test for q=&source=acme.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff: src/ui.rs hunk removes `nav.source_filter = source.clone();` before search_marked and adds it inside the Ok arm only",
+          "src/store.rs:1191-1198 (two non-store errors: unknown source, then empty/no-word query checked after the source exists)",
+          "templates/base.html:15-17 renders the hidden field only from nav.source_filter",
+          "docs/playbook/works/web-ui/decisions.md:23 (web-ui-19 wording)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/ui.rs:1509-1526",
+        "severity": "SUGGESTION",
+        "claim": "The markup test is a guard test, as declared. Because of this change it checks only that the error message is escaped (search.html:8). It never reaches the escaping of the hidden source field value (base.html:16). That field now renders only after a successful search, and a source name that succeeds must match the name rule (store.rs:1782: letters, digits, '_' or '-', at most 64). So a name with markup cannot reach that attribute today. This is fine as long as nobody reads the test as covering the attribute. Its expected text 'a&#34;&#60;b&#62;&#38;c' also depends on the escaper's exact entity forms: an escaper that writes &lt;/&quot; would fail the test even though the output is safe. Not run, so I did not confirm which escaper version is in use.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/ui.rs:1509-1526",
+          "templates/base.html:15-17",
+          "src/store.rs:1782"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/745684454749/scratchpad/u2b-fix2.diff",
+      "src/ui.rs:789-834, the search handler at head; source_filter is set only in the Ok arm and still passed to build_nav for the side nav",
+      "src/ui.rs:35-38 and 105-110, Nav.source_filter defaults to None",
+      "templates/base.html:12-18 (hidden field) and templates/search.html (the error branch has no 'in X' caption)",
+      "src/store.rs:1182-1229 search_marked: the unknown-source error comes before the no-word error; both are plain bail!, not store errors",
+      "tests/ui.rs:1478-1526: on base, nav.source_filter was Some(\"nosuch\") before the match, so the hidden field rendered name=\"source\" and the new test an_unknown_source_error_page_carries_no_source_filter would fail its second assertion there (worked out from the code, not run). It passes in principle at head because no other template writes name=\"source\".",
+      "decisions.md web-ui-18/19: the F1 fix matches 'while a results page has a source filter'",
+      "Lens risk-line (Risk: 2): the change touches HTML output built from untrusted query input, which fits the declared risk item. I did not read the commit trailer itself because git was not run. No commands were run, and no tests were run."
+    ]
+  }
+}

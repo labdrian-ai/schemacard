@@ -54,7 +54,7 @@ Terminal-like ([web-ui-5](decisions.md)): monospace stack everywhere, dark by de
 | U1a | `/ui` in the `serve` router, security headers (CSP without scripts), the base layout and the embedded CSS; with no token on loopback `/ui` opens directly ([web-ui-8](decisions.md)) | The header tests; `/ui` opens with no token on loopback; `/mcp` behaves as before | 2,3 | Done (2b8d8ef..7f2c757) |
 | U1b | Login form, session cookie, logout, `Origin` check on writes ([web-ui-8](decisions.md), [web-ui-10..12](decisions.md)) | The auth tests above | 2,3 | Done (54cf124..0df0192) |
 | U2a | Browse and read: the sources, schemas and tables column and the table view ([web-ui-14](decisions.md)) | Escaping tests; the column and the table view render from a sample store | 2 | Done (15189c4..607bebf) |
-| U2b | Search: the top search field and its results page ([web-ui-14](decisions.md)) | Escaping tests; results render from a sample store | 2 | Pending |
+| U2b | Search: the top search field and its results page ([web-ui-14](decisions.md), [web-ui-18..20](decisions.md)) | Escaping tests; results render from a sample store | 2 | Done (deed57c..ddad5ea) |
 | U3 | Edit table and column descriptions; add notes | Writes match `annotate` and `note`; `Origin` refused | 1,2 | Pending |
 | U4 | The review queue: descriptions, links `L<id>`, relations `R<id>`, approve and reject | State changes match `review` | 1,2 | Pending |
 | U5 | The glossary: browse, add, approve, reject | Writes match `glossary` | 1,2 | Pending |

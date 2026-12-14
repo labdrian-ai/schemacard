@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "1676104a0128ce3c00a2865c1e5e63a49cd8613c",
+    "head": "deed57c841673d3be30aee2f93fabc9863223e3c",
+    "diff_sha256": "306c2716e5b71af8b112572becd2599b21985b57bf06081756ea96cd30621d82",
+    "paths": [
+      "src/store.rs",
+      "src/ui.rs",
+      "src/ui/style.css",
+      "templates/base.html",
+      "templates/search.html",
+      "tests/mcp.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "1676104a0128ce3c00a2865c1e5e63a49cd8613c",
+      "head": "deed57c841673d3be30aee2f93fabc9863223e3c",
+      "diff_sha256": "306c2716e5b71af8b112572becd2599b21985b57bf06081756ea96cd30621d82"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/ui.rs",
+        "src/ui/style.css",
+        "templates/base.html",
+        "templates/search.html",
+        "tests/mcp.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:785-793",
+        "severity": "SUGGESTION",
+        "claim": "The handler drops a blank `source` by testing `s.trim()`, but then passes the untrimmed value on. `search_marked` trims it, so the hits come from the right source. `build_nav` receives the untrimmed name, though, and the caption shows it untrimmed. With `?source=%20acme`, the results are filtered to acme, but the left column does not open acme and the caption reads ' acme'. Trim the value once, in the handler.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:785 `params.source.filter(|s| !s.trim().is_empty())` keeps the untrimmed value",
+          "src/store.rs:1190 search_marked trims the source itself",
+          "src/ui.rs:76 build_nav opens a source only on the exact match `selected == Some(name.as_str())`"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/ui.rs:1236-1267",
+        "severity": "SUGGESTION",
+        "claim": "web-ui-18 chose links by object id so that dotted or odd names still link to the right table, and turned down resolving the text reference. No new test uses a table or column whose name holds a dot or a space. If `hit_href` went back to resolving `hit.reference`, every new test would still pass, so the reason for the id design has no test behind it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/ui.rs search_results_link_tables_and_columns_by_id_and_terms_not_at_all uses only acme:main.orders and orders.total_cents"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "templates/base.html:12-16",
+        "severity": "SUGGESTION",
+        "claim": "The search form submits only `q`. On a results page reached with `&source=<name>`, sending a new query from the field silently drops the source filter, although the page caption says 'hits in <name>'. Also, a `database` hit (which carries an id) is shown with no link, although `/ui?source=<name>` exists. web-ui-18 is silent on database hits.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "templates/base.html:12-16 the form has no source input",
+          "src/ui.rs:762-776 hit_href gives None for any kind other than table, view or column"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/745684454749/scratchpad/u2b.diff",
+      "src/store.rs: search/search_marked (1166-1232); the rowid scheme comment at :131 (object id*2, term id*2+1), so `rowid / 2` for kind != 'term' gives the object id; table_id (547-559) matches the exact source, schema and table name, kinds table and view only; object_by_id (1409)",
+      "src/cli.rs:555-579: the CLI search prints text only (kind, reference, snippet) and has no JSON output, so the new `id` field reaches only MCP JSON. Store::search keeps the '[' ']' markers, so CLI and MCP snippets are unchanged",
+      "src/mcp.rs:638-647: search_catalog serializes SearchHit and declares no output schema; the new `id` is additive and skipped when None (glossary term)",
+      "src/ui.rs: the search handler, hit_href, snippet_parts, Page::Search answering 400 when error is Some and 200 otherwise, both through html() with no-store; the nonce is 16 hex chars of a 32-byte random value with control-char delimiters; the route sits inside the same /ui router as the other pages, so it gets the same Host, auth and header layers (covered by search_has_the_same_auth_and_host_checks_as_the_other_pages)",
+      "templates/base.html and templates/search.html: all catalog text (kind, reference, href, snippet parts, error, source, nav.query in the value attribute) goes through askama's default HTML escaping; <mark> comes only from SnippetPart.mark, which only nonce markers set",
+      "templates/*.html: every page extends base.html and gets its Nav from build_nav, which now sets query to an empty string, so no other page breaks",
+      "tests/ui.rs: acme_store fixtures (SCRIPT descriptions, an evil table name, glossary 'order' = 'A purchase.', ledger source); search_shows_catalog_text_escaped_with_no_stray_mark would fail with '[' ']' markers (the [x] and [receipts] asserts), so it guards against forged highlights",
+      "Regression-rule check by reading only; no tests were run (not run)",
+      "docs/playbook/works/web-ui/decisions.md web-ui-4, -9, -16, -18 and spec.md U2b row"
+    ]
+  }
+}
