@@ -83,7 +83,9 @@ pub fn router(allowed_hosts: &[String]) -> Router {
             .iter()
             .map(|h| {
                 // A bare IPv6 address is no valid authority: keep it whole.
-                Authority::parse(h).unwrap_or_else(|| Authority::new(h.trim(), None))
+                // Entries are trimmed, as rmcp does; the Host header is not.
+                let h = h.trim();
+                Authority::parse(h).unwrap_or_else(|| Authority::new(h, None))
             })
             .collect(),
     );

@@ -39,11 +39,16 @@ impl Reply {
 }
 
 async fn get(addr: std::net::SocketAddr, path: &str, host: &str, auth: Option<&str>) -> Reply {
-    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     let auth = auth
         .map(|a| format!("Authorization: {a}\r\n"))
         .unwrap_or_default();
     let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{auth}Connection: close\r\n\r\n");
+    exchange(addr, &request).await
+}
+
+/// Sends a raw request and reads the whole reply.
+async fn exchange(addr: std::net::SocketAddr, request: &str) -> Reply {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).await.unwrap();
@@ -65,16 +70,18 @@ async fn get(addr: std::net::SocketAddr, path: &str, host: &str, auth: Option<&s
 #[tokio::test]
 async fn a_request_with_no_host_is_a_bad_request() {
     let addr = serve(&[], None).await;
-    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    stream.write_all(b"GET /ui HTTP/1.0\r\n\r\n").await.unwrap();
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).await.unwrap();
-    let text = String::from_utf8_lossy(&raw);
-    assert!(text.starts_with("HTTP/1.0 400"), "{text}");
-    assert!(
-        text.to_ascii_lowercase()
-            .contains("content-security-policy:"),
-        "{text}"
+    // HTTP/1.0 allows a request with no Host header at all.
+    let r = exchange(addr, "GET /ui HTTP/1.0\r\n\r\n").await;
+    assert_eq!(r.status, 400);
+    assert_security_headers(&r);
+}
+
+#[tokio::test]
+async fn allowed_hosts_with_blanks_still_match() {
+    let addr = serve(&[" catalog.example:8443 "], None).await;
+    assert_eq!(
+        get(addr, "/ui", "catalog.example:8443", None).await.status,
+        200
     );
 }
 
