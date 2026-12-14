@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "c21d62c88896f2362c258fbb50344d9f19e42285",
+    "head": "2c7ce51ab13f3a6f17f8e3ee09f24d6511ee7cb0",
+    "diff_sha256": "58c8e6830c16040fe9dd41061bb2cd8854223c9f4e555d8c715553073399475d",
+    "paths": [
+      ".claude/hooks/no-multiline-sd.py",
+      "CLAUDE.md",
+      "docs/playbook/README.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/audit-2026-12-14/decisions.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only c21d62c88896f2362c258fbb50344d9f19e42285 2c7ce51ab13f3a6f17f8e3ee09f24d6511ee7cb0",
+        "result": "pass",
+        "output": "5 paths: .claude/hooks/no-multiline-sd.py, CLAUDE.md, docs/playbook/README.md, docs/playbook/technology.md, docs/playbook/works/audit-2026-12-14/decisions.md. Each is CLAUDE.md, the hook, or under docs/playbook/."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff c21d62c88896f2362c258fbb50344d9f19e42285 2c7ce51ab13f3a6f17f8e3ee09f24d6511ee7cb0 -- .claude/hooks/no-multiline-sd.py",
+        "result": "pass",
+        "output": "A single hunk (@@ -6,13 +6,21 @@) that changes only lines inside the module docstring, before its closing \"\"\" (the context after it is unchanged: a blank line and 'import json'). The inline 'Known limits' sentence becomes a bulleted 'Known limits:' list. It adds the escaped-# / comment-after-) limit and the wrapped non-sd 'sd' word refusal, and ends with 'The rule in CLAUDE.md still holds where the hook is silent.' No code line changed."
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && python3 .claude/hooks/test_no_multiline_sd.py",
+        "result": "pass",
+        "output": "Exit 0. The last lines of output are all 'ok: blocked=...' cases. Run in the main checkout, where HEAD == 2c7ce51 and the only untracked path is odd/review-results/audit-2026-12-14/."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 2c7ce51ab13f3a6f17f8e3ee09f24d6511ee7cb0 -s --format=%B",
+        "result": "pass",
+        "output": "Subject 'docs: the first playbook audit'. The body is prose and the last non-empty line is 'Risk: none'. It has no Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "'check-wiki passed: 136 decisions', exit 0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff c21d62c88896f2362c258fbb50344d9f19e42285 2c7ce51ab13f3a6f17f8e3ee09f24d6511ee7cb0 -- CLAUDE.md docs/",
+        "result": "pass",
+        "output": "Prose only, 4 files, +24/-17. (1) CLAUDE.md adds rule lines: trysm:reviewer and playbook:reviewer roles and builder mode (audit-2026-12-14-3), trysm feature document = works/<work>/spec.md with close (audit-2026-12-14-4), memorycard Key Learnings as proposals (audit-2026-12-14-5). It also shortens the sd-hook line and points to the docstring for the limits (audit-2026-12-14-6). (2) README.md adds a 'Last audit' line, shortens the Closed list to names and dates, and replaces 14 per-work Pages bullets with one generic line. (3) technology.md: the mysql_async row notes the manifest and Cargo.lock still say 0.37.0 (audit-2026-12-14-2). (4) New works/audit-2026-12-14/decisions.md, a decisions table with rows audit-2026-12-14-1 to 11. No code, config or Cargo files changed."
+      }
+    ]
+  }
+}
