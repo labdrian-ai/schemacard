@@ -2,7 +2,7 @@
 
 Type: Feature on the project's technology (Define); a bug fix.
 
-Status: accepted ([pg-partition-locks-1](decisions.md)).
+Status: accepted ([pg-partition-locks-1](decisions.md)); closed 2026-12-14, CI green on ff3f004 (run 49187067496).
 
 Delivery: commit directly to main.
 
