@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "9cbd08f556433a3ffb40e871fad8bd4ca13a076a",
+    "head": "7a88578f227906e070ba494fb1df7b440356a5ea",
+    "diff_sha256": "4a961271deef6700337fb9a64190b79b6e939fd47fe2541fa9cf7f5772f3eff3",
+    "paths": [
+      "src/store.rs",
+      "src/ui.rs",
+      "templates/table.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "9cbd08f556433a3ffb40e871fad8bd4ca13a076a",
+      "head": "7a88578f227906e070ba494fb1df7b440356a5ea",
+      "diff_sha256": "4a961271deef6700337fb9a64190b79b6e939fd47fe2541fa9cf7f5772f3eff3"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/ui.rs",
+        "templates/table.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:179-202",
+        "severity": "WARNING",
+        "claim": "The GUI no longer shows the foreign keys that describe_table reports. The new keys_of matches each end by exact (schema, table). Store::describe_table (src/store.rs:1271-1289), which the CLI (src/cli.rs:1240-1249) and MCP still use, compares the joined string `schema.table`. So for the pair the commit's own awkward_store creates, (main, a.b) and (main.a, b), describe_table lists the key dotted_to_blank as out of both tables, but the GUI lists it only for (main, a.b). The same table now shows a different key list in the GUI than in the CLI/MCP. The page still fills d.foreign_keys_out/in and then ignores them. The GUI's exact match is the more correct one, but the two answers disagree. No test covers the (main.a, b) page, so neither behaviour is pinned. A fix is to match exactly in describe_table and build the links from its output.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff src/ui.rs hunk @@ -172,25 +173,39 @@ adds keys_of with exact schema/name equality and table_page no longer reads d.foreign_keys_out/in",
+          "src/store.rs:1271-1289 at head: describe_table matches FKs with format!(\"{}.{}\") == table.qualified_table()",
+          "tests/ui.rs awkward_store (diff lines 649-677): FK from (main, a.b); a_table_link_opens_exactly_that_table_whatever_its_name never opens the (main.a, b) page to check its foreign keys"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/store.rs:38-53",
+        "severity": "SUGGESTION",
+        "claim": "Store::table_id puts a live object before a dropped one with the same schema and name (ORDER BY dropped_at IS NOT NULL, id), but no test covers it. The new store test only checks that live entries are found again and that an unknown name returns None. If the live-first order broke, a foreign key link could open a dropped table instead of its live successor, and no test would catch it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff src/store.rs hunk @@ -2029,19 +2049,34 @@ asserts only that live entries round-trip and that main.nope is None"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/805905290029/scratchpad/u2a-fix.diff (src/store.rs, src/ui.rs, templates/table.html, tests/ui.rs)",
+      "src/store.rs at head: ObjectRow::is_table (table or view only); object/object_by_id give the error 'object {id} not found' from anyhow!, not a rusqlite error, so is_store_error is false and an unknown id is a 404, not a 500; resolve_as and resolve_table; foreign_keys; describe_table matching FKs on joined strings; live_tables now selects o.id",
+      "id route (src/ui.rs table handler): the input must parse as i64 and object_by_id(...).is_table() must hold, so a column, database or unknown id, or one that is not a number or overflows i64, gets the same 404 'no table with id' message in the layout. Only rusqlite errors become 500 failed() with no detail. The id echoed in the message goes through the askama-escaped error template. Dropped tables open by id just as they already did by ref",
+      "src/ui.rs:388-406 and guard: the routes, the Host check, security_headers and the guard layers are not in the diff and are unchanged; the new Host tests cover /ui?source, /ui/table?id and ?ref",
+      "query_or_none: Result<Query<T>, QueryRejection> falls back to T::default(), so a repeated key reads as no parameter; tests cover source, ref and id",
+      "F1 regression test a_table_link_opens_exactly_that_table_whatever_its_name requires href=\"/ui/table?id={id}\" in the nav and the pane, plus exactly 4 /ui/table? links in each; it would fail if links went back to ?ref=",
+      "src/drivers/sqlite.rs:271-305: FK parent names are normalized to the declared table name, so the exact-case match in table_id does not drop SQLite FK links",
+      "templates/table.html: href is now an Option, rendered with if let, and the name is shown without a link when the table is missing",
+      "Escaping test every_field_of_the_table_page_is_escaped covers columns, FK name (out and in), sample queries, glossary, code links, proposals, table property and relations",
+      "Not run: cargo fmt, clippy and test (the reviewer does not run commands)"
+    ]
+  }
+}
