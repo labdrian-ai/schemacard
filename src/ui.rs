@@ -999,19 +999,39 @@ async fn describe(State(gui): State<Gui>, body: Bytes) -> Response {
     let expected = expected_version(form_field(&body, "version").as_deref());
     let text = normalize_newlines(&form_field(&body, "text").unwrap_or_default());
     gui.write(|store| {
-        let Some(target) = describable(store, id.as_deref())? else {
-            return gui.missing(store, no_such_object(id.as_deref()));
-        };
-        let author = crate::cli::author_or_user(None);
-        match store.set_description_if_current(target.0.id, expected, &text, &author) {
-            Ok(DescriptionSave::Saved(_) | DescriptionSave::Unchanged) => {
-                Ok(Page::Redirect(table_href(target.1)))
-            }
-            Ok(DescriptionSave::Stale(found)) => conflict_page(&gui, store, target, text, found),
-            Err(e) if is_store_error(&e) => Err(e),
-            Err(e) => describe_form(&gui, store, target, text, Some(e.to_string())),
-        }
+        describe_in(
+            &gui,
+            store,
+            id.as_deref(),
+            expected,
+            text,
+            Store::set_description_if_current,
+        )
     })
+}
+
+/// What `describe` does under the store lock; `save` is the save step, so a
+/// test can give it a save that found another description.
+fn describe_in(
+    gui: &Gui,
+    store: &mut Store,
+    id: Option<&str>,
+    expected: Option<i64>,
+    text: String,
+    save: impl FnOnce(&mut Store, i64, Option<i64>, &str, &str) -> Result<DescriptionSave>,
+) -> Result<Page> {
+    let Some(target) = describable(store, id)? else {
+        return gui.missing(store, no_such_object(id));
+    };
+    let author = crate::cli::author_or_user(None);
+    match save(store, target.0.id, expected, &text, &author) {
+        Ok(DescriptionSave::Saved(_) | DescriptionSave::Unchanged) => {
+            Ok(Page::Redirect(table_href(target.1)))
+        }
+        Ok(DescriptionSave::Stale(found)) => conflict_page(gui, store, target, text, found),
+        Err(e) if is_store_error(&e) => Err(e),
+        Err(e) => describe_form(gui, store, target, text, Some(e.to_string())),
+    }
 }
 
 /// The 409 page of a save over a description that changed. The text shown and
@@ -1223,6 +1243,95 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("text of the stored one"), "{html}");
+        assert!(
+            !html.contains(&format!("name=\"version\" value=\"{x}\"")),
+            "{html}"
+        );
+    }
+
+    /// The page `describe_in` builds when the save finds `found` (None: no
+    /// approved description) on a table whose approved description is X:
+    /// the page's status, its html, X's text and X's id.
+    fn stale_page(found: Option<&str>) -> (axum::http::StatusCode, String, String, i64) {
+        use super::{Gui, Page, describe_in};
+        use crate::model::{Snapshot, Table, TableKind};
+        use crate::store::{Description, DescriptionSave, Store};
+        use askama::Template;
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+
+        let mut store = Store::open_in_memory().unwrap();
+        let source = store.add_source("shop", "sqlite", b"sealed").unwrap();
+        let snapshot = Snapshot {
+            tables: vec![Table {
+                schema: "main".into(),
+                name: "orders".into(),
+                kind: TableKind::Table,
+                columns: vec![],
+                primary_key: vec![],
+                row_estimate: None,
+                properties: Default::default(),
+            }],
+            foreign_keys: vec![],
+        };
+        store.apply_snapshot(source, 0, &snapshot).unwrap();
+        let table = store.table_id(source, "main", "orders").unwrap().unwrap();
+        let x_text = "text of the stored one";
+        let x = store.set_description(table, x_text, "ana").unwrap();
+        let found = found.map(|text| Description {
+            id: x + 1000,
+            text: text.into(),
+            author: "bo".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        });
+        let gui = Gui {
+            store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+            hosts: Arc::new(vec![]),
+            token: None,
+            sessions: Arc::new(Mutex::new(HashSet::new())),
+        };
+        let page = describe_in(
+            &gui,
+            &mut store,
+            Some(&table.to_string()),
+            Some(x),
+            "typed".into(),
+            |_, _, _, _, _| Ok(DescriptionSave::Stale(found)),
+        )
+        .unwrap();
+        let Page::Describe(form) = &page else {
+            panic!("not the edit form");
+        };
+        let html = form.render().unwrap();
+        (page.respond().status(), html, x_text.into(), x)
+    }
+
+    #[test]
+    fn a_save_that_finds_another_description_gives_the_409_of_the_found_one() {
+        let (status, html, x_text, x) = stale_page(Some("text of the found one"));
+        let y = x + 1000;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT);
+        assert!(html.contains("the description changed since"), "{html}");
+        assert!(html.contains("text of the found one"), "{html}");
+        assert!(
+            html.contains(&format!("name=\"version\" value=\"{y}\"")),
+            "{html}"
+        );
+        assert!(!html.contains(&x_text), "{html}");
+        assert!(
+            !html.contains(&format!("name=\"version\" value=\"{x}\"")),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_save_that_finds_no_description_gives_the_409_with_an_empty_version() {
+        let (status, html, x_text, x) = stale_page(None);
+        assert_eq!(status, axum::http::StatusCode::CONFLICT);
+        assert!(html.contains("the description changed since"), "{html}");
+        assert!(html.contains("name=\"version\" value=\"\""), "{html}");
+        assert!(!html.contains("the description now saved"), "{html}");
+        assert!(!html.contains(&x_text), "{html}");
         assert!(
             !html.contains(&format!("name=\"version\" value=\"{x}\"")),
             "{html}"
