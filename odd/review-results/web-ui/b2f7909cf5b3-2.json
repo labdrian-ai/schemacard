@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "15189c4b6cbb82c6956b56f66878e7bbe18e9104",
+    "head": "b2f7909cf5b3b768e0f2783d1995e324a0e25e7b",
+    "diff_sha256": "4af87ab545fddca41e4c45d7084be44422b6fd9d7c7e145f2586a1327c546379",
+    "paths": [
+      "src/mcp.rs",
+      "src/ui.rs",
+      "src/ui/style.css",
+      "templates/base.html",
+      "templates/error.html",
+      "templates/index.html",
+      "templates/source.html",
+      "templates/table.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "15189c4b6cbb82c6956b56f66878e7bbe18e9104",
+      "head": "b2f7909cf5b3b768e0f2783d1995e324a0e25e7b",
+      "diff_sha256": "4af87ab545fddca41e4c45d7084be44422b6fd9d7c7e145f2586a1327c546379"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/mcp.rs",
+        "src/ui.rs",
+        "src/ui/style.css",
+        "templates/base.html",
+        "templates/error.html",
+        "templates/index.html",
+        "templates/source.html",
+        "templates/table.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:109-112",
+        "severity": "WARNING",
+        "claim": "table_href builds the link as `source:schema.table` and /ui/table sends it back through Store::resolve_table, which trims the whole path (store.rs:738), matches every dotted split with COLLATE NOCASE, and rejects paths over 512 bytes or 8 parts. A listed live table whose name starts or ends with whitespace (e.g. 'orders ' next to 'orders') links to a different table or to a 404. A name holding dots that splits into another existing schema.table pair (e.g. main.'a.b' and 'main.a'.b) gives an ambiguous 404. A very long or heavily dotted name gives an unreachable 404. So nav, source-page and FK links can point to the wrong page for names the catalog stores legally.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:109-112",
+          "src/ui.rs:413-424",
+          "src/store.rs:729-783",
+          "src/store.rs:1642-1705"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/ui.rs:980-998",
+        "severity": "SUGGESTION",
+        "claim": "The escaping test puts HTML only in the table name, column name, descriptions, note and source description. Relations, sample query title and SQL, glossary terms, code links, pending proposals, properties, data_type, default and FK names never hold markup, so a later `|safe` or an unescaped filter on those fields would not fail any test. Autoescaping is on for .html templates today, so no live defect.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/ui.rs:757-831",
+          "templates/table.html:650-714"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/ui.rs:367-371",
+        "severity": "SUGGESTION",
+        "claim": "The split between 404 and 500 rests on is_store_error, which looks for rusqlite::Error in the error chain, and no test covers it. The only 500 test poisons the lock, which fails before resolve_table runs. If is_store_error always returned false, a real database failure during resolve would show as a 404 'no table matches' page and every test would still pass. A non-rusqlite internal failure inside resolve, such as a parse error, is also reported as 404 instead of 500.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:413-424",
+          "tests/ui.rs:1014-1031"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "tests/ui.rs:1000-1012",
+        "severity": "SUGGESTION",
+        "claim": "The new routes sit under the same guard and Host layers (src/ui.rs:372-391), so they are protected. But no test sends a foreign or malformed Host to /ui/table or /ui?source=, and the session test checks only GET redirects. Protection of these routes rests on the router structure, not on a test that targets them.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:372-391",
+          "tests/ui.rs:115-128"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/ui.rs:378-413",
+        "severity": "SUGGESTION",
+        "claim": "Query<SourceQuery> and Query<TableQuery> extraction failures, such as a repeated `source` or `ref` key that serde_urlencoded likely rejects as a duplicate field, return axum's default 400 plain-text rejection. That body carries the deserializer message and has no no-store header and no layout. The 404/500 contract of the new pages does not cover this path.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:373-376",
+          "src/ui.rs:408-411"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/805905290029/scratchpad/u2a-ui.diff (all 9 changed paths)",
+      "src/ui.rs:220-530 in worktree: router layering, guard (Origin/session on all /ui paths), Host layer, security_headers; new routes are registered before both layers",
+      "src/ui.rs Gui::read: the std Mutex is taken through crate::sync::lock and dropped inside the sync closure before render; no .await while it is held (handlers have no await at all)",
+      "src/sync.rs:33-36 lock maps poisoning to an anyhow error, so a poisoned lock gives a bare 500",
+      "src/store.rs:718-857 resolve/resolve_as/resolve_table: trims, splits on the first ':' only when the source exists, has length/part limits, uses NOCASE matching",
+      "src/store.rs:1619-1705 readings/pick_one ambiguity rules",
+      "src/store.rs:1188-1270 describe_table: ForeignKeyView.from/to are 'schema.table', so table_href(source, other) is consistent",
+      "src/store.rs:1721 validate_source_name limits source names to [A-Za-z0-9_-]{1,64}, so source_href cannot carry injection; form_urlencoded byte_serialize encodes everything else, and askama autoescapes the href attribute value again",
+      "templates: every catalog field is rendered with {{ }} and no |safe filter; the 404 message reflects user input only through autoescaped text",
+      "tests/ui.rs new tests: escaping assertions (!contains SCRIPT and contains the escaped form) would fail if autoescape were removed for the covered fields; session test would fail if the guard skipped the new routes",
+      "Nothing was run: no build, tests or clippy (review-only role)"
+    ]
+  }
+}

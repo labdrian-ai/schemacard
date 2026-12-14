@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "eea55cf0ad47a4c8ed9ebdd23aea8e553228f7e5",
+    "head": "15189c4b6cbb82c6956b56f66878e7bbe18e9104",
+    "diff_sha256": "18e0bb5538cf023aebe0763f9da60d8ef6a22dd46f765b4b732ce4d18358c27f",
+    "paths": [
+      "src/store.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "eea55cf0ad47a4c8ed9ebdd23aea8e553228f7e5",
+      "head": "15189c4b6cbb82c6956b56f66878e7bbe18e9104",
+      "diff_sha256": "18e0bb5538cf023aebe0763f9da60d8ef6a22dd46f765b4b732ce4d18358c27f"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store.rs:513-529",
+        "severity": "SUGGESTION",
+        "claim": "live_tables returns every live table and view of a source with no LIMIT or paging. A GUI sources column backed by it loads and renders the whole set in one go, so a source with a very large catalog (thousands of tables) makes one large response. This only matters if the GUI caller does not cap it, and that caller is not in this diff.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "/tmp/claude-1000/s/805905290029/scratchpad/u2a-store.diff:27-43"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/805905290029/scratchpad/u2a-store.diff (src/store.rs only: the TableEntry struct, Store::live_tables and the test live_tables_lists_one_source_without_dropped_ones).",
+      "Security: the query is a fixed SELECT with the source name bound as ?1 (no string interpolation, so no SQL injection). It only reads schema_name, table_name and kind, so it does not read or return sources.dsn_sealed and cannot leak credentials. It writes nothing.",
+      "Checked the query against the schema in MIGRATION_1 (/home/labdrian/schemacard-worktrees/review-15189c4b6cbb/src/store.rs:40-70): objects.kind is CHECK-constrained to database/table/view/column, schema_name and table_name are NOT NULL (so String reads cannot fail on NULL), dropped_at is nullable, and sources.name is UNIQUE (so the join cannot list tables from two sources).",
+      "The filter kind IN ('table','view') AND dropped_at IS NULL matches the live table and view counts in the existing source summary query (store.rs:487-488).",
+      "Grep for live_tables in the worktree: it is used only in store.rs (the definition and its test). No caller is in this commit.",
+      "Not run: cargo fmt, cargo clippy and cargo test (the reviewer does not execute)."
+    ]
+  }
+}
