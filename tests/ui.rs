@@ -1498,6 +1498,35 @@ async fn the_search_field_keeps_the_source_filter_only_on_a_filtered_results_pag
 }
 
 #[tokio::test]
+async fn an_unknown_source_error_page_carries_no_source_filter() {
+    let addr = serve_store(acme_store(), None).await;
+    let r = get(addr, "/ui/search?q=orders&source=nosuch", "localhost", None).await;
+    assert!(r.body.contains("no source named nosuch"), "{}", r.body);
+    assert!(!r.body.contains("name=\"source\""), "{}", r.body);
+    let r = get(addr, "/ui/search?q=orders&source=acme", "localhost", None).await;
+    assert!(r.body.contains("name=\"source\""), "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_source_name_with_markup_never_appears_raw() {
+    let addr = serve_store(acme_store(), None).await;
+    let r = get(
+        addr,
+        "/ui/search?q=orders&source=a%22%3Cb%3E%26c",
+        "localhost",
+        None,
+    )
+    .await;
+    assert!(!r.body.contains("a\"<b>&c"), "{}", r.body);
+    assert!(!r.body.contains("<b>"), "{}", r.body);
+    assert!(
+        r.body.contains("no source named a&#34;&#60;b&#62;&#38;c"),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
 async fn a_source_hit_links_the_source_page() {
     let mut store = acme_store();
     let id = store.add_source("ship-ment", "sqlite", b"sealed").unwrap();

@@ -805,7 +805,6 @@ async fn search(
         let close = format!("\u{3}{nonce}\u{4}");
         let mut nav = build_nav(store, gui.token.is_some(), source.as_deref())?;
         nav.query = text.clone();
-        nav.source_filter = source.clone();
         let found = store.search_marked(&text, source.as_deref(), SEARCH_LIMIT, &open, &close);
         let (hits, error) = match found {
             Ok(found) => {
@@ -818,6 +817,8 @@ async fn search(
                         reference: h.reference,
                     });
                 }
+                // The filter applied: the search field keeps it.
+                nav.source_filter = source.clone();
                 (hits, None)
             }
             Err(e) if is_store_error(&e) => return Err(e),
