@@ -88,6 +88,8 @@ td.text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .flag { color: var(--accent); border: 1px solid var(--accent); padding: 0 0.35rem; }
 .dropped td { color: var(--dim); text-decoration: line-through; }
 pre { margin: 0.25rem 0 0; padding: 0.5rem 0.75rem; border: 1px solid var(--line); overflow-x: auto; }
+mark { background: var(--accent); color: var(--bg); padding: 0 0.15rem; }
+td.ref { overflow-wrap: anywhere; }
 td.error::before { content: "! "; }
 .login { padding: 2rem 1rem; }
 .login form { display: grid; gap: 0.5rem; max-width: 24rem; }

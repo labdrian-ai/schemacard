@@ -9,9 +9,9 @@
 <body>
 <header class="bar">
   <a class="name" href="/ui">schemacard<span class="cursor">_</span></a>
-  <form method="get" action="/ui" role="search">
+  <form method="get" action="/ui/search" role="search">
     <label for="q">search</label>
-    <input id="q" name="q" type="search" autocomplete="off" placeholder="table, column, term">
+    <input id="q" name="q" type="search" autocomplete="off" placeholder="table, column, term" value="{{ nav.query }}">
     <button type="submit">go</button>
   </form>
 {% if nav.logout %}

@@ -31,6 +31,8 @@ const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-ac
 struct Nav {
     /// Whether to show the logout button (only when a token is set).
     logout: bool,
+    /// What the search field holds: the query on the results page.
+    query: String,
     sources: Vec<NavSource>,
 }
 
@@ -97,8 +99,74 @@ fn build_nav(store: &Store, logout: bool, selected: Option<&str>) -> Result<Nav>
             schemas,
         });
     }
-    Ok(Nav { logout, sources })
+    Ok(Nav {
+        logout,
+        query: String::new(),
+        sources,
+    })
 }
+
+#[derive(Template)]
+#[template(path = "search.html")]
+struct SearchPage {
+    nav: Nav,
+    source: Option<String>,
+    hits: Vec<HitView>,
+    /// The `search` error (no word, unknown source), shown in place of hits.
+    error: Option<String>,
+}
+
+struct HitView {
+    kind: String,
+    reference: String,
+    href: Option<String>,
+    parts: Vec<SnippetPart>,
+}
+
+/// A run of snippet text, a matched word or not. The template escapes it.
+#[derive(Debug, PartialEq, Eq)]
+struct SnippetPart {
+    text: String,
+    mark: bool,
+}
+
+/// Splits a snippet on the markers the search was given. The markers carry a
+/// random nonce, so catalog text holding `[` or `]` (or any marker-like text)
+/// is never read as a highlight.
+fn snippet_parts(snippet: &str, open: &str, close: &str) -> Vec<SnippetPart> {
+    let mut parts = Vec::new();
+    let mut rest = snippet;
+    while !rest.is_empty() {
+        let Some(start) = rest.find(open) else {
+            break;
+        };
+        let after = &rest[start + open.len()..];
+        let Some(end) = after.find(close) else {
+            break;
+        };
+        if start > 0 {
+            parts.push(SnippetPart {
+                text: rest[..start].to_string(),
+                mark: false,
+            });
+        }
+        parts.push(SnippetPart {
+            text: after[..end].to_string(),
+            mark: true,
+        });
+        rest = &after[end + close.len()..];
+    }
+    if !rest.is_empty() {
+        parts.push(SnippetPart {
+            text: rest.to_string(),
+            mark: false,
+        });
+    }
+    parts
+}
+
+/// How many hits the results page shows.
+const SEARCH_LIMIT: usize = 50;
 
 #[derive(Template)]
 #[template(path = "index.html")]
@@ -381,6 +449,7 @@ pub(crate) fn router(
     Router::new()
         .route("/ui", get(index))
         .route("/ui/table", get(table))
+        .route("/ui/search", get(search))
         .route("/ui/style.css", get(style))
         .route("/ui/login", get(login_page).post(login))
         .route("/ui/logout", post(logout))
@@ -537,6 +606,8 @@ enum Page {
     Table(Box<TablePage>),
     /// A 404 with the full layout.
     Missing(ErrorPage),
+    /// The results, or the `search` error as a 400 with the full layout.
+    Search(Box<SearchPage>),
 }
 
 impl Page {
@@ -546,6 +617,8 @@ impl Page {
             Page::Source(p) => html(StatusCode::OK, &p),
             Page::Table(p) => html(StatusCode::OK, &*p),
             Page::Missing(p) => html(StatusCode::NOT_FOUND, &p),
+            Page::Search(p) if p.error.is_some() => html(StatusCode::BAD_REQUEST, &*p),
+            Page::Search(p) => html(StatusCode::OK, &*p),
         }
     }
 }
@@ -678,6 +751,71 @@ async fn table(
     })
 }
 
+#[derive(Deserialize, Default)]
+struct SearchParams {
+    q: Option<String>,
+    source: Option<String>,
+}
+
+/// The link of a hit: a table or view opens by its id, a column opens its
+/// table (found by exact schema and name), a glossary term has none yet.
+fn hit_href(store: &Store, kind: &str, id: Option<i64>) -> Result<Option<String>> {
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    match kind {
+        "table" | "view" => Ok(Some(table_href(id))),
+        "column" => match store.object_by_id(id) {
+            Ok(o) => Ok(store
+                .table_id(o.source_id, &o.schema, &o.table)?
+                .map(table_href)),
+            Err(e) if is_store_error(&e) => Err(e),
+            Err(_) => Ok(None),
+        },
+        _ => Ok(None),
+    }
+}
+
+async fn search(
+    State(gui): State<Gui>,
+    query: Result<Query<SearchParams>, QueryRejection>,
+) -> Response {
+    let params = query_or_none(query);
+    let text = params.q.unwrap_or_default();
+    let source = params.source.filter(|s| !s.trim().is_empty());
+    gui.read(|store| {
+        // Markers no catalog text can hold: a nonce nobody can predict.
+        let nonce = &new_session_id()[..16];
+        let open = format!("\u{1}{nonce}\u{2}");
+        let close = format!("\u{3}{nonce}\u{4}");
+        let mut nav = build_nav(store, gui.token.is_some(), source.as_deref())?;
+        nav.query = text.clone();
+        let found = store.search_marked(&text, source.as_deref(), SEARCH_LIMIT, &open, &close);
+        let (hits, error) = match found {
+            Ok(found) => {
+                let mut hits = Vec::with_capacity(found.len());
+                for h in found {
+                    hits.push(HitView {
+                        href: hit_href(store, &h.kind, h.id)?,
+                        parts: snippet_parts(&h.snippet, &open, &close),
+                        kind: h.kind,
+                        reference: h.reference,
+                    });
+                }
+                (hits, None)
+            }
+            Err(e) if is_store_error(&e) => return Err(e),
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
+        Ok(Page::Search(Box::new(SearchPage {
+            nav,
+            source,
+            hits,
+            error,
+        })))
+    })
+}
+
 async fn style() -> Response {
     (
         [(
@@ -691,7 +829,30 @@ async fn style() -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{Authority, allowed, authority_of, is_store_error, origin_authority};
+    use super::{
+        Authority, SnippetPart, allowed, authority_of, is_store_error, origin_authority,
+        snippet_parts,
+    };
+
+    #[test]
+    fn a_snippet_splits_on_its_own_markers_only() {
+        let part = |text: &str, mark| SnippetPart {
+            text: text.into(),
+            mark,
+        };
+        assert_eq!(
+            snippet_parts("a [x] <<b>> c", "<<", ">>"),
+            [part("a [x] ", false), part("b", true), part(" c", false)]
+        );
+        assert_eq!(
+            snippet_parts("<<a>><<b>>", "<<", ">>"),
+            [part("a", true), part("b", true)]
+        );
+        assert_eq!(snippet_parts("[a]", "<<", ">>"), [part("[a]", false)]);
+        // An open marker with no close stays text.
+        assert_eq!(snippet_parts("x <<y", "<<", ">>"), [part("x <<y", false)]);
+        assert!(snippet_parts("", "<<", ">>").is_empty());
+    }
 
     #[test]
     fn a_database_error_in_the_chain_is_a_store_error() {

@@ -1218,3 +1218,196 @@ async fn an_unreadable_query_string_is_no_parameter_not_a_plain_error() {
         assert!(!r.body.contains("duplicate"), "{path}: {}", r.body);
     }
 }
+
+// ----- search (U2b) -----
+
+/// The `<tr>` of a results table that holds `needle`.
+fn row_with<'a>(body: &'a str, needle: &str) -> &'a str {
+    let at = body
+        .find(needle)
+        .unwrap_or_else(|| panic!("no {needle:?} in {body}"));
+    let start = body[..at].rfind("<tr>").expect("a row start");
+    let end = at + body[at..].find("</tr>").expect("a row end");
+    &body[start..end]
+}
+
+#[tokio::test]
+async fn search_results_link_tables_and_columns_by_id_and_terms_not_at_all() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let addr = serve_store(store, None).await;
+    let r = get(addr, "/ui/search?q=total+cents", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert!(r.header("content-type").unwrap().starts_with("text/html"));
+    assert!(r.body.contains("<nav"));
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    let table = row_with(main, ">acme:main.orders<");
+    assert!(
+        table.contains(&format!("href=\"/ui/table?id={orders}\"")),
+        "{table}"
+    );
+    assert!(table.contains(">table<"), "{table}");
+    let column = row_with(main, ">acme:main.orders.total_cents<");
+    assert!(
+        column.contains(&format!("href=\"/ui/table?id={orders}\"")),
+        "{column}"
+    );
+    assert!(column.contains(">column<"), "{column}");
+    assert!(column.contains("<mark>"), "{column}");
+
+    let r = get(addr, "/ui/search?q=purchase", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let term = row_with(&r.body, ">glossary:order<");
+    assert!(term.contains(">term<"), "{term}");
+    assert!(!term.contains("<a "), "{term}");
+    assert!(term.contains("<mark>purchase</mark>"), "{term}");
+}
+
+#[tokio::test]
+async fn search_can_be_limited_to_a_source() {
+    let addr = serve_store(acme_store(), None).await;
+    let r = get(addr, "/ui/search?q=entries", "localhost", None).await;
+    assert!(r.body.contains("ledger:main.entries"));
+    let r = get(addr, "/ui/search?q=entries&source=acme", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("nothing matches"), "{}", r.body);
+    assert!(!r.body.contains("ledger:main.entries"));
+}
+
+#[tokio::test]
+async fn search_shows_catalog_text_escaped_with_no_stray_mark() {
+    let mut store = acme_store();
+    let email = store
+        .resolve_target(None, Some("acme:customers"), Some("email"))
+        .unwrap();
+    store
+        .set_description(
+            email.id,
+            "Receipts go to [x] and see [receipts] <b>now</b>",
+            "owner",
+        )
+        .unwrap();
+    let addr = serve_store(store, None).await;
+
+    let r = get(addr, "/ui/search?q=receipts", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let row = row_with(&r.body, ">acme:main.customers.email<");
+    assert!(row.contains("<mark>Receipts</mark> go to [x] and"), "{row}");
+    assert!(row.contains("[<mark>receipts</mark>]"), "{row}");
+    assert!(row.contains("&#60;b…"), "{row}");
+    assert!(!row.contains("<b>"), "{row}");
+    assert_eq!(row.matches("<mark>").count(), 2, "{row}");
+
+    // Markup in a description, a name and a reference, matched by "script".
+    let r = get(addr, "/ui/search?q=script", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(
+        !r.body.to_ascii_lowercase().contains("<script"),
+        "{}",
+        r.body
+    );
+    assert!(
+        r.body.contains("&#60;<mark>script</mark>&#62;"),
+        "{}",
+        r.body
+    );
+    assert!(r.body.contains("acme:main.&#60;script&#62;"), "{}", r.body);
+    assert!(!r.body.contains("[<mark>"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn search_without_a_usable_query_shows_the_error_in_the_layout() {
+    let addr = serve_store(acme_store(), None).await;
+    for (path, message) in [
+        ("/ui/search", "give at least one word"),
+        ("/ui/search?q=", "give at least one word"),
+        ("/ui/search?q=%22*%29+-", "give at least one word"),
+        (
+            "/ui/search?q=orders&source=elsewhere",
+            "no source named elsewhere",
+        ),
+        // A repeated key is no query, not axum's plain-text rejection.
+        ("/ui/search?q=orders&q=customers", "give at least one word"),
+    ] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 400, "{path}");
+        assert_security_headers(&r);
+        assert_eq!(r.header("cache-control"), Some("no-store"), "{path}");
+        assert!(r.header("content-type").unwrap().starts_with("text/html"));
+        assert!(r.body.contains("<nav"), "{path}: {}", r.body);
+        assert!(r.body.contains("role=\"alert\""), "{path}");
+        assert!(r.body.contains(message), "{path}: {}", r.body);
+        assert!(!r.body.contains("duplicate"), "{path}: {}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn the_search_field_submits_to_search_and_keeps_the_query_escaped() {
+    let addr = serve_store(acme_store(), None).await;
+    let r = get(addr, "/ui", "localhost", None).await;
+    assert!(r.body.contains("action=\"/ui/search\""), "{}", r.body);
+    let r = get(
+        addr,
+        "/ui/search?q=orders%22%3E%3Cscript%3E",
+        "localhost",
+        None,
+    )
+    .await;
+    assert!(
+        r.body
+            .contains("value=\"orders&#34;&#62;&#60;script&#62;\""),
+        "{}",
+        r.body
+    );
+    assert!(
+        !r.body.to_ascii_lowercase().contains("<script"),
+        "{}",
+        r.body
+    );
+    let r = get(addr, "/ui/search?q=orders", "localhost", None).await;
+    assert!(r.body.contains("value=\"orders\""), "{}", r.body);
+}
+
+#[tokio::test]
+async fn search_has_the_same_auth_and_host_checks_as_the_other_pages() {
+    let addr = serve_store(acme_store(), None).await;
+    for host in ["evil.example", "evil.example:8080"] {
+        let r = get(addr, "/ui/search?q=orders", host, None).await;
+        assert_eq!(r.status, 403, "{host}");
+        assert_security_headers(&r);
+        assert!(!r.body.contains("orders"));
+    }
+    assert_eq!(
+        get(addr, "/ui/search?q=orders", "bad host", None)
+            .await
+            .status,
+        400
+    );
+    let addr = serve_store(acme_store(), Some(TOKEN)).await;
+    let r = get(addr, "/ui/search?q=orders", "localhost", None).await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui/login"));
+    let pair = login(addr).await;
+    let r = get_with_cookie(addr, "/ui/search?q=orders", &pair).await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("acme:main.orders"));
+}
+
+#[tokio::test]
+async fn search_shows_at_most_fifty_hits() {
+    let mut store = Store::open_in_memory().unwrap();
+    let id = store.add_source("big", "sqlite", b"sealed").unwrap();
+    let names: Vec<String> = (0..60).map(|i| format!("widget_{i}")).collect();
+    let snapshot = schemacard::model::Snapshot {
+        tables: names.iter().map(|n| shop_table(n, &["id"])).collect(),
+        foreign_keys: vec![],
+    };
+    store.apply_snapshot(id, 0, &snapshot).unwrap();
+    let addr = serve_store(store, None).await;
+    let r = get(addr, "/ui/search?q=widget", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    assert_eq!(main.matches("<tr><td class=\"dim\">").count(), 50);
+}

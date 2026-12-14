@@ -226,6 +226,10 @@ pub struct SyncReport {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchHit {
+    /// The object id of a table, view, column or database hit; absent for a
+    /// glossary term, which has no object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
     pub kind: String,
     #[serde(rename = "ref")]
     pub reference: String,
@@ -1169,6 +1173,20 @@ impl Store {
         source: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
+        self.search_marked(query, source, limit, "[", "]")
+    }
+
+    /// `search` with the given markers around the matched words of each
+    /// snippet. A caller that must tell a marker from catalog text passes
+    /// markers the text cannot hold (the GUI builds them from a random nonce).
+    pub fn search_marked(
+        &self,
+        query: &str,
+        source: Option<&str>,
+        limit: usize,
+        open: &str,
+        close: &str,
+    ) -> Result<Vec<SearchHit>> {
         let source = source.map(str::trim).filter(|s| !s.is_empty());
         if let Some(name) = source
             && self.source(name)?.is_none()
@@ -1185,16 +1203,20 @@ impl Store {
             let hits = collect(
                 &self.conn,
                 "SELECT kind, ref, title,
-                        snippet(search_index, 1, '[', ']', '…', 12),
+                        snippet(search_index, 1, ?4, ?5, '…', 12),
                         bm25(search_index, 5.0, 1.0)
-                          * CASE WHEN kind = 'column' THEN 1.0 ELSE 1.5 END AS weighted
+                          * CASE WHEN kind = 'column' THEN 1.0 ELSE 1.5 END AS weighted,
+                        rowid
                  FROM search_index
                  WHERE search_index MATCH ?1 AND (?2 = '' OR source = ?2 OR kind = 'term')
                  ORDER BY weighted LIMIT ?3",
-                params![q, source.unwrap_or(""), limit as i64],
+                params![q, source.unwrap_or(""), limit as i64, open, close],
                 |r| {
+                    let kind: String = r.get(0)?;
+                    let rowid: i64 = r.get(5)?;
                     Ok(SearchHit {
-                        kind: r.get(0)?,
+                        id: (kind != "term").then_some(rowid / 2),
+                        kind,
                         reference: r.get(1)?,
                         title: r.get(2)?,
                         snippet: r.get(3)?,
@@ -2348,6 +2370,43 @@ mod tests {
         assert!(store.search("", None, 10).is_err());
         let err = store.search("orders", Some("elsewhere"), 10).unwrap_err();
         assert!(err.to_string().contains("no source named"));
+    }
+
+    #[test]
+    fn a_search_hit_carries_the_object_id_and_a_term_has_none() {
+        let (mut store, _) = store_with_shop();
+        let orders = store.resolve(None, "orders").unwrap();
+        let total = store.resolve(None, "orders.total_cents").unwrap();
+        store
+            .glossary_upsert("Churn", "Customers who stopped ordering", "ada", &[])
+            .unwrap();
+        let hits = store.search("orders", None, 10).unwrap();
+        let table = hits.iter().find(|h| h.kind == "table").unwrap();
+        assert_eq!(table.id, Some(orders.id));
+        let column = hits
+            .iter()
+            .find(|h| h.reference == "shop:main.orders.total_cents");
+        assert_eq!(column.unwrap().id, Some(total.id));
+        let hits = store.search("churn", None, 10).unwrap();
+        assert_eq!(hits[0].kind, "term");
+        assert_eq!(hits[0].id, None);
+        let json = serde_json::to_value(&hits[0]).unwrap();
+        assert!(json.get("id").is_none());
+    }
+
+    #[test]
+    fn custom_markers_wrap_the_matched_words_and_default_ones_do_not_change() {
+        let (mut store, _) = store_with_shop();
+        let email = store.resolve(None, "customers.email").unwrap();
+        store
+            .set_description(email.id, "Where receipts are sent", "ada")
+            .unwrap();
+        let hits = store
+            .search_marked("receipts", None, 10, "<<", ">>")
+            .unwrap();
+        assert!(hits[0].snippet.contains("<<receipts>>"));
+        let hits = store.search("receipts", None, 10).unwrap();
+        assert!(hits[0].snippet.contains("[receipts]"));
     }
 
     #[test]

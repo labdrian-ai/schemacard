@@ -498,6 +498,7 @@ async fn read_tools_answer_from_the_catalog() {
 
     let (_, hits) = call(&client, "search_catalog", json!({"query": "customer"})).await;
     assert_eq!(hits[0]["ref"], "shop:main.customers");
+    assert!(hits[0]["id"].as_i64().is_some_and(|id| id > 0), "{hits}");
 
     let (_, table) = call(&client, "describe_table", json!({"table": "orders"})).await;
     assert_eq!(table["primary_key"], json!(["id"]));

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}search - schemacard{% endblock %}
+{% block main %}
+    <table>
+{% if let Some(message) = error %}
+      <caption>search</caption>
+      <tbody>
+        <tr><td class="error" role="alert">{{ message }}</td></tr>
+      </tbody>
+{% else %}
+      <caption>{{ "{:02}"|format(hits.len()) }} hits{% if let Some(name) = source %} in {{ name }}{% endif %}</caption>
+{% if hits.is_empty() %}
+      <tbody><tr><td class="dim">nothing matches</td></tr></tbody>
+{% else %}
+      <thead><tr><th>kind</th><th>reference</th><th>snippet</th></tr></thead>
+      <tbody>
+{% for hit in hits %}
+        <tr><td class="dim">{{ hit.kind }}</td><td class="ref">{% if let Some(href) = hit.href %}<a href="{{ href }}">{{ hit.reference }}</a>{% else %}{{ hit.reference }}{% endif %}</td><td class="text">{% for part in hit.parts %}{% if part.mark %}<mark>{{ part.text }}</mark>{% else %}{{ part.text }}{% endif %}{% endfor %}</td></tr>
+{% endfor %}
+      </tbody>
+{% endif %}
+{% endif %}
+    </table>
+{% endblock %}
