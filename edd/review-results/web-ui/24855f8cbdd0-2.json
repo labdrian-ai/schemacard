@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "b485fa8f2508235f06b822389921a8d660830a86",
+    "head": "24855f8cbdd01213be663d0e3b65bbb7b9538044",
+    "diff_sha256": "b24f191ad888c69b5ede89195dd2a3089d3b2136ee0a3bbcfa6a6ca4b5324352",
+    "paths": [
+      "src/store.rs",
+      "src/ui.rs",
+      "templates/describe.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "b485fa8f2508235f06b822389921a8d660830a86",
+      "head": "24855f8cbdd01213be663d0e3b65bbb7b9538044",
+      "diff_sha256": "b24f191ad888c69b5ede89195dd2a3089d3b2136ee0a3bbcfa6a6ca4b5324352"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/ui.rs",
+        "templates/describe.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:993-1019",
+        "severity": "WARNING",
+        "claim": "The new version check and the write are separate SQLite statements. The check reads current_description at line 993 and set_description opens its own transaction at store.rs:927. The process mutex held by gui.write only stops other GUI requests. A write from another process using the same store file, such as an `annotate` run from the CLI, that commits between the check and the UPDATE/INSERT is still silently superseded. So web-ui-24's guarantee (nothing is written if the approved description changed) holds only inside this server process. The window is small and I did not show that realistic input reaches it. A fix would be one transaction that re-checks the approved id before superseding it (for example, UPDATE ... WHERE id = ?version and check the rows changed).",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:683-689 (gui.write only takes the in-process mutex)",
+          "src/ui.rs:993-1019 (check, then a separate set_description call)",
+          "src/store.rs:921-942 (set_description supersedes every approved row in its own transaction, with no version predicate)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/ui.rs:415-433",
+        "severity": "SUGGESTION",
+        "claim": "The test comment says 'the reverse: a form that showed one, posted when none is current', but the case it runs posts a made-up version (stale+1000) while a description IS current. So it tests the same mismatch as the earlier case. The comment's case (a non-empty version with no approved description) is never tested, so the Some(\"<id>\") vs Some(\"\") branch at src/ui.rs:994 has no test of its own.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/ui.rs:394-433 (customers has 'Added meanwhile' approved when the 'reverse' request is sent)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the whole diff at /tmp/claude-1000/s/177215243700/scratchpad/u3a-fix.diff (4 paths)",
+      "Read docs/playbook/works/web-ui/decisions.md rows web-ui-23 and web-ui-24 in the worktree",
+      "Read src/ui.rs:895-1025 (describable, describe_form, version_string, normalize_newlines, form_field, describe_page, describe) and src/ui.rs:683-689 (Gui::write)",
+      "Read src/store.rs:915-964 (set_description, propose_description), src/store.rs:85-94 (descriptions schema), src/store.rs:1795-1801 (non_empty trims)",
+      "Checked with grep that review() at src/store.rs:976 also supersedes the approved rows, so the highest approved id stays the current one",
+      "Checked that 'Page::Describe(p) if p.conflict' comes before the error arm, so a conflict answers 409, not 400",
+      "A missing or repeated version gives form_field None, which never equals Some(..), so it is a 409 as web-ui-24 asks",
+      "The no-op check compares against text.trim(), the same trim set_description does via non_empty, so equal text writes nothing and answers 303",
+      "The newer text and the typed text are rendered through askama auto-escaping in templates/describe.html; the new 409 test asserts the escaped output",
+      "Nothing was compiled, run or tested: cargo fmt, clippy and test are not run"
+    ]
+  }
+}
