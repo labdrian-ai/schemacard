@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "c2c9358c71c32ba0e8f1404803f0c8912397057a",
+    "head": "23b6bb2b133bcffe1b54dcd8b182b0dc4305a1a5",
+    "diff_sha256": "08e423ef1baf4ddbb07f951f64cfcb375accc718b340cc04166842710dc19724",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/web-ui/decisions.md",
+      "docs/playbook/works/web-ui/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only c2c9358c71c32ba0e8f1404803f0c8912397057a 23b6bb2b133bcffe1b54dcd8b182b0dc4305a1a5",
+        "result": "pass",
+        "output": "3 paths, all under docs/playbook/: docs/playbook/README.md, docs/playbook/works/web-ui/decisions.md, docs/playbook/works/web-ui/spec.md"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 23b6bb2b133bcffe1b54dcd8b182b0dc4305a1a5 -s --format=%B",
+        "result": "pass",
+        "output": "Subject 'docs: define the web-ui work' is a conventional docs: subject; body is prose; last non-empty line is 'Risk: none'; no Co-Authored-By and no AI attribution"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "printed 'check-wiki passed: 146 decisions', exit=0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff c2c9358c71c32ba0e8f1404803f0c8912397057a 23b6bb2b133bcffe1b54dcd8b182b0dc4305a1a5",
+        "result": "pass",
+        "output": "Only markdown prose changes: README.md 'Open work' goes from 'None.' to a web-ui entry (next: U1); new works/web-ui/decisions.md with decisions web-ui-1..7 (GUI under serve --http /ui, token login to an in-memory HttpOnly SameSite=Strict session cookie plus an Origin check, server-rendered askama 0.16 HTML with no JS, a terminal-like look, the v1 scope and spec acceptance); new works/web-ui/spec.md (scope, out of scope, technology, design, done checks, units U1-U6 all Pending). No code, config or build files changed."
+      }
+    ]
+  }
+}
