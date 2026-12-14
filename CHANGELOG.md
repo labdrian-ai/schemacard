@@ -11,6 +11,10 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 - BigQuery sources: `schemacard source add NAME --driver bigquery --dsn bigquery://PROJECT?…` catalogs a project's datasets through the REST API (no Google SDK): tables and views of every kind, columns with GoogleSQL types including nested `RECORD` and `REPEATED` fields, descriptions, partitioning, clustering, labels, sizes, row counts and declared primary and foreign keys. Auth is a service-account key (inline in base64, or a key file read once and sealed into the store), exchanged for a token with only the `bigquery.readonly` scope, or a given access token. Only metadata `GET` requests: no query, no job, no table data.
 - Snowflake sources: `schemacard source add NAME --driver snowflake --dsn snowflake://ACCOUNT?user=…` catalogs an account's databases through the SQL API v2 (no Snowflake driver): schemas as `DATABASE.SCHEMA`, tables of every type, views and materialized views, columns with types, defaults, comments and identity, row counts, bytes, clustering keys, and declared primary and foreign keys. Auth is key-pair (a JWT signed with an RSA key given inline in base64 or as a file read once and sealed into the store) or a programmatic access token. Only one plain `SELECT`, `SHOW` or `DESCRIBE` statement per request passes the client's guard; no table data is read.
 
+### Fixed
+
+- A PostgreSQL sync no longer locks partitions: the row estimate of a partitioned table is read by walking `pg_inherits` instead of calling `pg_partition_tree`, which held a share lock on every partition until the catalog read ended. Such a lock blocked DDL on those partitions while the sync ran, and a sync and a `DROP` could deadlock.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added

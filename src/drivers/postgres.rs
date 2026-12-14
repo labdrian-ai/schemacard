@@ -268,23 +268,36 @@ async fn read_catalog(client: &Client) -> Result<Snapshot> {
     // its leaf partitions, on every server version; it is unknown while any
     // leaf is unknown (by the same test as `row_estimate`, leaf by leaf),
     // never a partial sum. With no partitions it holds 0 rows.
+    //
+    // The partition tree is walked through pg_inherits rather than with
+    // pg_partition_tree, which takes a share lock on every partition until
+    // the read ends: that blocks the owner's DDL on those tables and can
+    // deadlock with it. A leaf is any partition that is not partitioned.
     let leaf_known = if version < 140000 {
         "l.reltuples > 0 OR l.relpages > 0"
     } else {
         "l.reltuples >= 0"
     };
     let tables_sql = format!(
-        "SELECT n.nspname::text, c.relname::text, c.relkind::text,
+        "WITH RECURSIVE tree(root, relid) AS (
+             SELECT oid, oid FROM pg_class WHERE relkind = 'p' AND NOT relispartition
+             UNION ALL
+             SELECT t.root, i.inhrelid FROM tree t JOIN pg_inherits i ON i.inhparent = t.relid
+         ),
+         leaves AS (
+             SELECT t.root, l.reltuples, l.relpages
+             FROM tree t JOIN pg_class l ON l.oid = t.relid
+             WHERE l.relkind <> 'p'
+         )
+         SELECT n.nspname::text, c.relname::text, c.relkind::text,
                 CASE WHEN c.relkind = 'p' THEN
                      (SELECT CASE WHEN coalesce(bool_and({leaf_known}), true)
                                   THEN coalesce(sum(l.reltuples), 0)::bigint END
-                      FROM pg_partition_tree(c.oid) t JOIN pg_class l ON l.oid = t.relid
-                      WHERE t.isleaf)
+                      FROM leaves l WHERE l.root = c.oid)
                      ELSE c.reltuples::bigint END,
                 CASE WHEN c.relkind = 'p' THEN
                      (SELECT coalesce(sum(l.relpages), 0)::bigint
-                      FROM pg_partition_tree(c.oid) t JOIN pg_class l ON l.oid = t.relid
-                      WHERE t.isleaf)
+                      FROM leaves l WHERE l.root = c.oid)
                      ELSE c.relpages::bigint END
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT c.relispartition AND {USER_SCHEMAS}
@@ -732,6 +745,55 @@ mod tests {
         assert_eq!(
             to_partition.to_table, "events",
             "a partition shows as its root"
+        );
+    }
+
+    /// A sync must not lock the source's tables: a lock held until the read
+    /// ends blocks the owner's DDL, and two syncs and a DROP can deadlock.
+    #[tokio::test]
+    async fn reading_the_catalog_waits_on_no_partition_lock() {
+        let Some(dsn) = dsn() else {
+            eprintln!("skipped: SCHEMACARD_TEST_PG_DSN is not set");
+            return;
+        };
+        let s = unique_schema("sc_lock");
+        let setup = admin(&dsn).await;
+        setup
+            .batch_execute(&format!(
+                "CREATE SCHEMA {s};
+                 CREATE TABLE {s}.payments (id bigint, at date) PARTITION BY RANGE (at);
+                 CREATE TABLE {s}.payments_2026 PARTITION OF {s}.payments
+                     FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');"
+            ))
+            .await
+            .unwrap();
+        let holder = admin(&dsn).await;
+        holder
+            .batch_execute(&format!(
+                "BEGIN; LOCK TABLE {s}.payments_2026 IN ACCESS EXCLUSIVE MODE"
+            ))
+            .await
+            .unwrap();
+
+        let read =
+            tokio::time::timeout(Duration::from_secs(10), PostgresDriver.introspect(&dsn)).await;
+        holder.batch_execute("ROLLBACK").await.unwrap();
+        setup
+            .batch_execute(&format!("DROP SCHEMA {s} CASCADE"))
+            .await
+            .unwrap();
+
+        let snapshot = read
+            .expect("the catalog read waited on a lock held on a partition")
+            .unwrap();
+        let payments = snapshot
+            .tables
+            .iter()
+            .find(|t| t.schema == s && t.name == "payments")
+            .expect("the partitioned table is catalogued");
+        assert_eq!(
+            payments.row_estimate, None,
+            "its partition was never analyzed"
         );
     }
 
