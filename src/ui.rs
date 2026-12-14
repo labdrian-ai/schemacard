@@ -1007,34 +1007,40 @@ async fn describe(State(gui): State<Gui>, body: Bytes) -> Response {
             Ok(DescriptionSave::Saved(_) | DescriptionSave::Unchanged) => {
                 Ok(Page::Redirect(table_href(target.1)))
             }
-            Ok(DescriptionSave::Stale(found)) => {
-                // The text shown and the version carried both come from the
-                // description the transaction found: no second read.
-                let version = version_string(found.as_ref());
-                let newer = found.map(|d| d.text);
-                let page = describe_form_at(
-                    &gui,
-                    store,
-                    target,
-                    text,
-                    Some(
-                        "the description changed since the form was opened; save again to replace it"
-                            .into(),
-                    ),
-                    version,
-                )?;
-                Ok(match page {
-                    Page::Describe(mut p) => {
-                        p.newer = newer;
-                        p.conflict = true;
-                        Page::Describe(p)
-                    }
-                    other => other,
-                })
-            }
+            Ok(DescriptionSave::Stale(found)) => conflict_page(&gui, store, target, text, found),
             Err(e) if is_store_error(&e) => Err(e),
             Err(e) => describe_form(&gui, store, target, text, Some(e.to_string())),
         }
+    })
+}
+
+/// The 409 page of a save over a description that changed. The text shown and
+/// the version carried both come from `found`, the approved description the
+/// save's transaction found: this reads no description again.
+fn conflict_page(
+    gui: &Gui,
+    store: &Store,
+    target: (ObjectRow, i64),
+    text: String,
+    found: Option<Description>,
+) -> Result<Page> {
+    let version = version_string(found.as_ref());
+    let newer = found.map(|d| d.text);
+    let page = describe_form_at(
+        gui,
+        store,
+        target,
+        text,
+        Some("the description changed since the form was opened; save again to replace it".into()),
+        version,
+    )?;
+    Ok(match page {
+        Page::Describe(mut p) => {
+            p.newer = newer;
+            p.conflict = true;
+            Page::Describe(p)
+        }
+        other => other,
     })
 }
 
@@ -1158,6 +1164,71 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn the_409_page_shows_the_found_description_and_reads_no_other() {
+        use super::{Gui, Page, conflict_page, describable};
+        use crate::model::{Snapshot, Table, TableKind};
+        use crate::store::{Description, Store};
+        use askama::Template;
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+
+        let mut store = Store::open_in_memory().unwrap();
+        let source = store.add_source("shop", "sqlite", b"sealed").unwrap();
+        let snapshot = Snapshot {
+            tables: vec![Table {
+                schema: "main".into(),
+                name: "orders".into(),
+                kind: TableKind::Table,
+                columns: vec![],
+                primary_key: vec![],
+                row_estimate: None,
+                properties: Default::default(),
+            }],
+            foreign_keys: vec![],
+        };
+        store.apply_snapshot(source, 0, &snapshot).unwrap();
+        let table = store.table_id(source, "main", "orders").unwrap().unwrap();
+        // X: the approved description in the store.
+        let x = store
+            .set_description(table, "text of the stored one", "ana")
+            .unwrap();
+        // Y: what the save's transaction found, which is not X.
+        let y = x + 1000;
+        let found = Description {
+            id: y,
+            text: "text of the found one".into(),
+            author: "bo".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let target = describable(&store, Some(&table.to_string()))
+            .unwrap()
+            .unwrap();
+        let gui = Gui {
+            store: Arc::new(Mutex::new(Store::open_in_memory().unwrap())),
+            hosts: Arc::new(vec![]),
+            token: None,
+            sessions: Arc::new(Mutex::new(HashSet::new())),
+        };
+        let page = conflict_page(&gui, &store, target, "typed".into(), Some(found)).unwrap();
+        let Page::Describe(page) = page else {
+            panic!("not the edit form");
+        };
+        assert!(page.conflict);
+        let html = page.render().unwrap();
+        assert!(html.contains("text of the found one"), "{html}");
+        assert!(
+            html.contains(&format!("name=\"version\" value=\"{y}\"")),
+            "{html}"
+        );
+        assert!(!html.contains("text of the stored one"), "{html}");
+        assert!(
+            !html.contains(&format!("name=\"version\" value=\"{x}\"")),
+            "{html}"
+        );
+    }
+
     use axum::http::{HeaderMap, HeaderValue, Uri, header};
 
     fn host(value: &str) -> HeaderMap {
