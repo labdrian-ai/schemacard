@@ -55,7 +55,7 @@ Terminal-like ([web-ui-5](decisions.md)): monospace stack everywhere, dark by de
 | U1b | Login form, session cookie, logout, `Origin` check on writes ([web-ui-8](decisions.md), [web-ui-10..12](decisions.md)) | The auth tests above | 2,3 | Done (54cf124..0df0192) |
 | U2a | Browse and read: the sources, schemas and tables column and the table view ([web-ui-14](decisions.md)) | Escaping tests; the column and the table view render from a sample store | 2 | Done (15189c4..607bebf) |
 | U2b | Search: the top search field and its results page ([web-ui-14](decisions.md), [web-ui-18..20](decisions.md)) | Escaping tests; results render from a sample store | 2 | Done (deed57c..ddad5ea) |
-| U3a | Edit table and column descriptions ([web-ui-21..23](decisions.md)) | Writes match `annotate`; `Origin` refused | 1,2 | Pending |
+| U3a | Edit table and column descriptions ([web-ui-21..24](decisions.md)) | Writes match `annotate`; `Origin` refused | 1,2 | Pending |
 | U3b | Add notes ([web-ui-21](decisions.md)) | Writes match `note`; `Origin` refused | 1,2 | Pending |
 | U4 | The review queue: descriptions, links `L<id>`, relations `R<id>`, approve and reject | State changes match `review` | 1,2 | Pending |
 | U5 | The glossary: browse, add, approve, reject | Writes match `glossary` | 1,2 | Pending |
