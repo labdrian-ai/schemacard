@@ -102,6 +102,10 @@ fn origin_authority(value: &str) -> Option<Authority> {
     {
         return None;
     }
+    // An empty port is no authority, not "any port".
+    if rest.ends_with(':') {
+        return None;
+    }
     let a = axum::http::uri::Authority::try_from(rest).ok()?;
     // A port that is no number is no authority, not "any port".
     let (_, tail) = rest.rsplit_once(':').unwrap_or(("", ""));
@@ -157,10 +161,11 @@ impl Gui {
 /// request whose authority is not allowed gets a 403, one with no usable
 /// authority a 400, as `/mcp` does. The layers also wrap this router's
 /// fallback, which the merged app keeps (axum 0.8): every path that matches
-/// no route, under `/ui` or not, gets its 404 through the same checks and
-/// headers. Inside the Host check, a write needs an allowed `Origin`, and
-/// with a token every page but the login form and the stylesheet needs a
-/// session cookie from that form.
+/// no route, under `/ui` or not, gets its 404 through the Host check and the
+/// headers; the Origin and session checks skip paths outside `/ui`. Inside
+/// the Host check, a write needs an allowed `Origin`, and with a token every
+/// page but the login form and the stylesheet needs a session cookie from
+/// that form.
 pub(crate) fn router(allowed_hosts: &[String], token: Option<String>) -> Router {
     let gui = Gui {
         hosts: Arc::new(allowed(allowed_hosts)),
@@ -191,6 +196,11 @@ pub(crate) fn router(allowed_hosts: &[String], token: Option<String>) -> Router 
 
 /// The Origin check on writes, then the session check when a token is set.
 async fn guard(State(gui): State<Gui>, request: Request, next: Next) -> Response {
+    // The merged app's fallback runs this layer too: paths outside the GUI
+    // are not ours to check.
+    if !is_ui_path(request.uri().path()) {
+        return next.run(request).await;
+    }
     let read = matches!(*request.method(), Method::GET | Method::HEAD);
     if !read && !gui.origin_allowed(request.headers()) {
         return StatusCode::FORBIDDEN.into_response();
@@ -375,6 +385,8 @@ mod tests {
             "http://user@localhost",
             "http://localhost?x",
             "http://localhost:notaport",
+            "http://localhost:",
+            "http://[::1]:",
             " http://localhost",
         ] {
             assert_eq!(origin_authority(value), None, "{value:?}");

@@ -457,6 +457,37 @@ async fn an_unknown_path_under_ui_is_checked_and_marked() {
 }
 
 #[tokio::test]
+async fn paths_outside_ui_are_not_checked_by_the_gui_guard() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    let bearer = "Bearer s3cret-token";
+    let r = get(addr, "/nowhere", "localhost", Some(bearer)).await;
+    assert_eq!(r.status, 404);
+    let request = format!(
+        "POST /nowhere HTTP/1.1\r\nHost: localhost\r\nAuthorization: {bearer}\r\n\
+         Content-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    assert_eq!(exchange(addr, &request).await.status, 404);
+
+    let addr = serve(&[], None).await;
+    let r = send(addr, "POST", "/nowhere", None, None, "").await;
+    assert_eq!(r.status, 404);
+}
+
+#[tokio::test]
+async fn logout_needs_an_allowed_origin_even_with_a_live_session() {
+    let addr = serve(&[], Some(TOKEN)).await;
+    let pair = login(addr).await;
+    for origin in [None, Some("http://evil.example")] {
+        let r = send(addr, "POST", "/ui/logout", origin, Some(&pair), "").await;
+        assert_eq!(r.status, 403, "{origin:?}");
+        assert_eq!(get_with_cookie(addr, "/ui", &pair).await.status, 200);
+    }
+    let r = send(addr, "POST", "/ui/logout", Some(ORIGIN), Some(&pair), "").await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui/login"));
+}
+
+#[tokio::test]
 async fn a_malformed_host_is_a_bad_request() {
     let addr = serve(&[], None).await;
     let r = get(addr, "/ui", "bad host", None).await;
