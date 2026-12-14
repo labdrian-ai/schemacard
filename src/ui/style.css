@@ -74,6 +74,21 @@ caption {
 }
 td, th { text-align: left; padding: 0.25rem 0.75rem; }
 .dim { color: var(--dim); }
+.side .source a { text-decoration: none; font-weight: bold; }
+.side .source.open td { background: var(--line); }
+.side .source.open a::before { content: "> "; color: var(--accent); }
+.side .schema td { padding-top: 0.5rem; padding-left: 1.5rem; }
+.side .leaf td { padding-left: 2.5rem; padding-top: 0; padding-bottom: 0; overflow-wrap: anywhere; }
+.pane .ref { font-size: 1.15rem; margin: 1rem 0 0; overflow-wrap: anywhere; }
+.pane table { margin-bottom: 1.5rem; }
+th { color: var(--dim); font-weight: normal; border-bottom: 1px solid var(--line); }
+.kv th { width: 10rem; border-bottom: 0; vertical-align: top; }
+td { vertical-align: top; }
+td.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.flag { color: var(--accent); border: 1px solid var(--accent); padding: 0 0.35rem; }
+.dropped td { color: var(--dim); text-decoration: line-through; }
+pre { margin: 0.25rem 0 0; padding: 0.5rem 0.75rem; border: 1px solid var(--line); overflow-x: auto; }
+td.error::before { content: "! "; }
 .login { padding: 2rem 1rem; }
 .login form { display: grid; gap: 0.5rem; max-width: 24rem; }
 .login label::after { content: " >"; color: var(--accent); }

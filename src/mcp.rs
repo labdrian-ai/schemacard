@@ -323,6 +323,11 @@ impl CatalogServer {
         }
     }
 
+    /// The store the tools read, shared with the web GUI.
+    pub(crate) fn store(&self) -> Arc<Mutex<Store>> {
+        self.store.clone()
+    }
+
     /// The code repositories the repository tools read.
     pub fn with_repos(mut self, repos: Arc<Repos>) -> Self {
         self.repos = Some(repos);
@@ -953,6 +958,7 @@ pub fn http_router_for(
     };
 
     let allowed_hosts_ui = allowed_hosts.clone();
+    let store_ui = server.store();
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts(allowed_hosts)
         .with_cancellation_token(ct);
@@ -961,7 +967,11 @@ pub fn http_router_for(
 
     let mut router = axum::Router::new()
         .route_service("/mcp", service)
-        .merge(crate::ui::router(&allowed_hosts_ui, token.clone()));
+        .merge(crate::ui::router(
+            store_ui,
+            &allowed_hosts_ui,
+            token.clone(),
+        ));
     if let Some(token) = token {
         let expected = Arc::new(token);
         router = router.layer(axum::middleware::from_fn(

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}{{ source.name }} - schemacard{% endblock %}
+{% block main %}
+    <h1 class="ref">{{ source.name }}</h1>
+    <table class="kv">
+      <caption>source</caption>
+      <tbody>
+        <tr><th>driver</th><td>{{ source.driver }}</td></tr>
+        <tr><th>last sync</th><td>{% if let Some(at) = source.last_synced_at %}{{ at }}{% else %}<span class="dim">never</span>{% endif %}</td></tr>
+        <tr><th>tables</th><td>{{ source.tables }}</td></tr>
+        <tr><th>views</th><td>{{ source.views }}</td></tr>
+        <tr><th>columns</th><td>{{ source.columns }}</td></tr>
+        <tr><th>foreign keys</th><td>{{ source.foreign_keys }}</td></tr>
+        <tr><th>dropped</th><td>{{ source.dropped_objects }}</td></tr>
+{% if let Some(text) = source.description %}
+        <tr><th>description</th><td class="text">{{ text }}</td></tr>
+{% endif %}
+      </tbody>
+    </table>
+    <table>
+      <caption>tables</caption>
+{% if tables.is_empty() %}
+      <tbody><tr><td class="dim">no tables yet</td></tr></tbody>
+{% else %}
+      <thead><tr><th>schema</th><th>name</th><th>kind</th></tr></thead>
+      <tbody>
+{% for t in tables %}
+        <tr><td class="dim">{{ t.schema }}</td><td><a href="{{ t.href }}">{{ t.name }}</a></td><td class="dim">{{ t.kind }}</td></tr>
+{% endfor %}
+      </tbody>
+{% endif %}
+    </table>
+{% endblock %}

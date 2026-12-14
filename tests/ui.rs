@@ -521,3 +521,311 @@ async fn a_malformed_host_is_a_bad_request() {
     assert_eq!(r.status, 400);
     assert_security_headers(&r);
 }
+
+// ----- browse and read (U2a) -----
+
+const SCRIPT: &str = "<script>alert(1)</script>";
+const SCRIPT_ESCAPED: &str = "&#60;script&#62;alert(1)&#60;/script&#62;";
+
+fn column(name: &str, data_type: &str, ordinal: i64) -> schemacard::model::Column {
+    schemacard::model::Column {
+        name: name.into(),
+        data_type: data_type.into(),
+        nullable: name != "id",
+        default: None,
+        ordinal,
+        properties: Default::default(),
+    }
+}
+
+fn shop_table(name: &str, columns: &[&str]) -> schemacard::model::Table {
+    schemacard::model::Table {
+        schema: "main".into(),
+        name: name.into(),
+        kind: schemacard::model::TableKind::Table,
+        columns: columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| column(c, "INTEGER", i as i64 + 1))
+            .collect(),
+        primary_key: vec!["id".into()],
+        row_estimate: Some(42),
+        properties: Default::default(),
+    }
+}
+
+/// The fictional acme shop (customers, orders, products; orders point at
+/// customers), a second source with one table, and catalog text holding HTML.
+fn acme_store() -> Store {
+    use schemacard::model::{ForeignKey, Snapshot};
+    let mut store = Store::open_in_memory().unwrap();
+    let acme = store.add_source("acme", "sqlite", b"sealed").unwrap();
+    let snapshot = Snapshot {
+        tables: vec![
+            shop_table("customers", &["id", "email"]),
+            shop_table("orders", &["id", "customer_id", "total_cents"]),
+            shop_table("products", &["id", "title"]),
+            shop_table(SCRIPT, &["id", SCRIPT]),
+        ],
+        foreign_keys: vec![ForeignKey {
+            name: "orders_customer".into(),
+            from_schema: "main".into(),
+            from_table: "orders".into(),
+            from_columns: vec!["customer_id".into()],
+            to_schema: "main".into(),
+            to_table: "customers".into(),
+            to_columns: vec!["id".into()],
+        }],
+    };
+    store.apply_snapshot(acme, 0, &snapshot).unwrap();
+    let ledger = store.add_source("ledger", "sqlite", b"sealed").unwrap();
+    let snapshot = Snapshot {
+        tables: vec![shop_table("entries", &["id"])],
+        foreign_keys: vec![],
+    };
+    store.apply_snapshot(ledger, 0, &snapshot).unwrap();
+
+    let orders = store.resolve_table(None, "acme:orders").unwrap();
+    store
+        .set_description(orders.id, "One purchase by a customer.", "owner")
+        .unwrap();
+    store
+        .add_note(orders.id, "Totals are in cents.", "owner")
+        .unwrap();
+    store
+        .add_sample_query(
+            orders.id,
+            "Big orders",
+            "SELECT id FROM orders WHERE total_cents > 100",
+            "owner",
+            true,
+        )
+        .unwrap();
+    store
+        .propose_description(orders.id, "A pending text.", "agent")
+        .unwrap();
+    let total = store
+        .resolve_target(None, Some("acme:orders"), Some("total_cents"))
+        .unwrap();
+    store
+        .set_description(total.id, "Order total in cents.", "owner")
+        .unwrap();
+    store
+        .glossary_upsert("order", "A purchase.", "owner", &[orders.id])
+        .unwrap();
+
+    let evil = store
+        .resolve_table(None, &format!("acme:{SCRIPT}"))
+        .unwrap();
+    store.set_description(evil.id, SCRIPT, "owner").unwrap();
+    store.add_note(evil.id, SCRIPT, "owner").unwrap();
+    let evil_column = store
+        .resolve_target(None, Some(&format!("acme:{SCRIPT}")), Some(SCRIPT))
+        .unwrap();
+    store
+        .set_description(evil_column.id, SCRIPT, "owner")
+        .unwrap();
+    let acme_db = store.resolve(Some("acme"), "").unwrap();
+    store.set_description(acme_db.id, SCRIPT, "owner").unwrap();
+    store
+}
+
+async fn serve_store(store: Store, token: Option<&str>) -> std::net::SocketAddr {
+    serve_shared(Arc::new(Mutex::new(store)), token).await
+}
+
+async fn serve_shared(store: Arc<Mutex<Store>>, token: Option<&str>) -> std::net::SocketAddr {
+    let router = http_router(
+        store,
+        vec![],
+        token.map(String::from),
+        CancellationToken::new(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    addr
+}
+
+/// The left column of a page.
+fn nav_of(body: &str) -> &str {
+    let start = body.find("<nav").expect("a nav");
+    let end = body.find("</nav>").expect("a closed nav");
+    &body[start..end]
+}
+
+#[tokio::test]
+async fn the_column_lists_every_source_and_expands_the_selected_one() {
+    let addr = serve_store(acme_store(), None).await;
+    let r = get(addr, "/ui?source=acme", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    let nav = nav_of(&r.body);
+    assert!(nav.contains("href=\"/ui?source=acme\""), "{nav}");
+    assert!(nav.contains("href=\"/ui?source=ledger\""), "{nav}");
+    assert!(
+        nav.contains("href=\"/ui/table?ref=acme%3Amain.orders\""),
+        "{nav}"
+    );
+    assert!(nav.contains("main"), "{nav}");
+    // The other source is listed but not expanded.
+    assert!(!nav.contains("entries"), "{nav}");
+    let r = get(addr, "/ui?source=ledger", "localhost", None).await;
+    let nav = nav_of(&r.body);
+    assert!(nav.contains("entries"), "{nav}");
+    assert!(!nav.contains("orders"), "{nav}");
+    // With no source picked, no source expands.
+    let r = get(addr, "/ui", "localhost", None).await;
+    let nav = nav_of(&r.body);
+    assert!(nav.contains("href=\"/ui?source=acme\""), "{nav}");
+    assert!(!nav.contains("orders") && !nav.contains("entries"), "{nav}");
+    assert!(r.body.contains("pick a source"));
+}
+
+#[tokio::test]
+async fn an_empty_store_says_no_sources_yet() {
+    let addr = serve(&[], None).await;
+    let r = get(addr, "/ui", "localhost", None).await;
+    assert!(nav_of(&r.body).contains("no sources yet"));
+}
+
+#[tokio::test]
+async fn a_source_page_shows_its_summary_and_tables() {
+    let addr = serve_store(acme_store(), None).await;
+    let r = get(addr, "/ui?source=acme", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    assert!(main.contains("acme"));
+    assert!(main.contains("sqlite"));
+    assert!(main.contains("last sync"), "{main}");
+    assert!(main.contains("<th>tables</th><td>4</td>"), "{main}");
+    assert!(main.contains("href=\"/ui/table?ref=acme%3Amain.customers\""));
+    assert!(main.contains("href=\"/ui/table?ref=acme%3Amain.products\""));
+    assert!(!main.contains("entries"));
+}
+
+#[tokio::test]
+async fn the_table_view_shows_columns_keys_and_a_note() {
+    let addr = serve_store(acme_store(), None).await;
+    let r = get(addr, "/ui/table?ref=acme%3Amain.orders", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    for text in [
+        "acme:main.orders",
+        "One purchase by a customer.",
+        "total_cents",
+        "Order total in cents.",
+        "INTEGER",
+        "Totals are in cents.",
+        "orders_customer",
+        "customer_id",
+        "42",
+        "A pending text.",
+        "Big orders",
+        "<pre>SELECT id FROM orders WHERE total_cents &#62; 100</pre>",
+        "order",
+    ] {
+        assert!(main.contains(text), "{text} in {main}");
+    }
+    // The foreign key links the table it points at, and the source stays
+    // expanded in the column with the open table.
+    assert!(main.contains("href=\"/ui/table?ref=acme%3Amain.customers\""));
+    assert!(nav_of(&r.body).contains("href=\"/ui/table?ref=acme%3Amain.products\""));
+    // Read-only: no write form or button in the pane.
+    assert!(!main.contains("<form") && !main.contains("<button"));
+    // The referenced table sees the key coming in.
+    let r = get(addr, "/ui/table?ref=acme:main.customers", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("orders_customer"));
+    assert!(r.body.contains("href=\"/ui/table?ref=acme%3Amain.orders\""));
+}
+
+#[tokio::test]
+async fn an_unknown_source_or_ref_is_a_404_with_the_layout() {
+    let addr = serve_store(acme_store(), None).await;
+    for path in [
+        "/ui?source=%3Cscript%3Ealert(1)%3C/script%3E",
+        "/ui/table?ref=%3Cb%3Ex%3C/b%3E",
+        "/ui/table?ref=acme%3Amain.nope",
+        "/ui/table?ref=",
+        "/ui/table",
+    ] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 404, "{path}");
+        assert_security_headers(&r);
+        assert_eq!(r.header("cache-control"), Some("no-store"), "{path}");
+        assert!(r.body.contains("<nav"), "{path}");
+        assert!(r.body.contains("href=\"/ui?source=acme\""), "{path}");
+        assert!(!r.body.contains(SCRIPT), "{path}");
+    }
+    let r = get(
+        addr,
+        "/ui?source=%3Cscript%3Ealert(1)%3C/script%3E",
+        "localhost",
+        None,
+    )
+    .await;
+    assert!(r.body.contains(SCRIPT_ESCAPED), "{}", r.body);
+    let r = get(addr, "/ui/table?ref=acme%3Amain.nope", "localhost", None).await;
+    assert!(r.body.contains("acme:main.nope"));
+    let r = get(addr, "/ui/table?ref=%3Cb%3Ex%3C/b%3E", "localhost", None).await;
+    assert!(r.body.contains("&#60;b&#62;x&#60;/b&#62;"), "{}", r.body);
+    assert!(!r.body.contains("<b>x"));
+}
+
+#[tokio::test]
+async fn catalog_text_holding_html_is_shown_escaped() {
+    let addr = serve_store(acme_store(), None).await;
+    let table_ref = "/ui/table?ref=acme%3Amain.%3Cscript%3Ealert(1)%3C/script%3E";
+    for path in ["/ui?source=acme", table_ref] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 200, "{path}");
+        assert!(!r.body.contains(SCRIPT), "{path}");
+        assert!(
+            !r.body.to_ascii_lowercase().contains("<script"),
+            "{path}: {}",
+            r.body
+        );
+        assert!(r.body.contains(SCRIPT_ESCAPED), "{path}");
+    }
+    // Description, note and column text of the open table.
+    let r = get(addr, table_ref, "localhost", None).await;
+    assert!(r.body.matches(SCRIPT_ESCAPED).count() >= 5, "{}", r.body);
+}
+
+#[tokio::test]
+async fn the_browse_pages_need_a_session_when_there_is_a_token() {
+    let addr = serve_store(acme_store(), Some(TOKEN)).await;
+    for path in ["/ui/table?ref=acme%3Amain.orders", "/ui?source=acme"] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 303, "{path}");
+        assert_eq!(r.header("location"), Some("/ui/login"));
+    }
+    let pair = login(addr).await;
+    let r = get_with_cookie(addr, "/ui/table?ref=acme%3Amain.orders", &pair).await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("action=\"/ui/logout\""));
+}
+
+#[tokio::test]
+async fn a_store_error_is_a_500_with_no_detail() {
+    let store = Arc::new(Mutex::new(acme_store()));
+    let poisoned = store.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().unwrap();
+        panic!("poison the store lock");
+    })
+    .join();
+    let addr = serve_shared(store, None).await;
+    for path in ["/ui", "/ui?source=acme", "/ui/table?ref=acme%3Amain.orders"] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 500, "{path}");
+        assert_security_headers(&r);
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        assert!(!r.body.contains("poison"), "{path}: {}", r.body);
+    }
+}

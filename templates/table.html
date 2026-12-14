@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}{{ d.reference }} - schemacard{% endblock %}
+{% block main %}
+    <h1 class="ref">{{ d.reference }}{% if d.dropped %} <span class="flag">dropped</span>{% endif %}</h1>
+    <table class="kv">
+      <caption>{{ d.kind }}</caption>
+      <tbody>
+        <tr><th>ref</th><td>{{ d.reference }}</td></tr>
+        <tr><th>kind</th><td>{{ d.kind }}</td></tr>
+{% if d.dropped %}
+        <tr><th>state</th><td class="flag">dropped</td></tr>
+{% endif %}
+{% if let Some(rows) = d.row_estimate %}
+        <tr><th>rows</th><td>about {{ rows }}</td></tr>
+{% endif %}
+{% for (key, value) in properties %}
+        <tr><th>{{ key }}</th><td>{{ value }}</td></tr>
+{% endfor %}
+{% if let Some(text) = d.description %}
+        <tr><th>description</th><td class="text">{{ text.text }}<br><span class="dim">{{ text.author }}, {{ text.updated_at }}</span></td></tr>
+{% endif %}
+{% if !d.primary_key.is_empty() %}
+        <tr><th>primary key</th><td>{{ d.primary_key.join(", ") }}</td></tr>
+{% endif %}
+      </tbody>
+    </table>
+    <table>
+      <caption>columns</caption>
+      <thead><tr><th>name</th><th>type</th><th>null</th><th>default</th><th>pk</th><th>description</th></tr></thead>
+      <tbody>
+{% for c in columns %}
+        <tr{% if c.dropped %} class="dropped"{% endif %}>
+          <td>{{ c.name }}{% if c.dropped %} <span class="flag">dropped</span>{% endif %}</td>
+          <td>{{ c.data_type }}</td>
+          <td>{% if c.nullable %}yes{% else %}<span class="dim">no</span>{% endif %}</td>
+          <td>{% if let Some(v) = c.default %}{{ v }}{% else %}<span class="dim">-</span>{% endif %}</td>
+          <td>{% if c.primary_key %}pk{% else %}<span class="dim">-</span>{% endif %}</td>
+          <td class="text">{% if let Some(text) = c.description %}{{ text }}{% else %}<span class="dim">-</span>{% endif %}{% if !c.properties.is_empty() %}<br><span class="dim">{{ c.properties }}</span>{% endif %}</td>
+        </tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% if !keys_out.is_empty() %}
+    <table>
+      <caption>foreign keys out</caption>
+      <thead><tr><th>name</th><th>columns</th><th>references</th></tr></thead>
+      <tbody>
+{% for k in keys_out %}
+        <tr><td>{{ k.name }}</td><td>{{ k.from_columns }}</td><td><a href="{{ k.href }}">{{ k.other }}</a> ({{ k.to_columns }})</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% if !keys_in.is_empty() %}
+    <table>
+      <caption>foreign keys in</caption>
+      <thead><tr><th>name</th><th>from</th><th>columns</th></tr></thead>
+      <tbody>
+{% for k in keys_in %}
+        <tr><td>{{ k.name }}</td><td><a href="{{ k.href }}">{{ k.other }}</a> ({{ k.from_columns }})</td><td>{{ k.to_columns }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% if !d.relations.is_empty() %}
+    <table>
+      <caption>relations</caption>
+      <thead><tr><th>id</th><th>from</th><th>to</th><th>status</th><th>author</th></tr></thead>
+      <tbody>
+{% for r in d.relations %}
+        <tr><td>{{ r.id }}</td><td>{{ r.from }}</td><td>{{ r.to }}</td><td>{{ r.status }}</td><td class="dim">{{ r.author }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% if !d.notes.is_empty() %}
+    <table>
+      <caption>notes</caption>
+      <thead><tr><th>on</th><th>note</th><th>by</th></tr></thead>
+      <tbody>
+{% for n in d.notes %}
+        <tr><td class="dim">{{ n.reference }}</td><td class="text">{{ n.text }}</td><td class="dim">{{ n.author }}, {{ n.created_at }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% if !d.sample_queries.is_empty() %}
+    <table>
+      <caption>sample queries</caption>
+      <tbody>
+{% for q in d.sample_queries %}
+        <tr><td>{{ q.title }}{% if q.verified %} <span class="dim">verified</span>{% endif %}<br><span class="dim">{{ q.author }}, {{ q.created_at }}</span>
+<pre>{{ q.sql }}</pre></td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% if !d.glossary_terms.is_empty() %}
+    <table>
+      <caption>glossary terms</caption>
+      <tbody>
+{% for term in d.glossary_terms %}
+        <tr><td>{{ term }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% if !d.code_links.is_empty() %}
+    <table>
+      <caption>code links</caption>
+      <thead><tr><th>id</th><th>on</th><th>repo</th><th>path</th><th>status</th><th>explanation</th></tr></thead>
+      <tbody>
+{% for l in d.code_links %}
+        <tr><td>{{ l.id }}</td><td class="dim">{{ l.reference }}</td><td>{{ l.repo }}</td><td>{{ l.path }}</td><td>{{ l.status }}</td><td class="text">{{ l.explanation }}{% if let Some(p) = l.pending_proposal %}<br><span class="dim">proposed:</span> {{ p }}{% endif %}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% if !d.pending_proposals.is_empty() %}
+    <table>
+      <caption>pending proposals</caption>
+      <thead><tr><th>id</th><th>on</th><th>text</th><th>by</th></tr></thead>
+      <tbody>
+{% for p in d.pending_proposals %}
+        <tr><td>{{ p.id }}</td><td class="dim">{{ p.reference }}</td><td class="text">{{ p.text }}</td><td class="dim">{{ p.author }}, {{ p.created_at }}</td></tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% endblock %}

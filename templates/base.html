@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>schemacard</title>
+<title>{% block title %}schemacard{% endblock %}</title>
 <link rel="stylesheet" href="/ui/style.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
     <input id="q" name="q" type="search" autocomplete="off" placeholder="table, column, term">
     <button type="submit">go</button>
   </form>
-{% if logout %}
+{% if nav.logout %}
   <form class="logout" method="post" action="/ui/logout">
     <button type="submit">logout</button>
   </form>
@@ -23,19 +23,25 @@
 <div class="frame">
   <nav class="side" aria-label="sources">
     <table>
-      <caption>00 sources</caption>
+      <caption>{{ "{:02}"|format(nav.sources.len()) }} sources</caption>
       <tbody>
+{% if nav.sources.is_empty() %}
         <tr><td class="dim">no sources yet</td></tr>
+{% endif %}
+{% for source in nav.sources %}
+        <tr class="source{% if source.open %} open{% endif %}"><td><a href="{{ source.href }}">{{ source.name }}</a></td></tr>
+{% for schema in source.schemas %}
+        <tr class="schema"><td class="dim">{{ schema.name }}</td></tr>
+{% for table in schema.tables %}
+        <tr class="leaf"><td><a href="{{ table.href }}">{{ table.name }}</a>{% if table.kind == "view" %} <span class="dim">view</span>{% endif %}</td></tr>
+{% endfor %}
+{% endfor %}
+{% endfor %}
       </tbody>
     </table>
   </nav>
   <main class="pane">
-    <table>
-      <caption>01 catalog</caption>
-      <tbody>
-        <tr><td class="dim">pick a source on the left, or search above</td></tr>
-      </tbody>
-    </table>
+{% block main %}{% endblock %}
   </main>
 </div>
 </body>

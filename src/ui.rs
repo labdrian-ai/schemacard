@@ -4,16 +4,21 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use anyhow::Result;
 use askama::Template;
 use axum::{
     Router,
     body::Bytes,
-    extract::{Request, State},
+    extract::{Query, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+
+use serde::Deserialize;
+
+use crate::store::{ForeignKeyView, SourceSummary, Store, TableDescription};
 
 const STYLE: &str = include_str!("ui/style.css");
 
@@ -21,12 +26,197 @@ const STYLE: &str = include_str!("ui/style.css");
 const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; \
                    frame-ancestors 'none'; base-uri 'none'";
 
-/// The base layout: top bar, sources column, main pane.
-#[derive(Template)]
-#[template(path = "base.html")]
-struct BasePage {
+/// The left column every page shares: all sources, and the selected one
+/// opened into its schemas and tables.
+struct Nav {
     /// Whether to show the logout button (only when a token is set).
     logout: bool,
+    sources: Vec<NavSource>,
+}
+
+struct NavSource {
+    name: String,
+    href: String,
+    /// The selected source: its schemas are listed below it.
+    open: bool,
+    schemas: Vec<NavSchema>,
+}
+
+struct NavSchema {
+    name: String,
+    tables: Vec<NavTable>,
+}
+
+struct NavTable {
+    name: String,
+    kind: String,
+    href: String,
+}
+
+/// The query value of a link: the form encoding, which axum's `Query` reads.
+fn encode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+fn source_href(source: &str) -> String {
+    format!("/ui?source={}", encode(source))
+}
+
+/// The link to a table; the reference resolver takes `schema.table` whole.
+fn table_href(source: &str, qualified: &str) -> String {
+    format!("/ui/table?ref={}", encode(&format!("{source}:{qualified}")))
+}
+
+fn build_nav(store: &Store, logout: bool, selected: Option<&str>) -> Result<Nav> {
+    let mut sources = Vec::new();
+    for name in store.source_names()? {
+        let open = selected == Some(name.as_str());
+        let mut schemas: Vec<NavSchema> = Vec::new();
+        if open {
+            for t in store.live_tables(&name)? {
+                if schemas.last().is_none_or(|s| s.name != t.schema) {
+                    schemas.push(NavSchema {
+                        name: t.schema.clone(),
+                        tables: Vec::new(),
+                    });
+                }
+                if let Some(schema) = schemas.last_mut() {
+                    schema.tables.push(NavTable {
+                        href: table_href(&name, &format!("{}.{}", t.schema, t.name)),
+                        name: t.name,
+                        kind: t.kind,
+                    });
+                }
+            }
+        }
+        sources.push(NavSource {
+            href: source_href(&name),
+            name,
+            open,
+            schemas,
+        });
+    }
+    Ok(Nav { logout, sources })
+}
+
+#[derive(Template)]
+#[template(path = "index.html")]
+struct IndexPage {
+    nav: Nav,
+}
+
+#[derive(Template)]
+#[template(path = "source.html")]
+struct SourcePage {
+    nav: Nav,
+    source: SourceSummary,
+    tables: Vec<TableRow>,
+}
+
+struct TableRow {
+    schema: String,
+    name: String,
+    kind: String,
+    href: String,
+}
+
+#[derive(Template)]
+#[template(path = "error.html")]
+struct ErrorPage {
+    nav: Nav,
+    message: String,
+}
+
+#[derive(Template)]
+#[template(path = "table.html")]
+struct TablePage {
+    nav: Nav,
+    d: TableDescription,
+    properties: Vec<(String, String)>,
+    columns: Vec<ColumnView>,
+    keys_out: Vec<KeyView>,
+    keys_in: Vec<KeyView>,
+}
+
+struct ColumnView {
+    name: String,
+    data_type: String,
+    nullable: bool,
+    default: Option<String>,
+    primary_key: bool,
+    description: Option<String>,
+    dropped: bool,
+    properties: String,
+}
+
+/// A foreign key seen from the open table: the table at its other end,
+/// linked, and the two column lists.
+struct KeyView {
+    name: String,
+    other: String,
+    href: String,
+    from_columns: String,
+    to_columns: String,
+}
+
+fn properties_rows(properties: Option<&crate::model::Properties>) -> Vec<(String, String)> {
+    properties
+        .map(|map| {
+            map.iter()
+                .map(|(k, v)| match v {
+                    serde_json::Value::String(s) => (k.clone(), s.clone()),
+                    other => (k.clone(), other.to_string()),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn table_page(nav: Nav, d: TableDescription) -> TablePage {
+    let source = d.source.clone();
+    let key = |fk: &ForeignKeyView, other: &str| KeyView {
+        name: fk.name.clone(),
+        other: other.to_string(),
+        href: table_href(&source, other),
+        from_columns: fk.from_columns.join(", "),
+        to_columns: fk.to_columns.join(", "),
+    };
+    let keys_out = d
+        .foreign_keys_out
+        .iter()
+        .map(|fk| key(fk, &fk.to))
+        .collect();
+    let keys_in = d
+        .foreign_keys_in
+        .iter()
+        .map(|fk| key(fk, &fk.from))
+        .collect();
+    let columns = d
+        .columns
+        .iter()
+        .map(|c| ColumnView {
+            name: c.name.clone(),
+            data_type: c.data_type.clone(),
+            nullable: c.nullable,
+            default: c.default.clone(),
+            primary_key: c.primary_key,
+            description: c.description.clone(),
+            dropped: c.dropped,
+            properties: properties_rows(c.properties.as_ref())
+                .into_iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        })
+        .collect();
+    TablePage {
+        properties: properties_rows(d.properties.as_ref()),
+        nav,
+        d,
+        columns,
+        keys_out,
+        keys_in,
+    }
 }
 
 /// A host (lowercase, no brackets) and an optional port, as rmcp compares them.
@@ -121,6 +311,7 @@ const COOKIE: &str = "schemacard_session";
 /// What the `/ui` handlers and guards share.
 #[derive(Clone)]
 struct Gui {
+    store: Arc<Mutex<Store>>,
     hosts: Arc<Vec<Authority>>,
     /// The configured token, trimmed; `None` opens the GUI with no login.
     token: Option<Arc<String>>,
@@ -166,8 +357,13 @@ impl Gui {
 /// the Host check, a write needs an allowed `Origin`, and with a token every
 /// page but the login form and the stylesheet needs a session cookie from
 /// that form.
-pub(crate) fn router(allowed_hosts: &[String], token: Option<String>) -> Router {
+pub(crate) fn router(
+    store: Arc<Mutex<Store>>,
+    allowed_hosts: &[String],
+    token: Option<String>,
+) -> Router {
     let gui = Gui {
+        store,
         hosts: Arc::new(allowed(allowed_hosts)),
         token: token.map(Arc::new),
         sessions: Arc::default(),
@@ -175,6 +371,7 @@ pub(crate) fn router(allowed_hosts: &[String], token: Option<String>) -> Router 
     let hosts = gui.hosts.clone();
     Router::new()
         .route("/ui", get(index))
+        .route("/ui/table", get(table))
         .route("/ui/style.css", get(style))
         .route("/ui/login", get(login_page).post(login))
         .route("/ui/logout", post(logout))
@@ -324,18 +521,124 @@ pub(crate) fn security_headers(response: &mut Response) {
     }
 }
 
-async fn index(State(gui): State<Gui>) -> Response {
-    let page = BasePage {
-        logout: gui.token.is_some(),
-    };
+/// A page read from the store, rendered once the lock is gone.
+enum Page {
+    Index(IndexPage),
+    Source(SourcePage),
+    Table(Box<TablePage>),
+    /// A 404 with the full layout.
+    Missing(ErrorPage),
+}
+
+impl Page {
+    fn respond(self) -> Response {
+        match self {
+            Page::Index(p) => html(StatusCode::OK, &p),
+            Page::Source(p) => html(StatusCode::OK, &p),
+            Page::Table(p) => html(StatusCode::OK, &*p),
+            Page::Missing(p) => html(StatusCode::NOT_FOUND, &p),
+        }
+    }
+}
+
+fn html(status: StatusCode, page: &impl Template) -> Response {
     match page.render() {
         Ok(body) => (
+            status,
             [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
             Html(body),
         )
             .into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(_) => failed(),
     }
+}
+
+/// A 500 that says nothing about what went wrong.
+fn failed() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+    )
+        .into_response()
+}
+
+impl Gui {
+    /// Reads a page under the store lock, which is gone before any render or
+    /// `.await`. A store error gives a bare 500.
+    fn read(&self, load: impl FnOnce(&Store) -> Result<Page>) -> Response {
+        let page = crate::sync::lock(&self.store).and_then(|store| load(&store));
+        match page {
+            Ok(page) => page.respond(),
+            Err(_) => failed(),
+        }
+    }
+
+    fn missing(&self, store: &Store, message: String) -> Result<Page> {
+        Ok(Page::Missing(ErrorPage {
+            nav: build_nav(store, self.token.is_some(), None)?,
+            message,
+        }))
+    }
+}
+
+/// Whether a lookup failed in the database, not because the name matched
+/// nothing.
+fn is_store_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|c| c.is::<rusqlite::Error>())
+}
+
+#[derive(Deserialize)]
+struct SourceQuery {
+    source: Option<String>,
+}
+
+async fn index(State(gui): State<Gui>, Query(query): Query<SourceQuery>) -> Response {
+    let selected = query.source.filter(|s| !s.is_empty());
+    gui.read(|store| {
+        let logout = gui.token.is_some();
+        let Some(name) = selected else {
+            let nav = build_nav(store, logout, None)?;
+            return Ok(Page::Index(IndexPage { nav }));
+        };
+        let Some(source) = store.sources()?.into_iter().find(|s| s.name == name) else {
+            return gui.missing(store, format!("no source named {name}"));
+        };
+        let tables = store
+            .live_tables(&name)?
+            .into_iter()
+            .map(|t| TableRow {
+                href: table_href(&name, &format!("{}.{}", t.schema, t.name)),
+                schema: t.schema,
+                name: t.name,
+                kind: t.kind,
+            })
+            .collect();
+        let nav = build_nav(store, logout, Some(&name))?;
+        Ok(Page::Source(SourcePage {
+            nav,
+            source,
+            tables,
+        }))
+    })
+}
+
+#[derive(Deserialize)]
+struct TableQuery {
+    r#ref: Option<String>,
+}
+
+async fn table(State(gui): State<Gui>, Query(query): Query<TableQuery>) -> Response {
+    let reference = query.r#ref.unwrap_or_default();
+    gui.read(|store| {
+        let object = match store.resolve_table(None, &reference) {
+            Ok(object) => object,
+            Err(e) if is_store_error(&e) => return Err(e),
+            Err(_) => return gui.missing(store, format!("no table matches {reference:?}")),
+        };
+        let d = store.describe_table(&object)?;
+        let nav = build_nav(store, gui.token.is_some(), Some(&d.source))?;
+        Ok(Page::Table(Box::new(table_page(nav, d))))
+    })
 }
 
 async fn style() -> Response {

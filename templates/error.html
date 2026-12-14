@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}not found - schemacard{% endblock %}
+{% block main %}
+    <table>
+      <caption>not found</caption>
+      <tbody>
+        <tr><td class="error" role="alert">{{ message }}</td></tr>
+        <tr><td class="dim">pick a source on the left</td></tr>
+      </tbody>
+    </table>
+{% endblock %}
