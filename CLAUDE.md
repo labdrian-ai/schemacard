@@ -10,6 +10,7 @@ Start with the playbook wiki: [docs/playbook/README.md](docs/playbook/README.md)
 - `trysm:reviewer` writes the per-commit review records; the trysm rounds of a risky unit also count as the reviewer read that `close` and R20 ask for, so `playbook:reviewer` runs only on a change with no trysm review. Builder mode, if ever switched on, uses `playbook:builder` ([audit-2026-12-14-3](docs/playbook/works/audit-2026-12-14/decisions.md)).
 - trysm's "feature document" is `docs/playbook/works/<work>/spec.md`; a work is closed only with the playbook's `close` ([audit-2026-12-14-4](docs/playbook/works/audit-2026-12-14/decisions.md)).
 - memorycard keeps personal and session memory; a project fact or decision found in a Key Learnings section is proposed for the wiki or the rules, and is the project's only once accepted ([audit-2026-12-14-5](docs/playbook/works/audit-2026-12-14/decisions.md)).
+- A regression test must fail when its fix is reverted: run it against the base commit before committing, and say in the report that it failed there (accepted by the owner on 2026-12-14, after two such tests in web-ui U1a guarded nothing).
 - Use the Edit tool for multi-line replacements; never multi-line sd. A PreToolUse hook (`.claude/hooks/no-multiline-sd.py`, tested by `python3 .claude/hooks/test_no_multiline_sd.py`) refuses the common forms; it is a convenience guard with known limits listed in its docstring, and the rule still holds where it is silent ([audit-2026-12-14-6](docs/playbook/works/audit-2026-12-14/decisions.md)).
 
 ## Toolchain
