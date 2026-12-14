@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "be53ea8c61df0e4d07acc05ef46d49e45b50a1a9",
+    "head": "6d3edb4120acc130a0377dbc02132a851c1e8706",
+    "diff_sha256": "c539fbbd804ca01cd5c1b028cffa3658a6916dcb1ab3c79996579cc978f335f9",
+    "paths": [
+      "src/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "be53ea8c61df0e4d07acc05ef46d49e45b50a1a9",
+      "head": "6d3edb4120acc130a0377dbc02132a851c1e8706",
+      "diff_sha256": "c539fbbd804ca01cd5c1b028cffa3658a6916dcb1ab3c79996579cc978f335f9"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:997-1011",
+        "severity": "WARNING",
+        "claim": "The new tests (src/ui.rs:1252-1338) call only `describe_in` with a stub save. They never go through the `describe` handler. The handler is now a thin wrapper that passes `Store::set_description_if_current` to `describe_in`. Suppose a later edit makes `describe` do its own save-and-match inline again (the pre-change shape) and builds the 409 with `describe_form`, or re-reads the description. Both new tests still pass, because `describe_in` is unchanged. Real-store handler tests cannot tell the found description from the re-read one, since the two are equal when nothing writes in between. So the contract 'a test fails if the save handler builds it inline / calls describe_form / re-reads' holds only for changes made inside `describe_in`, not for the handler itself. Changes inside `describe_in` or `conflict_page` are caught: describe_form or a re-read would give status 200 or version X, and the tests assert CONFLICT, the found text and version, and that X's text and version are absent.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk @@ -999,21 +999,41 @@: describe now only delegates to describe_in(..., Store::set_description_if_current)",
+          "diff hunk @@ -1229,6 +1249,95 @@: stale_page calls super::describe_in directly; no test calls the describe handler with a stale save"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the whole diff /tmp/claude-1000/s/177215243700/scratchpad/u3a-fix5.diff (src/ui.rs, two hunks)",
+      "Before/after match in describe vs describe_in: the same check order (describable -> missing 404; author; save; Saved|Unchanged -> 303 redirect; Stale -> conflict_page; store error -> Err/500; other error -> describe_form 400). The only change is that the save is a parameter, and production passes Store::set_description_if_current, whose signature (store.rs:951-957: &mut self, i64, Option<i64>, &str, &str -> Result<DescriptionSave>) matches the FnOnce bound",
+      "No cfg flags and no test-only production path: describe_in is used by the handler, and the closure parameter is the only seam",
+      "describe_page (GET, ui.rs:972-987), conflict_page (ui.rs:1040-1065), describe_form/describe_form_at (ui.rs:915-946) and Page::respond status mapping (ui.rs:634-647) are unchanged by the diff",
+      "Test setup checked against the worktree: Gui fields (ui.rs:402-409), Description fields (store.rs:255-262), Store::open_in_memory/add_source/apply_snapshot/table_id/set_description signatures (store.rs:403,442,566,590,934). conflict_page uses only gui.token from the test's separate Gui, so the separate empty store in the test Gui does not affect the result",
+      "Mutations reasoned against the tests: conflict_page swapped for describe_form -> status 200 and version X, caught; current_description re-read inside conflict_page -> X's text and version, caught; found ignored for None -> version X, caught",
+      "Not run: cargo fmt --check, cargo clippy, cargo test (reviewer may not run commands); the template strings 'the description changed since', 'the description now saved' and name=\"version\" value=... were not checked against templates"
+    ]
+  }
+}

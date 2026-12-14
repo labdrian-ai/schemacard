@@ -1,0 +1,17 @@
+{
+  "kind": "sweep",
+  "base": "be53ea8c61df0e4d07acc05ef46d49e45b50a1a9",
+  "head": "6d3edb4120acc130a0377dbc02132a851c1e8706",
+  "diff_sha256": "c539fbbd804ca01cd5c1b028cffa3658a6916dcb1ab3c79996579cc978f335f9",
+  "outcome": "clean",
+  "t1": {
+    "deleted_or_renamed": [],
+    "removed_names": []
+  },
+  "t2": [],
+  "t3": [],
+  "t4": {
+    "leftovers": [],
+    "orphaned_fixtures": []
+  }
+}
