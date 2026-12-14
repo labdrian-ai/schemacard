@@ -1,0 +1,59 @@
+# Spec: web-ui
+
+Type: Feature that adds a technology (Define, Technology, Skills), with an interface (Design).
+
+Status: accepted ([web-ui-7](decisions.md)).
+
+Delivery: commit directly to main, one commit per unit. Each unit is built through the trysm chain (builder, sweeper, reviewer, verifier) with `Build mode: builder` ([web-ui-1](decisions.md)).
+
+## What and why
+
+A person who keeps the catalog (the owner or a data steward) has only the CLI today to read it and to approve what agents propose. The GUI gives that person a browser view of the same store: browse sources, schemas and tables, search, read a table (columns, types, keys, foreign keys, code links, notes, properties), edit descriptions, add notes, keep the glossary, and approve or reject the review queue ([web-ui-1](decisions.md), [web-ui-6](decisions.md)).
+
+It is served by `schemacard serve --http` beside `/mcp`, under `/ui`, for one person, behind the token `serve` already uses: a login form turns the token into an in-memory session cookie, and writes check `Origin` ([web-ui-2](decisions.md)). A person approving in the GUI is the person the product's limits require ([schemacard-v0-1-5](../schemacard-v0-1/decisions.md)).
+
+## Out of scope
+
+- Several users, sign-in through an identity provider, roles or teams.
+- Adding or removing sources and repositories, entering credentials, or starting a sync: no form takes a secret ([web-ui-6](decisions.md)).
+- JavaScript, partial page updates, a JSON API for the GUI ([web-ui-4](decisions.md)).
+- Running SQL against a source, or showing a connection string.
+
+## Technology
+
+| Need | Choice | Source, date |
+|------|--------|--------------|
+| HTML templates | askama 0.16 (0.16.1 today), `.html` template files, escaping on by default; rendered into axum's `Html` ([web-ui-4](decisions.md)) | https://github.com/askama-rs/askama (book: template syntax, frameworks), crates.io, 2026-12-14 |
+| HTTP | the existing axum router of `serve` | already in `technology.md` |
+| Styles | one CSS file embedded in the binary, terminal-like ([web-ui-5](decisions.md)) | — |
+
+## Skills
+
+- `trysm:anti-generic-design` while writing the pages and the CSS, so the terminal look does not drift into the stock SaaS look ([web-ui-7](decisions.md)).
+- No new skill for askama: its book covers what the units need.
+
+## Design
+
+Terminal-like ([web-ui-5](decisions.md)): monospace stack everywhere, dark by default with high contrast. Accepted with this spec ([web-ui-7](decisions.md)): a light scheme under `prefers-color-scheme: light`; a left column of sources, schemas and tables, a top search field, and a main pane with the table view; tables, not cards. The details go to `docs/playbook/design.md` with U6.
+
+## Check that says it is done
+
+- Integration tests drive the `serve` router in process (no browser):
+  - with a token: a page without a session goes to the login form; a wrong token is refused; the right one sets an HttpOnly, SameSite=Strict session cookie; logout ends it; a write whose `Origin` is not an allowed host is refused;
+  - with no token on loopback, `/ui` opens directly;
+  - catalog text holding HTML (`<script>` in a description, a note, a glossary term) is shown escaped;
+  - each action writes what its CLI command writes, and the review queue changes state as `review` does;
+  - `/mcp` behaves as before.
+- A manual run of `serve --http` on a temporary store with the acme shop sample shows each page.
+- The checks pass: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+
+## Units
+
+| Unit | What | Check | Risk | Status |
+|------|------|-------|------|--------|
+| U1 | `/ui` in the `serve` router: login form, session cookie, logout, `Origin` check on writes, security headers (CSP without scripts), the base layout and the embedded CSS | The auth and header tests above | 2,3 | Pending |
+| U2 | Browse and read: the sources, schemas and tables column, the table view, and search | Escaping tests; pages render from a sample store | 2 | Pending |
+| U3 | Edit table and column descriptions; add notes | Writes match `annotate` and `note`; `Origin` refused | 1,2 | Pending |
+| U4 | The review queue: descriptions, links `L<id>`, relations `R<id>`, approve and reject | State changes match `review` | 1,2 | Pending |
+| U5 | The glossary: browse, add, approve, reject | Writes match `glossary` | 1,2 | Pending |
+| U6 | README "Web GUI", CHANGELOG, `design.md`, product and technology pages; the manual run | Reading; wiki check; the manual run | none | Pending |
