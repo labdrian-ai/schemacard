@@ -24,26 +24,77 @@ const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-ac
 #[template(path = "base.html")]
 struct BasePage;
 
+/// A host (lowercase, no brackets) and an optional port, as rmcp compares them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Authority {
+    host: String,
+    port: Option<u16>,
+}
+
+impl Authority {
+    fn new(host: &str, port: Option<u16>) -> Self {
+        Self {
+            host: host
+                .trim_matches('[')
+                .trim_matches(']')
+                .to_ascii_lowercase(),
+            port,
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        let a = axum::http::uri::Authority::try_from(value.trim()).ok()?;
+        Some(Self::new(a.host(), a.port_u16()))
+    }
+
+    /// An allowed entry with a port matches only that port; one without
+    /// matches any port.
+    fn allows(&self, request: &Authority) -> bool {
+        self.host == request.host && self.port.is_none_or(|p| request.port == Some(p))
+    }
+}
+
+/// The authority of a request: the `Host` header, else the URI's own
+/// authority. `None` when there is neither or the header is malformed.
+fn authority_of(uri: &axum::http::Uri, headers: &axum::http::HeaderMap) -> Option<Authority> {
+    match headers.get(header::HOST) {
+        Some(value) => Authority::parse(value.to_str().ok()?),
+        None => uri
+            .authority()
+            .map(|a| Authority::new(a.host(), a.port_u16())),
+    }
+}
+
+/// Whether a request path belongs to the GUI.
+pub fn is_ui_path(path: &str) -> bool {
+    path == "/ui" || path.starts_with("/ui/")
+}
+
 /// The `/ui` routes. `allowed_hosts` is the list already normalised by the
-/// caller (never empty); a request whose `Host` is not in it gets a 403.
+/// caller (never empty). A request whose authority is not allowed gets a
+/// 403, one with no usable authority a 400, as `/mcp` does. The layer also
+/// wraps the fallback, so a path under `/ui` that matches no page gets its
+/// 404 through the same check and headers.
 pub fn router(allowed_hosts: &[String]) -> Router {
-    let hosts: Arc<Vec<String>> = Arc::new(allowed_hosts.iter().map(|h| host_only(h)).collect());
+    let hosts: Arc<Vec<Authority>> = Arc::new(
+        allowed_hosts
+            .iter()
+            .map(|h| {
+                // A bare IPv6 address is no valid authority: keep it whole.
+                Authority::parse(h).unwrap_or_else(|| Authority::new(h.trim(), None))
+            })
+            .collect(),
+    );
     Router::new()
         .route("/ui", get(index))
         .route("/ui/style.css", get(style))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let hosts = hosts.clone();
             async move {
-                let allowed = request
-                    .headers()
-                    .get(header::HOST)
-                    .and_then(|v| v.to_str().ok())
-                    .map(host_only)
-                    .is_some_and(|h| hosts.iter().any(|a| a.eq_ignore_ascii_case(&h)));
-                let mut response = if allowed {
-                    next.run(request).await
-                } else {
-                    StatusCode::FORBIDDEN.into_response()
+                let mut response = match authority_of(request.uri(), request.headers()) {
+                    None => StatusCode::BAD_REQUEST.into_response(),
+                    Some(got) if hosts.iter().any(|a| a.allows(&got)) => next.run(request).await,
+                    Some(_) => StatusCode::FORBIDDEN.into_response(),
                 };
                 security_headers(&mut response);
                 response
@@ -51,21 +102,8 @@ pub fn router(allowed_hosts: &[String]) -> Router {
         }))
 }
 
-/// The host of a `Host` header value without its port: `localhost:80`,
-/// `[::1]:8080` and `::1` give `localhost`, `::1` and `::1`.
-fn host_only(value: &str) -> String {
-    let value = value.trim();
-    if let Some(rest) = value.strip_prefix('[') {
-        return rest.split(']').next().unwrap_or(rest).to_string();
-    }
-    match value.split_once(':') {
-        // More than one colon is a bare IPv6 address, not host:port.
-        Some((host, port)) if !port.contains(':') => host.to_string(),
-        _ => value.to_string(),
-    }
-}
-
-fn security_headers(response: &mut Response) {
+/// The headers every `/ui` response carries, errors included.
+pub fn security_headers(response: &mut Response) {
     let headers = response.headers_mut();
     for (name, value) in [
         ("content-security-policy", CSP),
@@ -104,14 +142,40 @@ async fn style() -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::host_only;
+    use super::{Authority, authority_of};
+    use axum::http::{HeaderMap, HeaderValue, Uri, header};
+
+    fn host(value: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_str(value).unwrap());
+        h
+    }
 
     #[test]
-    fn the_port_is_stripped() {
-        assert_eq!(host_only("localhost:8080"), "localhost");
-        assert_eq!(host_only("[::1]:8080"), "::1");
-        assert_eq!(host_only("[::1]"), "::1");
-        assert_eq!(host_only("::1"), "::1");
-        assert_eq!(host_only(" 127.0.0.1 "), "127.0.0.1");
+    fn the_host_header_is_normalised() {
+        let uri = Uri::from_static("/ui");
+        let got = authority_of(&uri, &host("LocalHost:80")).unwrap();
+        assert_eq!(got, Authority::new("localhost", Some(80)));
+        let got = authority_of(&uri, &host("[::1]:8080")).unwrap();
+        assert_eq!(got, Authority::new("::1", Some(8080)));
+    }
+
+    #[test]
+    fn without_a_host_the_uri_authority_is_used() {
+        let uri = Uri::from_static("http://Catalog.Example:8443/ui");
+        let got = authority_of(&uri, &HeaderMap::new()).unwrap();
+        assert_eq!(got, Authority::new("catalog.example", Some(8443)));
+    }
+
+    #[test]
+    fn with_neither_there_is_no_authority() {
+        let uri = Uri::from_static("/ui");
+        assert!(authority_of(&uri, &HeaderMap::new()).is_none());
+    }
+
+    #[test]
+    fn a_malformed_host_is_no_authority() {
+        let uri = Uri::from_static("http://localhost/ui");
+        assert!(authority_of(&uri, &host("bad host")).is_none());
     }
 }

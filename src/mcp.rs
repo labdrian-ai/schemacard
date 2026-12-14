@@ -910,8 +910,10 @@ pub struct HttpOptions {
 /// Host header values accepted when none are given: loopback only.
 pub const DEFAULT_ALLOWED_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 
-/// The HTTP app: the MCP endpoint at `/mcp`, the Host check, and the bearer
-/// check when a token is set. An empty host list means the loopback
+/// The HTTP app: the MCP endpoint at `/mcp`, the web GUI under `/ui` (its
+/// own Host check and security headers), the Host check, and the bearer
+/// check when a token is set. Until the login form lands, a token also
+/// closes `/ui` behind the bearer. An empty host list means the loopback
 /// defaults, never "any host"; a blank token is refused, never "no auth".
 pub fn http_router(
     store: Arc<Mutex<Store>>,
@@ -923,6 +925,7 @@ pub fn http_router(
 }
 
 /// `http_router` for a server already built, such as one with repositories.
+/// It serves `/mcp` and the GUI under `/ui` the same way.
 pub fn http_router_for(
     server: CatalogServer,
     allowed_hosts: Vec<String>,
@@ -962,6 +965,7 @@ pub fn http_router_for(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 let expected = expected.clone();
                 async move {
+                    let gui = crate::ui::is_ui_path(request.uri().path());
                     let authorized = request
                         .headers()
                         .get(axum::http::header::AUTHORIZATION)
@@ -973,7 +977,11 @@ pub fn http_router_for(
                     if authorized {
                         next.run(request).await
                     } else {
-                        axum::http::StatusCode::UNAUTHORIZED.into_response()
+                        let mut response = axum::http::StatusCode::UNAUTHORIZED.into_response();
+                        if gui {
+                            crate::ui::security_headers(&mut response);
+                        }
+                        response
                     }
                 }
             },

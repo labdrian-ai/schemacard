@@ -146,3 +146,58 @@ async fn a_token_keeps_the_gui_closed() {
     let ok = get(addr, "/ui", "localhost", Some("Bearer s3cret-token")).await;
     assert_eq!(ok.status, 200);
 }
+
+#[tokio::test]
+async fn the_unauthorized_reply_carries_the_gui_headers() {
+    let addr = serve(&[], Some("s3cret-token")).await;
+    for path in ["/ui", "/ui/style.css", "/ui/other"] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 401, "{path}");
+        assert_security_headers(&r);
+    }
+    let mcp = get(addr, "/mcp", "localhost", None).await;
+    assert_eq!(mcp.status, 401);
+    assert!(mcp.header("content-security-policy").is_none());
+}
+
+#[tokio::test]
+async fn an_entry_with_a_port_matches_only_that_port() {
+    let addr = serve(&["catalog.example:8443"], None).await;
+    assert_eq!(
+        get(addr, "/ui", "catalog.example:8443", None).await.status,
+        200
+    );
+    assert_eq!(
+        get(addr, "/ui", "catalog.example:9000", None).await.status,
+        403
+    );
+    assert_eq!(get(addr, "/ui", "catalog.example", None).await.status, 403);
+}
+
+#[tokio::test]
+async fn the_host_is_compared_in_lowercase() {
+    let addr = serve(&[], None).await;
+    assert_eq!(get(addr, "/ui", "LOCALHOST", None).await.status, 200);
+    assert_eq!(get(addr, "/ui", "LocalHost:8080", None).await.status, 200);
+}
+
+#[tokio::test]
+async fn an_unknown_path_under_ui_is_checked_and_marked() {
+    let addr = serve(&[], None).await;
+    for path in ["/ui/", "/ui/anything", "/ui/a/b"] {
+        let ok = get(addr, path, "localhost", None).await;
+        assert_eq!(ok.status, 404, "{path}");
+        assert_security_headers(&ok);
+        let bad = get(addr, path, "evil.example", None).await;
+        assert_eq!(bad.status, 403, "{path}");
+        assert_security_headers(&bad);
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_host_is_a_bad_request() {
+    let addr = serve(&[], None).await;
+    let r = get(addr, "/ui", "bad host", None).await;
+    assert_eq!(r.status, 400);
+    assert_security_headers(&r);
+}
