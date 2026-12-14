@@ -240,6 +240,9 @@ pub struct SearchHit {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Description {
+    /// The description row's id, the GUI's edit-form version; not in the JSON.
+    #[serde(skip)]
+    pub id: i64,
     pub text: String,
     pub author: String,
     pub updated_at: String,
@@ -1644,11 +1647,12 @@ fn reindex_term(conn: &Connection, term_id: i64) -> Result<()> {
 fn current_description(conn: &Connection, object_id: i64) -> Result<Option<Description>> {
     Ok(conn
         .query_row(
-            "SELECT body, author, coalesce(reviewed_at, created_at) FROM descriptions
+            "SELECT body, author, coalesce(reviewed_at, created_at), id FROM descriptions
              WHERE object_id = ?1 AND status = 'approved' ORDER BY id DESC LIMIT 1",
             [object_id],
             |r| {
                 Ok(Description {
+                    id: r.get(3)?,
                     text: r.get(0)?,
                     author: r.get(1)?,
                     updated_at: r.get(2)?,

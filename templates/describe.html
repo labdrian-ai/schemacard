@@ -4,11 +4,15 @@
     <h1 class="ref">{{ reference }}</h1>
     <form method="post" action="/ui/describe">
       <input type="hidden" name="id" value="{{ id }}">
+      <input type="hidden" name="version" value="{{ version }}">
       <table>
         <caption>edit description</caption>
         <tbody>
 {% if let Some(message) = error %}
           <tr><td class="error" role="alert">{{ message }}</td></tr>
+{% endif %}
+{% if let Some(newer) = newer %}
+          <tr><td>the description now saved: <q>{{ newer }}</q></td></tr>
 {% endif %}
           <tr><td><textarea name="text" rows="8" aria-label="description">{{ text }}</textarea></td></tr>
           <tr><td><button type="submit">save</button> <a href="{{ back }}">back to the table</a></td></tr>

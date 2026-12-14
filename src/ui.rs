@@ -18,7 +18,9 @@ use axum::{
 
 use serde::Deserialize;
 
-use crate::store::{ForeignKeyView, ObjectRow, SourceSummary, Store, TableDescription};
+use crate::store::{
+    Description, ForeignKeyView, ObjectRow, SourceSummary, Store, TableDescription,
+};
 
 const STYLE: &str = include_str!("ui/style.css");
 
@@ -637,6 +639,7 @@ impl Page {
             Page::Missing(p) => html(StatusCode::NOT_FOUND, &p),
             Page::Search(p) if p.error.is_some() => html(StatusCode::BAD_REQUEST, &*p),
             Page::Search(p) => html(StatusCode::OK, &*p),
+            Page::Describe(p) if p.conflict => html(StatusCode::CONFLICT, &*p),
             Page::Describe(p) if p.error.is_some() => html(StatusCode::BAD_REQUEST, &*p),
             Page::Describe(p) => html(StatusCode::OK, &*p),
             Page::Redirect(to) => see_other(&to),
@@ -879,6 +882,12 @@ struct DescribePage {
     /// The table view to go back to.
     back: String,
     error: Option<String>,
+    /// The id of the approved description the form shows, empty for none.
+    version: String,
+    /// On a conflict, the approved description saved meanwhile.
+    newer: Option<String>,
+    /// The form was posted over a description that changed: a 409.
+    conflict: bool,
 }
 
 /// The object an edit form is for, a table, a view or a column, and the id of
@@ -910,6 +919,7 @@ fn describe_form(
     text: String,
     error: Option<String>,
 ) -> Result<Page> {
+    let version = version_string(store.current_description(object.id)?.as_ref());
     Ok(Page::Describe(Box::new(DescribePage {
         nav: build_nav(store, gui.token.is_some(), Some(&object.source))?,
         id: object.id,
@@ -917,7 +927,21 @@ fn describe_form(
         text,
         back: table_href(table),
         error,
+        version,
+        newer: None,
+        conflict: false,
     })))
+}
+
+/// The version an edit form carries: the id of the approved description.
+fn version_string(current: Option<&Description>) -> String {
+    current.map(|d| d.id.to_string()).unwrap_or_default()
+}
+
+/// Line breaks as `annotate` gets them from a terminal: a browser sends a
+/// textarea's newlines as CRLF, and an old one may send a lone CR.
+fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// The value of a form field that appears exactly once; a missing or
@@ -954,15 +978,43 @@ fn no_such_object(id: Option<&str>) -> String {
     format!("no table or column with id {:?}", id.unwrap_or_default())
 }
 
-/// Saves a description as `annotate` does, by `$USER` of this process. A
+/// Saves a description as `annotate` does, by `$USER` of this process, if the
+/// description is still the one the form showed (409 with the form and the
+/// newer text if not). The same text as the current one writes nothing. A
 /// blank text shows the form again with the store's error and the typed text.
 async fn describe(State(gui): State<Gui>, body: Bytes) -> Response {
     let id = form_field(&body, "id");
-    let text = form_field(&body, "text").unwrap_or_default();
+    let version = form_field(&body, "version");
+    let text = normalize_newlines(&form_field(&body, "text").unwrap_or_default());
     gui.write(|store| {
         let Some(target) = describable(store, id.as_deref())? else {
             return gui.missing(store, no_such_object(id.as_deref()));
         };
+        let current = store.current_description(target.0.id)?;
+        if version.as_deref() != Some(version_string(current.as_ref()).as_str()) {
+            let newer = current.map(|d| d.text);
+            let page = describe_form(
+                &gui,
+                store,
+                target,
+                text,
+                Some(
+                    "the description changed since the form was opened; save again to replace it"
+                        .into(),
+                ),
+            )?;
+            return Ok(match page {
+                Page::Describe(mut p) => {
+                    p.newer = newer;
+                    p.conflict = true;
+                    Page::Describe(p)
+                }
+                other => other,
+            });
+        }
+        if current.is_some_and(|d| d.text == text.trim()) {
+            return Ok(Page::Redirect(table_href(target.1)));
+        }
         let author = crate::cli::author_or_user(None);
         match store.set_description(target.0.id, &text, &author) {
             Ok(_) => Ok(Page::Redirect(table_href(target.1))),

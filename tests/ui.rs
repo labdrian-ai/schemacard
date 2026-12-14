@@ -1593,6 +1593,18 @@ fn description_of(store: &Arc<Mutex<Store>>, id: i64) -> Option<(String, String)
         .map(|d| (d.text, d.author))
 }
 
+/// The version an edit form for the object would carry now: the id of the
+/// approved description, empty when there is none.
+fn version_of(store: &Arc<Mutex<Store>>, id: i64) -> String {
+    store
+        .lock()
+        .unwrap()
+        .current_description(id)
+        .unwrap()
+        .map(|d| d.id.to_string())
+        .unwrap_or_default()
+}
+
 fn column_id(store: &Store, table: &str, column: &str) -> i64 {
     store
         .resolve_target(None, Some(table), Some(column))
@@ -1645,7 +1657,8 @@ async fn the_edit_page_holds_the_current_description_escaped() {
     let customers = table_id(&store, "acme:customers");
     let evil = table_id(&store, &format!("acme:{SCRIPT}"));
     let total = column_id(&store, "acme:orders", "total_cents");
-    let addr = serve_store(store, None).await;
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
 
     let r = get(
         addr,
@@ -1665,6 +1678,14 @@ async fn the_edit_page_holds_the_current_description_escaped() {
     assert!(
         main.contains(&format!(
             "<input type=\"hidden\" name=\"id\" value=\"{orders}\">"
+        )),
+        "{main}"
+    );
+    let version = version_of(&shared, orders);
+    assert!(!version.is_empty());
+    assert!(
+        main.contains(&format!(
+            "<input type=\"hidden\" name=\"version\" value=\"{version}\">"
         )),
         "{main}"
     );
@@ -1694,6 +1715,13 @@ async fn the_edit_page_holds_the_current_description_escaped() {
     )
     .await;
     assert!(r.body.contains("></textarea>"), "{}", r.body);
+    // ... and an empty version.
+    assert!(
+        r.body
+            .contains("<input type=\"hidden\" name=\"version\" value=\"\">"),
+        "{}",
+        r.body
+    );
 
     // Markup in the text and the name is escaped.
     let r = get(addr, &format!("/ui/describe?id={evil}"), "localhost", None).await;
@@ -1730,7 +1758,16 @@ async fn a_posted_description_is_stored_as_annotate_stores_it() {
         .unwrap();
 
     for (id, text, back) in [(orders, want_table, orders), (total, want_column, orders)] {
-        let r = post_describe(addr, &form(&[("id", &id.to_string()), ("text", text)])).await;
+        let version = version_of(&shared, id);
+        let r = post_describe(
+            addr,
+            &form(&[
+                ("id", &id.to_string()),
+                ("version", &version),
+                ("text", text),
+            ]),
+        )
+        .await;
         assert_eq!(r.status, 303, "{id}");
         assert_eq!(
             r.header("location"),
@@ -1768,10 +1805,12 @@ async fn a_blank_description_is_a_400_with_the_edit_page_and_stores_nothing() {
     let before = description_of(&shared, orders);
     assert_eq!(before.as_ref().unwrap().0, "One purchase by a customer.");
     let id = orders.to_string();
+    let v = version_of(&shared, orders);
+    let v = v.as_str();
     for fields in [
-        vec![("id", id.as_str()), ("text", "")],
-        vec![("id", id.as_str()), ("text", " \t ")],
-        vec![("id", id.as_str())],
+        vec![("id", id.as_str()), ("version", v), ("text", "")],
+        vec![("id", id.as_str()), ("version", v), ("text", " \t ")],
+        vec![("id", id.as_str()), ("version", v)],
     ] {
         let r = post_describe(addr, &form(&fields)).await;
         assert_eq!(r.status, 400, "{fields:?}");
@@ -1789,10 +1828,14 @@ async fn a_blank_description_is_a_400_with_the_edit_page_and_stores_nothing() {
         assert_eq!(description_of(&shared, orders), before);
     }
     // The typed blanks stay in the textarea.
-    let r = post_describe(addr, &form(&[("id", &id), ("text", " \t ")])).await;
+    let r = post_describe(
+        addr,
+        &form(&[("id", &id), ("version", v), ("text", " \t ")]),
+    )
+    .await;
     assert!(r.body.contains("> \t </textarea>"), "{}", r.body);
     // A repeated text is no text.
-    let body = format!("id={orders}&text=a&text=b");
+    let body = format!("id={orders}&version={v}&text=a&text=b");
     let r = post_describe(addr, &body).await;
     assert_eq!(r.status, 400);
     assert!(!r.body.contains("duplicate"), "{}", r.body);
@@ -1859,7 +1902,12 @@ async fn a_description_write_needs_an_allowed_origin_and_a_session() {
     let shared = Arc::new(Mutex::new(store));
     let addr = serve_shared(shared.clone(), None).await;
     let before = description_of(&shared, orders);
-    let body = form(&[("id", &orders.to_string()), ("text", "Changed")]);
+    let version = version_of(&shared, orders);
+    let body = form(&[
+        ("id", &orders.to_string()),
+        ("version", &version),
+        ("text", "Changed"),
+    ]);
     for origin in [None, Some("http://evil.example"), Some("null")] {
         let r = send(addr, "POST", "/ui/describe", origin, None, &body).await;
         assert_eq!(r.status, 403, "{origin:?}");
@@ -1897,6 +1945,197 @@ async fn a_description_write_needs_an_allowed_origin_and_a_session() {
     .await;
     assert_eq!(r.status, 303);
     assert_eq!(description_of(&shared, orders).unwrap().0, "Changed");
+}
+
+#[tokio::test]
+async fn a_browser_text_with_crlf_is_stored_as_annotate_stores_it_with_lf() {
+    for (typed, plain) in [
+        ("line one\r\nline two", "line one\nline two"),
+        ("line one\rline two", "line one\nline two"),
+        ("a\r\n\r\nb\rc\nd", "a\n\nb\nc\nd"),
+    ] {
+        let store = acme_store();
+        let orders = table_id(&store, "acme:orders");
+        let mut reference = acme_store();
+        reference
+            .set_description(orders, plain, &annotate_author())
+            .unwrap();
+        let want = reference.current_description(orders).unwrap().unwrap();
+        let shared = Arc::new(Mutex::new(store));
+        let addr = serve_shared(shared.clone(), None).await;
+        let version = version_of(&shared, orders);
+        let r = post_describe(
+            addr,
+            &form(&[
+                ("id", &orders.to_string()),
+                ("version", &version),
+                ("text", typed),
+            ]),
+        )
+        .await;
+        assert_eq!(r.status, 303, "{typed:?}");
+        assert_eq!(
+            description_of(&shared, orders),
+            Some((want.text, want.author)),
+            "{typed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_save_after_another_description_was_set_is_a_409_and_stores_nothing() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let opened = version_of(&shared, orders);
+    // Someone else saves meanwhile.
+    shared
+        .lock()
+        .unwrap()
+        .set_description(orders, "Newer <i>text</i>", "someone")
+        .unwrap();
+    let newer = version_of(&shared, orders);
+    assert_ne!(opened, newer);
+    let id = orders.to_string();
+    let r = post_describe(
+        addr,
+        &form(&[
+            ("id", &id),
+            ("version", &opened),
+            ("text", "My <b>edit</b>"),
+        ]),
+    )
+    .await;
+    assert_eq!(r.status, 409);
+    assert_security_headers(&r);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert!(r.header("content-type").unwrap().starts_with("text/html"));
+    assert!(r.body.contains("<nav"), "{}", r.body);
+    assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+    assert!(r.body.contains("changed since"), "{}", r.body);
+    assert!(
+        r.body.contains("Newer &#60;i&#62;text&#60;/i&#62;"),
+        "{}",
+        r.body
+    );
+    assert!(
+        r.body.contains("My &#60;b&#62;edit&#60;/b&#62;</textarea>"),
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains("<b>edit"), "{}", r.body);
+    assert!(
+        r.body.contains(&format!(
+            "<input type=\"hidden\" name=\"version\" value=\"{newer}\">"
+        )),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        description_of(&shared, orders),
+        Some(("Newer <i>text</i>".into(), "someone".into()))
+    );
+    assert_eq!(version_of(&shared, orders), newer);
+    // The second save, with the newer version, goes through on purpose.
+    let r = post_describe(
+        addr,
+        &form(&[("id", &id), ("version", &newer), ("text", "My edit")]),
+    )
+    .await;
+    assert_eq!(r.status, 303);
+    assert_eq!(description_of(&shared, orders).unwrap().0, "My edit");
+
+    // A form that showed no description, posted when one exists now, is a 409.
+    let customers = table_id(&shared.lock().unwrap(), "acme:customers");
+    assert_eq!(version_of(&shared, customers), "");
+    shared
+        .lock()
+        .unwrap()
+        .set_description(customers, "Added meanwhile", "someone")
+        .unwrap();
+    let r = post_describe(
+        addr,
+        &form(&[
+            ("id", &customers.to_string()),
+            ("version", ""),
+            ("text", "Mine"),
+        ]),
+    )
+    .await;
+    assert_eq!(r.status, 409);
+    assert_eq!(
+        description_of(&shared, customers).unwrap().0,
+        "Added meanwhile"
+    );
+    // And the reverse: a form that showed one, posted when none is current.
+    let stale = version_of(&shared, customers);
+    let r = post_describe(
+        addr,
+        &form(&[
+            ("id", &customers.to_string()),
+            (
+                "version",
+                &format!("{}", stale.parse::<i64>().unwrap() + 1000),
+            ),
+            ("text", "Mine"),
+        ]),
+    )
+    .await;
+    assert_eq!(r.status, 409);
+    assert_eq!(
+        description_of(&shared, customers).unwrap().0,
+        "Added meanwhile"
+    );
+}
+
+#[tokio::test]
+async fn a_save_of_the_text_already_current_writes_nothing_and_redirects() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let version = version_of(&shared, orders);
+    let id = orders.to_string();
+    for text in [
+        "One purchase by a customer.",
+        "  One purchase by a customer.\r\n",
+    ] {
+        let r = post_describe(
+            addr,
+            &form(&[("id", &id), ("version", &version), ("text", text)]),
+        )
+        .await;
+        assert_eq!(r.status, 303, "{text:?}");
+        assert_eq!(
+            r.header("location"),
+            Some(format!("/ui/table?id={orders}").as_str())
+        );
+        assert_eq!(version_of(&shared, orders), version, "{text:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_missing_or_repeated_version_is_a_409_and_stores_nothing() {
+    let store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let version = version_of(&shared, orders);
+    let before = description_of(&shared, orders);
+    for body in [
+        format!("id={orders}&text=Changed"),
+        format!("id={orders}&version={version}&version={version}&text=Changed"),
+    ] {
+        let r = post_describe(addr, &body).await;
+        assert_eq!(r.status, 409, "{body}");
+        assert!(r.body.contains("<nav"), "{body}");
+        assert!(r.body.contains("role=\"alert\""), "{body}");
+        assert!(!r.body.contains("duplicate"), "{body}");
+        assert!(r.body.contains("Changed</textarea>"), "{body}");
+        assert_eq!(description_of(&shared, orders), before, "{body}");
+        assert_eq!(version_of(&shared, orders), version, "{body}");
+    }
 }
 
 #[tokio::test]
