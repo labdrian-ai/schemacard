@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "3cc346fe571c4d53b1bae2430e695e042a626953",
+    "head": "a223316ac60c51793c5e0ccf699782f23142223a",
+    "diff_sha256": "2db1a31032f7880ce6159c4cb9ee13bf4a56bd98bf1c90d5128f230dde430e67",
+    "paths": [
+      ".githooks/commit-msg",
+      ".githooks/test_commit_msg.py",
+      "CLAUDE.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 3cc346fe571c4d53b1bae2430e695e042a626953 a223316ac60c51793c5e0ccf699782f23142223a",
+        "result": "pass",
+        "output": ".githooks/commit-msg\n.githooks/test_commit_msg.py\nCLAUDE.md"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show a223316ac60c51793c5e0ccf699782f23142223a -s --format=%B",
+        "result": "pass",
+        "output": "chore: refuse commits without a Risk trailer\n\nA commit-msg hook in .githooks checks the last paragraph for Risk: none or Risk: <items 1-6>, with its tests; CLAUDE.md says how to enable it.\n\nRisk: none\n(conventional subject; last non-empty line is Risk: none; no Co-Authored-By or AI attribution)"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && python3 .githooks/test_commit_msg.py",
+        "result": "pass",
+        "output": ".......\nRan 7 tests in 0.162s\nOK (exit=0)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show a223316ac60c51793c5e0ccf699782f23142223a:Cargo.toml | rg -n '^include'",
+        "result": "pass",
+        "output": "13:include = [\"/src/**/*.rs\", \"/src/ui/style.css\", \"/templates/**/*.html\", \"/Cargo.toml\", \"/Cargo.lock\", \"/README.md\", \"/LICENSE\", \"/CHANGELOG.md\"] -- .githooks is not listed, so it is not shipped."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show a223316ac60c51793c5e0ccf699782f23142223a:.githooks/commit-msg (read)",
+        "result": "pass",
+        "output": "Pass. The regex is ^Risk: (none|[1-6](,[1-6])*)$, matched per line against the last paragraph (last block of non-blank lines after dropping '#' lines and trailing blanks). Exits 0 on a match, else writes an error and exits 1. Edge cases from reading only, none tested: duplicates or unordered lists such as 'Risk: 2,2' are accepted; a single-paragraph message counts as its last paragraph; with 'git commit -v' the diff below the scissors line may become the last paragraph and cause a false refusal (a refusal, not a false acceptance)."
+      }
+    ]
+  }
+}

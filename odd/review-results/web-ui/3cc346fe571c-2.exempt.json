@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "4c1e131071e5779e6bc5d4c5402edf86d1351e6c",
+    "head": "3cc346fe571c4d53b1bae2430e695e042a626953",
+    "diff_sha256": "d09c26fba8df5bda4252e186a9fae0d1ab4a78642fd7cebb30d5368bae5b7551",
+    "paths": [
+      "CLAUDE.md",
+      "docs/playbook/README.md",
+      "docs/playbook/works/web-ui/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 4c1e131071e5779e6bc5d4c5402edf86d1351e6c 3cc346fe571c4d53b1bae2430e695e042a626953",
+        "result": "pass",
+        "output": "CLAUDE.md\ndocs/playbook/README.md\ndocs/playbook/works/web-ui/spec.md"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 3cc346fe571c4d53b1bae2430e695e042a626953 -s --format=%B",
+        "result": "pass",
+        "output": "docs: mark web-ui U1a done and require failing regression tests\n\nRisk: none\n(conventional subject; last non-empty line is Risk: none; no Co-Authored-By or AI attribution)"
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 148 decisions; exit=0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff 4c1e131071e5779e6bc5d4c5402edf86d1351e6c 3cc346fe571c4d53b1bae2430e695e042a626953",
+        "result": "pass",
+        "output": "Prose only. CLAUDE.md adds one rule bullet: a regression test must fail when its fix is reverted (run it against base and say so in the report). docs/playbook/README.md changes the web-ui open-work line to 'U1a is done. Next: U1b ...'. docs/playbook/works/web-ui/spec.md changes the U1a status cell from 'Pending' to 'Done (2b8d8ef..7f2c757)'. No code or config changes."
+      }
+    ]
+  }
+}
