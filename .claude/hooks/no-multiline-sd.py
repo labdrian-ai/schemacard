@@ -6,13 +6,21 @@ replacements and never multi-line sd. The command is split the way a shell
 splits it; an unquoted line break ends a command and a backslash-newline
 continues it. sd counts when it is the command: first or after assignments,
 any word named sd after a keyword or wrapper (`do`, `env`, `xargs -d '\\n'`),
-or after `-exec`/`-x` (find, fd). Known limits: a quoted argument made only of
-`;&|()<>` is read as an operator, and `$(...)` output is not seen. Then a later argument is refused when it holds
-a line break, a `$'...'` string with `\\n`, or, unless sd runs with -F, the
-`\\n` escape that sd expands itself. The script of `bash -c` (or `-lc`, `-ec`)
-is checked the same way. A here-string or redirection target is not an
+or after `-exec`/`-x` (find, fd). Then a later argument is refused when it
+holds a line break, a `$'...'` string with `\\n`, or, unless sd runs with -F,
+the `\\n` escape that sd expands itself. The script of `bash -c` (or `-lc`,
+`-ec`) is checked the same way. A here-string or redirection target is not an
 argument. Anything the hook cannot parse is let through (fail open): it is a
 guard against a habit, not a sandbox.
+
+Known limits:
+- `$(...)` output is not seen.
+- A quoted argument made only of `;&|()<>` is read as an operator.
+- A `#` right after an escaped character (`a\\ #b`) is read as a comment, and
+  so is a comment right after `)`.
+- A wrapped command with an `sd` word that is not sd is refused
+  (`xargs rg -n sd -e 'a\\nb'`).
+The rule in CLAUDE.md still holds where the hook is silent.
 """
 
 import json
