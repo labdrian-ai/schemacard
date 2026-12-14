@@ -2069,24 +2069,21 @@ async fn a_save_after_another_description_was_set_is_a_409_and_stores_nothing() 
         "Added meanwhile"
     );
     // And the reverse: a form that showed one, posted when none is current.
-    let stale = version_of(&shared, customers);
+    let bare = column_id(&shared.lock().unwrap(), "acme:orders", "id");
+    assert_eq!(version_of(&shared, bare), "");
     let r = post_describe(
         addr,
         &form(&[
-            ("id", &customers.to_string()),
-            (
-                "version",
-                &format!("{}", stale.parse::<i64>().unwrap() + 1000),
-            ),
+            ("id", &bare.to_string()),
+            ("version", "5"),
             ("text", "Mine"),
         ]),
     )
     .await;
     assert_eq!(r.status, 409);
-    assert_eq!(
-        description_of(&shared, customers).unwrap().0,
-        "Added meanwhile"
-    );
+    assert!(r.body.contains("changed since"), "{}", r.body);
+    assert!(!r.body.contains("the description now saved"), "{}", r.body);
+    assert_eq!(description_of(&shared, bare), None);
 }
 
 #[tokio::test]

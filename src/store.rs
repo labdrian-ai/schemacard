@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::model::{ForeignKey, Snapshot};
@@ -236,6 +236,17 @@ pub struct SearchHit {
     pub title: String,
     pub snippet: String,
     pub score: f64,
+}
+
+/// What `Store::set_description_if_current` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescriptionSave {
+    /// The description was stored, with this id.
+    Saved(i64),
+    /// The text is the current one: nothing was written.
+    Unchanged,
+    /// The approved description is not the expected one: nothing was written.
+    Stale,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -925,20 +936,39 @@ impl Store {
         // One transaction: the earlier description is superseded only if
         // the new one is stored.
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "UPDATE descriptions SET status = 'superseded'
-             WHERE object_id = ?1 AND status = 'approved'",
-            [object_id],
-        )?;
-        tx.execute(
-            "INSERT INTO descriptions (object_id, body, status, author, created_at, reviewed_at)
-             VALUES (?1, ?2, 'approved', ?3, ?4, ?4)",
-            params![object_id, text, author, now],
-        )?;
-        let id = tx.last_insert_rowid();
-        reindex_object(&tx, object_id)?;
+        let id = store_description(&tx, object_id, text, author, &now)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Like `set_description`, but only if `expected` (the id of the
+    /// approved description the caller saw, none for no approved one) is still
+    /// the current one, and not when the text is already the current one. The
+    /// check and the write are one write-locking transaction, so another
+    /// process cannot commit between them.
+    pub fn set_description_if_current(
+        &mut self,
+        object_id: i64,
+        expected: Option<i64>,
+        text: &str,
+        author: &str,
+    ) -> Result<DescriptionSave> {
+        let now = self.now()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = current_description(&tx, object_id)?;
+        if current.as_ref().map(|d| d.id) != expected {
+            return Ok(DescriptionSave::Stale);
+        }
+        if current.is_some_and(|d| d.text == text.trim()) {
+            return Ok(DescriptionSave::Unchanged);
+        }
+        let text = non_empty(text, "description")?;
+        let author = non_empty(author, "author")?;
+        let id = store_description(&tx, object_id, text, author, &now)?;
+        tx.commit()?;
+        Ok(DescriptionSave::Saved(id))
     }
 
     /// Records a description proposed by an agent, waiting for review.
@@ -1542,6 +1572,29 @@ fn upsert_object(
     Ok(())
 }
 
+/// Supersedes the approved description of the object and stores a new one.
+fn store_description(
+    tx: &Transaction,
+    object_id: i64,
+    text: &str,
+    author: &str,
+    now: &str,
+) -> Result<i64> {
+    tx.execute(
+        "UPDATE descriptions SET status = 'superseded'
+         WHERE object_id = ?1 AND status = 'approved'",
+        [object_id],
+    )?;
+    tx.execute(
+        "INSERT INTO descriptions (object_id, body, status, author, created_at, reviewed_at)
+         VALUES (?1, ?2, 'approved', ?3, ?4, ?4)",
+        params![object_id, text, author, now],
+    )?;
+    let id = tx.last_insert_rowid();
+    reindex_object(tx, object_id)?;
+    Ok(id)
+}
+
 /// Rewrites the search row of one object. Dropped objects leave the index.
 fn reindex_object(conn: &Connection, object_id: i64) -> Result<()> {
     conn.execute("DELETE FROM search_index WHERE rowid = ?1", [object_id * 2])?;
@@ -2019,6 +2072,40 @@ mod tests {
         assert!(store.set_description(orders.id, "Replaced", "ada").is_err());
         let current = store.current_description(orders.id).unwrap().unwrap();
         assert_eq!(current.text, "Placed orders");
+    }
+
+    #[test]
+    fn a_conditional_save_is_decided_against_the_file_when_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schemacard.db");
+        let mut ours = Store::open(&path).unwrap();
+        let id = ours.add_source("shop", "sqlite", b"x").unwrap();
+        let generation = generation(&ours, id);
+        ours.apply_snapshot(id, generation, &shop_snapshot())
+            .unwrap();
+        let orders = ours.resolve(None, "orders").unwrap();
+        let first = ours.set_description(orders.id, "First", "ada").unwrap();
+        // The caller saw `first`; another process then saves its own text.
+        let mut theirs = Store::open(&path).unwrap();
+        let second = theirs.set_description(orders.id, "Second", "bob").unwrap();
+        let saved = ours.set_description_if_current(orders.id, Some(first), "Mine", "ada");
+        assert_eq!(saved.unwrap(), DescriptionSave::Stale);
+        let current = theirs.current_description(orders.id).unwrap().unwrap();
+        assert_eq!((current.id, current.text.as_str()), (second, "Second"));
+        // The version it now holds goes through, once; the same text twice
+        // writes nothing; none expected when one is approved is stale.
+        let saved = ours.set_description_if_current(orders.id, Some(second), "Mine", "ada");
+        let DescriptionSave::Saved(mine) = saved.unwrap() else {
+            panic!("not saved");
+        };
+        let again = ours.set_description_if_current(orders.id, Some(mine), " Mine ", "ada");
+        assert_eq!(again.unwrap(), DescriptionSave::Unchanged);
+        let none = ours.set_description_if_current(orders.id, None, "Other", "ada");
+        assert_eq!(none.unwrap(), DescriptionSave::Stale);
+        let blank = ours.set_description_if_current(orders.id, Some(mine), "  ", "ada");
+        assert!(blank.is_err());
+        let current = ours.current_description(orders.id).unwrap().unwrap();
+        assert_eq!((current.id, current.text.as_str()), (mine, "Mine"));
     }
 
     #[test]

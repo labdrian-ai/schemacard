@@ -19,7 +19,7 @@ use axum::{
 use serde::Deserialize;
 
 use crate::store::{
-    Description, ForeignKeyView, ObjectRow, SourceSummary, Store, TableDescription,
+    Description, DescriptionSave, ForeignKeyView, ObjectRow, SourceSummary, Store, TableDescription,
 };
 
 const STYLE: &str = include_str!("ui/style.css");
@@ -984,44 +984,57 @@ fn no_such_object(id: Option<&str>) -> String {
 /// blank text shows the form again with the store's error and the typed text.
 async fn describe(State(gui): State<Gui>, body: Bytes) -> Response {
     let id = form_field(&body, "id");
-    let version = form_field(&body, "version");
+    let expected = expected_version(form_field(&body, "version").as_deref());
     let text = normalize_newlines(&form_field(&body, "text").unwrap_or_default());
     gui.write(|store| {
         let Some(target) = describable(store, id.as_deref())? else {
             return gui.missing(store, no_such_object(id.as_deref()));
         };
-        let current = store.current_description(target.0.id)?;
-        if version.as_deref() != Some(version_string(current.as_ref()).as_str()) {
-            let newer = current.map(|d| d.text);
-            let page = describe_form(
-                &gui,
-                store,
-                target,
-                text,
-                Some(
-                    "the description changed since the form was opened; save again to replace it"
-                        .into(),
-                ),
-            )?;
-            return Ok(match page {
-                Page::Describe(mut p) => {
-                    p.newer = newer;
-                    p.conflict = true;
-                    Page::Describe(p)
-                }
-                other => other,
-            });
-        }
-        if current.is_some_and(|d| d.text == text.trim()) {
-            return Ok(Page::Redirect(table_href(target.1)));
-        }
         let author = crate::cli::author_or_user(None);
-        match store.set_description(target.0.id, &text, &author) {
-            Ok(_) => Ok(Page::Redirect(table_href(target.1))),
+        match store.set_description_if_current(target.0.id, expected, &text, &author) {
+            Ok(DescriptionSave::Saved(_) | DescriptionSave::Unchanged) => {
+                Ok(Page::Redirect(table_href(target.1)))
+            }
+            Ok(DescriptionSave::Stale) => {
+                let newer = store.current_description(target.0.id)?.map(|d| d.text);
+                let page = describe_form(
+                    &gui,
+                    store,
+                    target,
+                    text,
+                    Some(
+                        "the description changed since the form was opened; save again to replace it"
+                            .into(),
+                    ),
+                )?;
+                Ok(match page {
+                    Page::Describe(mut p) => {
+                        p.newer = newer;
+                        p.conflict = true;
+                        Page::Describe(p)
+                    }
+                    other => other,
+                })
+            }
             Err(e) if is_store_error(&e) => Err(e),
             Err(e) => describe_form(&gui, store, target, text, Some(e.to_string())),
         }
     })
+}
+
+/// The approved description id a posted version names: none for an empty
+/// one, and -1 (no description has it, so it is always stale) for a missing
+/// or malformed one.
+fn expected_version(version: Option<&str>) -> Option<i64> {
+    match version {
+        Some("") => None,
+        Some(v) => v
+            .parse::<i64>()
+            .ok()
+            .filter(|n| n.to_string() == v)
+            .or(Some(-1)),
+        None => Some(-1),
+    }
 }
 
 async fn style() -> Response {
