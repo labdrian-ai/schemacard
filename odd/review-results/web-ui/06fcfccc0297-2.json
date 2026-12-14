@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "0cee85f75096d1a1cdcc42af0c306ce4ff252b7a",
+    "head": "06fcfccc0297970b2d1890b4beddbdbbaa4ad471",
+    "diff_sha256": "6fb28153767386498b4df160f295e031059413e03068df8998e5f67c1953485e",
+    "paths": [
+      "src/ui.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "0cee85f75096d1a1cdcc42af0c306ce4ff252b7a",
+      "head": "06fcfccc0297970b2d1890b4beddbdbbaa4ad471",
+      "diff_sha256": "6fb28153767386498b4df160f295e031059413e03068df8998e5f67c1953485e"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/ui.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:45-49",
+        "severity": "WARNING",
+        "claim": "Removing trim() from Authority::parse also changes how allowed-host entries are parsed in the public ui::router (src/lib.rs:25 `pub mod ui`, src/ui.rs:80 `pub fn router`). If a caller passes an entry with surrounding whitespace, such as \" catalog.example:8443\", Authority::try_from fails. The fallback at src/ui.rs:86 then builds Authority::new(\"catalog.example:8443\", None), and its host never matches. rmcp's parse_allowed_authority (tower.rs:1090) trims entries before parsing, so on such input /ui would refuse hosts that /mcp accepts. Failure is closed (403, not a bypass). The only in-tree caller trims entries first (src/mcp.rs:938-942), so the current binary is not affected. Only external callers of the public router are, and the doc comment does say the list is 'already normalised by the caller'. Fix: trim entries in router (keep the Host-header path untrimmed), or make router pub(crate).",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/ui.rs @@ -43,7 +43,8 @@ (value.trim() -> value)",
+          "src/ui.rs:86 fallback Authority::new(h.trim(), None)",
+          "rmcp-3.13.0 tower.rs:1089-1100 parse_allowed_authority trims first",
+          "src/mcp.rs:938-942 trims entries before ui::router"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/ui.rs:65-79",
+        "severity": "SUGGESTION",
+        "claim": "The new no-Host socket test checks only content-security-policy on the 400, while the other error-path tests call assert_security_headers for all four headers. It also needs the reply status line to be exactly 'HTTP/1.0 400'. That depends on hyper answering an HTTP/1.0 request with an HTTP/1.0 status line, and I did not run the test to confirm it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/ui.rs:73-78",
+          "tests/ui.rs:84-89 assert_security_headers"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read diff /tmp/claude-1000/s/241989935889/scratchpad/u1a-fix2.diff",
+      "Read /home/labdrian/schemacard-worktrees/review-06fcfccc0297/src/ui.rs (full)",
+      "Read /home/labdrian/schemacard-worktrees/review-06fcfccc0297/tests/ui.rs (full)",
+      "Read src/mcp.rs:928-998 (http_router_for: entries trimmed at 938-942, merge at 961, bearer layer uses crate::ui::is_ui_path and security_headers at 968/982, so pub(crate) still resolves)",
+      "Grep src: lib.rs:25 `pub mod ui` (router stays public; is_ui_path/security_headers used only from crate)",
+      "Read rmcp-3.13.0 tower.rs:1070-1117 and 1315-1355: Host header parsed untrimmed via Authority::try_from (1323), so the header path now matches /ui; allowed entries trimmed at 1090",
+      "Cargo.lock: axum 0.8.9, consistent with the doc comment's axum 0.8 merge/fallback claim",
+      "F1/F3/F4/F5 of the prior round: doc comment updated (src/ui.rs:74-79), visibility now pub(crate) (70,108), trim removed (47), no-Host socket test added (tests/ui.rs:65-79)",
+      "No commands run: cargo fmt/clippy/test not run"
+    ]
+  }
+}

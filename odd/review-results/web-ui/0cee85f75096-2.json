@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "2b8d8ef684dce8dfd3fbe9db3a0ba4324108376c",
+    "head": "0cee85f75096d1a1cdcc42af0c306ce4ff252b7a",
+    "diff_sha256": "15dac7fa6317de91b3a7155f62eed13514036001c0193726f524e9ec75b37f9b",
+    "paths": [
+      "src/mcp.rs",
+      "src/ui.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "2b8d8ef684dce8dfd3fbe9db3a0ba4324108376c",
+      "head": "0cee85f75096d1a1cdcc42af0c306ce4ff252b7a",
+      "diff_sha256": "15dac7fa6317de91b3a7155f62eed13514036001c0193726f524e9ec75b37f9b"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/mcp.rs",
+        "src/ui.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:101-106",
+        "severity": "WARNING",
+        "claim": "In axum 0.8.9, Router::layer wraps the ui router's fallback, and Router::merge with (default, default) fallbacks keeps the fallback of `other`. Here `other` is the layered ui router. So the ui Host check and GUI security headers apply to every unmatched path on the whole app (for example '/', '/favicon.ico', '/mcp/'), not only paths under /ui. Because of this commit, such non-/ui paths now return 400 instead of 403 when no usable authority is present, and they use the new port-exact matching. The new doc comment says only that 'a path under /ui that matches no page' goes through the check, which understates the reach. The wrap itself was already present at base (same layer+merge structure).",
+        "evidence_class": "deterministic",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "axum-0.8.9/src/routing/mod.rs:270-296 (merge keeps other's fallback; Fallback::merge (Default, Default) picks other, line 692)",
+          "axum-0.8.9/src/routing/mod.rs:303-317 (layer wraps fallback_router and catch_all_fallback)",
+          "src/mcp.rs:959-961 (Router::new().route_service(\"/mcp\").merge(crate::ui::router(..)))"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/mcp.rs:968-984",
+        "severity": "SUGGESTION",
+        "claim": "The bearer 401 adds GUI headers only when is_ui_path(path) is true. An unmatched non-/ui path goes through the ui fallback (F1): with a valid token it gets a 404 carrying the GUI headers, and without a token it gets a 401 with no headers. This makes the 'headers on every GUI-layer response' rule inconsistent outside /ui. It has no security impact on /ui itself.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:968",
+          "src/ui.rs:97-99"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/ui.rs:97",
+        "severity": "SUGGESTION",
+        "claim": "is_ui_path and security_headers are now `pub` in the `pub mod ui` (src/lib.rs:25). This grows the crate's public API (risk 3 contract surface), although only crate::mcp uses them. pub(crate) would be enough.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/lib.rs:25",
+          "src/ui.rs:161 (security_headers, second site of the original location 97,161)",
+          "diff hunk src/ui.rs @@ -24,26 +24,77 @@ and @@ -51,21 +102,8 @@"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/ui.rs:73-76",
+        "severity": "SUGGESTION",
+        "claim": "Authority::parse trims the Host value before Authority::try_from, but rmcp parse_host_header (tower.rs:1323) does not trim. A Host value with surrounding whitespace is accepted on /ui and rejected with 400 on /mcp. Hyper strips OWS from parsed header values, so a real request probably cannot reach this. It is a small departure from the stated rmcp parity.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "rmcp-3.13.0/src/transport/streamable_http_server/tower.rs:1323"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "tests/ui.rs:149-203",
+        "severity": "SUGGESTION",
+        "claim": "No socket-level test covers the F4 path (no Host header gives 400 with headers, or URI-authority fallback). Only the unit tests on authority_of cover it, so the middleware's None => 400 + security_headers branch has no end-to-end test for a missing Host. The existing 'bad host' test covers a malformed Host, not a missing one.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:134-139",
+          "tests/ui.rs:270-275"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/241989935889/scratchpad/u1a-fix.diff in full (src/mcp.rs, src/ui.rs, tests/ui.rs hunks)",
+      "Read /home/labdrian/schemacard-worktrees/review-0cee85f75096/src/mcp.rs:895-1014 (http_router/http_router_for, host normalisation, bearer layer, merge order)",
+      "Read /home/labdrian/schemacard-worktrees/review-0cee85f75096/src/ui.rs:1-30 and tests/ui.rs:1-150 for context",
+      "Compared the Authority logic with rmcp-3.13.0 tower.rs:1070-1117 (normalize_host, parse_allowed_authority, host_is_allowed) and 1315-1355 (parse_host_header, validate_dns_rebinding_headers): lowercase, bracket trim, port-exact entries, bare-IPv6 entry fallback, non-UTF-8/malformed/missing Host giving 400 all match; allowed entries are trimmed and empties dropped upstream in http_router_for (mcp.rs:938-945), matching rmcp's empty-entry skip",
+      "Read axum-0.8.9 src/routing/mod.rs:250-317 and 690-696 and path_router.rs:162-204 to confirm that the layer wraps the fallback and the merged router keeps the ui fallback",
+      "Checked Cargo.toml rust-version 1.89 (Option::is_none_or available) and Cargo.lock axum 0.8.9",
+      "/mcp contract: the route_service(\"/mcp\") path is unchanged; the bearer 401 for /mcp still carries no GUI headers (tests/ui.rs new test asserts it); the bearer still closes /ui when a token is set",
+      "No commands run (cargo fmt/clippy/test not run; reviewer role is read-only)"
+    ]
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "c79a9fc2dad45604f54efa1bf54a8475b170f8eb",
+    "head": "2b8d8ef684dce8dfd3fbe9db3a0ba4324108376c",
+    "diff_sha256": "19bd88f8912c3cd918608196e9f87fe33d1425d25c9329d7fb3b941940ea6511",
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/playbook/README.md",
+      "docs/playbook/works/web-ui/decisions.md",
+      "docs/playbook/works/web-ui/spec.md",
+      "src/lib.rs",
+      "src/mcp.rs",
+      "src/ui.rs",
+      "src/ui/style.css",
+      "templates/base.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "c79a9fc2dad45604f54efa1bf54a8475b170f8eb",
+      "head": "2b8d8ef684dce8dfd3fbe9db3a0ba4324108376c",
+      "diff_sha256": "19bd88f8912c3cd918608196e9f87fe33d1425d25c9329d7fb3b941940ea6511"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "Cargo.lock",
+        "Cargo.toml",
+        "docs/playbook/README.md",
+        "docs/playbook/works/web-ui/decisions.md",
+        "docs/playbook/works/web-ui/spec.md",
+        "src/lib.rs",
+        "src/mcp.rs",
+        "src/ui.rs",
+        "src/ui/style.css",
+        "templates/base.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/mcp.rs:956-981",
+        "severity": "WARNING",
+        "claim": "When a token is set, the bearer middleware is layered on the merged router after crate::ui::router, so it is the outer layer. A /ui or /ui/style.css request without a valid bearer gets a 401 from that middleware before the ui middleware runs. That 401 has no content-security-policy, x-content-type-options, referrer-policy or x-frame-options header. The lens requires the security headers on every /ui response, and tests/ui.rs a_token_keeps_the_gui_closed checks only the 401 status. Impact is low because the 401 body is empty.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/mcp.rs:956-958 merge(crate::ui::router(..)) then src/mcp.rs:959-981 router.layer(bearer)",
+          "src/ui.rs:231-248 headers are set only inside the ui router's own layer",
+          "tests/ui.rs:588-598 does not call assert_security_headers on the 401"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/ui.rs:227-249",
+        "severity": "WARNING",
+        "claim": "The Host check in /ui may not behave like the /mcp check in rmcp, which the lens and web-ui-9 require. ui::router passes every allowed-host entry through host_only, so an `--allowed-host catalog.example:8443` entry becomes `catalog.example`, and /ui then accepts that host on any port. The /ui comparison also ignores case (eq_ignore_ascii_case). I could not confirm whether rmcp's with_allowed_hosts keeps the port of an entry, or compares case-sensitively, because the rmcp source is outside the review boundary. tests/ui.rs covers only entries without a port.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/ui.rs:230 allowed_hosts.iter().map(|h| host_only(h))",
+          "src/ui.rs:239 eq_ignore_ascii_case",
+          "src/mcp.rs:950-951 rmcp gets the unmodified list"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": "src/ui.rs:231-233",
+        "severity": "SUGGESTION",
+        "claim": "The Host check and the security headers are added with Router::layer on the /ui and /ui/style.css routes only. In axum, a route layer does not wrap the router fallback, so other paths under /ui (for example /ui/ or /ui/anything) should get the default 404 with no Host check and no security headers. The body is empty, so the risk is low, but the rule that every /ui response is Host-checked and carries the headers does not hold for these paths. This rests on axum's layer semantics and was not run.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:228-231 only two routes are declared before .layer(...)"
+        ]
+      },
+      {
+        "id": "F4",
+        "location": "src/ui.rs:234-239",
+        "severity": "SUGGESTION",
+        "claim": "/ui reads only the Host header. A request with no Host header is refused with a 403; an HTTP/2 request that carries only :authority would be one if the server accepts HTTP/2, which was not checked. This fails closed, but it may differ from how rmcp treats /mcp. That parity is unverified.",
+        "evidence_class": "inferential",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "src/ui.rs:236 request.headers().get(header::HOST)"
+        ]
+      },
+      {
+        "id": "F5",
+        "location": "src/mcp.rs:913-915",
+        "severity": "SUGGESTION",
+        "claim": "Since this commit, the public http_router/http_router_for also serves /ui, and `pub mod ui` exposes ui::router. The doc comment of http_router still describes only the MCP endpoint at /mcp, the Host check and the bearer check.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/lib.rs:25 pub mod ui",
+          "src/mcp.rs:913-915 doc comment unchanged while src/mcp.rs:956-958 merges /ui"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/241989935889/scratchpad/u1a.diff (all 11 paths).",
+      "Read src/mcp.rs:880-990 in the worktree: host-list normalisation (trim, empty means loopback defaults), the bearer layer applied after the merge, the token handling.",
+      "Grepped tests/http.rs: the /mcp tests (token, loopback-only, allowed host) are unchanged; /mcp routing is unchanged apart from the merge of the /ui router, whose routes do not overlap /mcp.",
+      "Grepped src/ for allowed_host: cli.rs passes --allowed-host values unchanged to http_router_for.",
+      "Globbed the worktree: there is no askama.toml, so askama's default templates/ directory applies; Cargo.toml include adds /templates/**/*.html and /src/ui/style.css, which covers both new non-.rs build inputs.",
+      "templates/base.html has no template variables, no script and no external resource; askama escapes .html templates by default. CSP has default-src 'none' and no script-src.",
+      "One Grep under ~/.cargo/registry for the rmcp Host-check source matched nothing; it was outside the review boundary, so I stopped there and left rmcp parity unverified (F2, F4).",
+      "No build, test or lint was run (read-only role)."
+    ]
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "0a7bf2c26f636206c3335062c28e894e2bbc9407",
+    "head": "7f2c75750602f1343380181bc145d0c1d6dcd35c",
+    "diff_sha256": "3624f22057ff95f7b148aa729e20b34460679fbc77b211012053abd047e79b77",
+    "paths": [
+      "src/ui.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "0a7bf2c26f636206c3335062c28e894e2bbc9407",
+      "head": "7f2c75750602f1343380181bc145d0c1d6dcd35c",
+      "diff_sha256": "3624f22057ff95f7b148aa729e20b34460679fbc77b211012053abd047e79b77"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/ui.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/241989935889/scratchpad/u1a-fix4.diff (src/ui.rs +27/-12, tests/ui.rs -9).",
+      "Read /home/labdrian/schemacard-worktrees/review-7f2c75750602/src/ui.rs in full. The new ui::allowed (lines 77-85) has the same body as the closure removed from router: trim, Authority::parse, and Authority::new(h, None) when parsing fails. router (lines 93-110) builds Arc::new(allowed(allowed_hosts)), and its middleware is byte-identical, so the Host check (400 when there is no usable authority, 403 when the host is not allowed, security headers on every /ui reply) behaves as before (risk 2).",
+      "The unit test allowed_entries_are_trimmed_and_keep_their_port (lines 154-164) calls allowed directly with untrimmed entries. ' catalog.example:8443 ' maps to Authority{catalog.example, 8443}, and ' ::1 ' fails Authority::parse, so the fallback gives Authority{::1, None}. Authority derives PartialEq/Debug (line 28), so the assertion compiles and reaches the trim, which settles the previous round's F1. The use statement after that test fn (line 165) is ordering only, which is style and not a finding.",
+      "Grep of the worktree (target excluded) finds crate::ui::router called only at src/mcp.rs:961, and no schemacard::ui import in tests/. src/lib.rs:25 keeps 'pub mod ui', so making router pub(crate) shrinks the public surface as the lens says, with no remaining external caller in the repository (risk 3). /mcp wiring at src/mcp.rs:938-961 is unchanged by this diff.",
+      "Read src/mcp.rs:930-969. http_router_for trims entries and drops empty ones before calling ui::router, so the removed tests/ui.rs test allowed_hosts_with_blanks_still_match could not reach the ui trim. Its removal loses no unique coverage of ui::allowed. Grep of tests/ finds no other test giving untrimmed allowed-host entries through http_router; that mcp.rs trim is base code that this diff does not touch.",
+      "fmt, clippy and cargo test were not run by this reviewer (read-only role); the caller reports that they pass."
+    ]
+  }
+}

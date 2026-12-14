@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "06fcfccc0297970b2d1890b4beddbdbbaa4ad471",
+    "head": "0a7bf2c26f636206c3335062c28e894e2bbc9407",
+    "diff_sha256": "2c0dd513435e60b5ea9f5a16f3cdf2334a1f7e280e33e78105c813f4c57693f6",
+    "paths": [
+      "src/ui.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "06fcfccc0297970b2d1890b4beddbdbbaa4ad471",
+      "head": "0a7bf2c26f636206c3335062c28e894e2bbc9407",
+      "diff_sha256": "2c0dd513435e60b5ea9f5a16f3cdf2334a1f7e280e33e78105c813f4c57693f6"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/ui.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "tests/ui.rs:79-86",
+        "severity": "WARNING",
+        "claim": "The new regression test allowed_hosts_with_blanks_still_match does not exercise the trim this diff adds at src/ui.rs:87. It builds the server through schemacard::mcp::http_router, and http_router_for already trims and drops empty entries at src/mcp.rs:938-942 before it calls crate::ui::router(&allowed_hosts_ui) at src/mcp.rs:961. ui::router therefore receives \"catalog.example:8443\" with the blanks already removed, so the test would also pass at base 06fcfcc, and it would still pass if someone deleted the trim in ui::router. ui::router is public (src/lib.rs:25 `pub mod ui;`, src/ui.rs:80 `pub fn router`), so the trim is part of that public contract (risk 3) but has no test. To pin F1, add a test that calls schemacard::ui::router (or a unit test in src/ui.rs mod tests) with an untrimmed entry.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/ui.rs:11-19 (serve goes through http_router)",
+          "src/mcp.rs:938-942 (entries trimmed and empties filtered before the UI router)",
+          "src/mcp.rs:952,961 (ui::router gets the already-trimmed list)",
+          "src/ui.rs:87 (the new trim, which the integration path never reaches untrimmed)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff at /tmp/claude-1000/s/241989935889/scratchpad/u1a-fix3.diff (src/ui.rs one hunk, tests/ui.rs two hunks)",
+      "Read /home/labdrian/schemacard-worktrees/review-0a7bf2c26f63/src/ui.rs in full: entries are trimmed at line 87 before Authority::parse / Authority::new; the Host header path (authority_of -> Authority::parse, line 62) stays untrimmed, as the brief describes for rmcp tower.rs:1323; an all-blank entry becomes host \"\", which no request can match (an empty Host fails to parse and gets 400)",
+      "Read /home/labdrian/schemacard-worktrees/review-0a7bf2c26f63/tests/ui.rs in full: exchange() helper; the no-Host test now asserts 400 and all four security headers through assert_security_headers, so F2 of the previous round is settled",
+      "Read src/mcp.rs:926-965 in the worktree: http_router_for trims and filters allowed_hosts before passing them to both rmcp and ui::router",
+      "Grep in the worktree: src/lib.rs:25 `pub mod ui;` (ui::router is public API)",
+      "rmcp source at ~/.cargo/registry was not read (it is outside the worktree); parity with rmcp tower.rs:1089-1100 rests on the caller's description",
+      "Ran no tests or commands (the reviewer role does not run anything); the main session reports that tests/ui.rs passes 13 tests, which I did not check myself"
+    ]
+  }
+}
