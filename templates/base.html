@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>schemacard</title>
+<link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="/ui">schemacard<span class="cursor">_</span></a>
+  <form method="get" action="/ui" role="search">
+    <label for="q">search</label>
+    <input id="q" name="q" type="search" autocomplete="off" placeholder="table, column, term">
+    <button type="submit">go</button>
+  </form>
+</header>
+<div class="frame">
+  <nav class="side" aria-label="sources">
+    <table>
+      <caption>00 sources</caption>
+      <tbody>
+        <tr><td class="dim">no sources yet</td></tr>
+      </tbody>
+    </table>
+  </nav>
+  <main class="pane">
+    <table>
+      <caption>01 catalog</caption>
+      <tbody>
+        <tr><td class="dim">pick a source on the left, or search above</td></tr>
+      </tbody>
+    </table>
+  </main>
+</div>
+</body>
+</html>

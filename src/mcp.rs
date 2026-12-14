@@ -946,13 +946,16 @@ pub fn http_router_for(
         None => None,
     };
 
+    let allowed_hosts_ui = allowed_hosts.clone();
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts(allowed_hosts)
         .with_cancellation_token(ct);
     let service: StreamableHttpService<CatalogServer, LocalSessionManager> =
         StreamableHttpService::new(move || Ok(server.clone()), Default::default(), config);
 
-    let mut router = axum::Router::new().route_service("/mcp", service);
+    let mut router = axum::Router::new()
+        .route_service("/mcp", service)
+        .merge(crate::ui::router(&allowed_hosts_ui));
     if let Some(token) = token {
         let expected = Arc::new(token);
         router = router.layer(axum::middleware::from_fn(

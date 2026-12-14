@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["mcp", "database", "catalog", "documentation", "sqlite"]
 categories = ["command-line-utilities", "database", "development-tools"]
 # Only what builds the binary: no tests, review records, wiki or local files.
-include = ["/src/**/*.rs", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+include = ["/src/**/*.rs", "/src/ui/style.css", "/templates/**/*.html", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [features]
 # The release builds leave DuckDB out; build with `--features duckdb` for it.
@@ -19,6 +19,8 @@ duckdb = ["dep:duckdb"]
 [dependencies]
 aes-gcm = "0.11"
 anyhow = "1"
+# The GUI pages: compile-time templates, HTML-escaped by default.
+askama = "0.16"
 axum = "0.8"
 # BigQuery service-account keys and JWTs; already built for reqwest.
 base64 = "0.23"

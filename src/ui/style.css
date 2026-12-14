@@ -1,0 +1,81 @@
+/* schemacard GUI: terminal-like, monospace only, no external resource. */
+:root {
+  color-scheme: dark light;
+  --bg: #0c0c0c;
+  --fg: #e8e8e8;
+  --dim: #9a9a9a;
+  --line: #3a3a3a;
+  --accent: #ffb000;
+  --font: ui-monospace, "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #fbfaf5;
+    --fg: #111111;
+    --dim: #5c5c5c;
+    --line: #b8b8b0;
+    --accent: #9a4a00;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 var(--font);
+}
+a { color: var(--accent); }
+a:focus-visible, input:focus-visible, button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--line);
+}
+.bar .name {
+  font-weight: bold;
+  font-size: 1.15rem;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+}
+.cursor { color: var(--accent); }
+.bar form { display: flex; gap: 0.5rem; align-items: baseline; }
+.bar label { color: var(--dim); }
+.bar label::after { content: " >"; color: var(--accent); }
+input, button {
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  padding: 0.15rem 0.5rem;
+}
+input { width: 22rem; max-width: 50vw; }
+button { cursor: pointer; }
+button:hover { border-color: var(--accent); color: var(--accent); }
+.frame {
+  display: grid;
+  grid-template-columns: 18rem 1fr;
+  min-height: calc(100vh - 3rem);
+}
+.side { border-right: 1px solid var(--line); }
+.pane { padding: 0 1rem; }
+table { border-collapse: collapse; width: 100%; }
+caption {
+  text-align: left;
+  color: var(--accent);
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+td, th { text-align: left; padding: 0.25rem 0.75rem; }
+.dim { color: var(--dim); }
+@media (max-width: 40rem) {
+  .frame { grid-template-columns: 1fr; }
+  .side { border-right: 0; border-bottom: 1px solid var(--line); }
+  .bar { flex-direction: column; align-items: stretch; }
+}
