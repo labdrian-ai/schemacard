@@ -1102,6 +1102,22 @@ async fn a_table_link_opens_exactly_that_table_whatever_its_name() {
 }
 
 #[tokio::test]
+async fn a_table_page_shows_no_key_of_a_table_whose_name_joins_like_its_own() {
+    let store = awkward_store();
+    let tables = awkward_ids(&store);
+    let addr = serve_store(store, None).await;
+    let id = tables
+        .iter()
+        .find(|(_, c)| *c == "col_dotted_schema")
+        .unwrap()
+        .0;
+    let r = get(addr, &format!("/ui/table?id={id}"), "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(!r.body.contains("<caption>foreign keys"), "{}", r.body);
+    assert!(!r.body.contains("dotted_to_blank"), "{}", r.body);
+}
+
+#[tokio::test]
 async fn the_table_page_takes_an_id_first_and_a_ref_for_a_typed_url() {
     let store = acme_store();
     let orders = table_id(&store, "acme:orders");

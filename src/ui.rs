@@ -18,7 +18,7 @@ use axum::{
 
 use serde::Deserialize;
 
-use crate::store::{ObjectRow, SourceSummary, Store, TableDescription};
+use crate::store::{ForeignKeyView, SourceSummary, Store, TableDescription};
 
 const STYLE: &str = include_str!("ui/style.css");
 
@@ -173,32 +173,26 @@ fn properties_rows(properties: Option<&crate::model::Properties>) -> Vec<(String
         .unwrap_or_default()
 }
 
-/// The foreign keys out of and into a table, each linked to the table at
-/// its other end by id. Ends are matched by exact schema and name, never
-/// through the reference resolver.
-fn keys_of(store: &Store, table: &ObjectRow) -> Result<(Vec<KeyView>, Vec<KeyView>)> {
-    let (mut out, mut into) = (Vec::new(), Vec::new());
-    for fk in store.foreign_keys(table.source_id)? {
-        let mine = |schema: &str, name: &str| schema == table.schema && name == table.table;
-        let view = |schema: &str, name: &str| -> Result<KeyView> {
-            Ok(KeyView {
-                name: fk.name.clone(),
-                other: format!("{schema}.{name}"),
-                href: store
-                    .table_id(table.source_id, schema, name)?
-                    .map(table_href),
-                from_columns: fk.from_columns.join(", "),
-                to_columns: fk.to_columns.join(", "),
-            })
-        };
-        if mine(&fk.from_schema, &fk.from_table) {
-            out.push(view(&fk.to_schema, &fk.to_table)?);
-        }
-        if mine(&fk.to_schema, &fk.to_table) {
-            into.push(view(&fk.from_schema, &fk.from_table)?);
-        }
-    }
-    Ok((out, into))
+/// The foreign keys `describe_table` found out of and into a table, each
+/// linked by id to the table at its other end, matched by exact schema and
+/// name, never through the reference resolver.
+fn keys_of(
+    store: &Store,
+    d: &TableDescription,
+    source_id: i64,
+) -> Result<(Vec<KeyView>, Vec<KeyView>)> {
+    let view = |fk: &ForeignKeyView, (schema, name): &(String, String)| -> Result<KeyView> {
+        Ok(KeyView {
+            name: fk.name.clone(),
+            other: format!("{schema}.{name}"),
+            href: store.table_id(source_id, schema, name)?.map(table_href),
+            from_columns: fk.from_columns.join(", "),
+            to_columns: fk.to_columns.join(", "),
+        })
+    };
+    let out = d.foreign_keys_out.iter().map(|k| view(k, &k.to_end));
+    let into = d.foreign_keys_in.iter().map(|k| view(k, &k.from_end));
+    Ok((out.collect::<Result<_>>()?, into.collect::<Result<_>>()?))
 }
 
 fn table_page(
@@ -678,7 +672,7 @@ async fn table(
             }
         };
         let d = store.describe_table(&object)?;
-        let keys = keys_of(store, &object)?;
+        let keys = keys_of(store, &d, object.source_id)?;
         let nav = build_nav(store, gui.token.is_some(), Some(&d.source))?;
         Ok(Page::Table(Box::new(table_page(nav, d, keys))))
     })

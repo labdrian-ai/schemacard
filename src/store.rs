@@ -297,6 +297,12 @@ pub struct ForeignKeyView {
     pub from_columns: Vec<String>,
     pub to: String,
     pub to_columns: Vec<String>,
+    /// The two ends as (schema, table), exact; for callers that must not
+    /// split the joined `from` and `to` text. Not part of the JSON.
+    #[serde(skip)]
+    pub from_end: (String, String),
+    #[serde(skip)]
+    pub to_end: (String, String),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1268,22 +1274,27 @@ impl Store {
         }
         primary_key.sort();
 
-        let qualified = table.qualified_table();
         let (mut foreign_keys_out, mut foreign_keys_in) = (Vec::new(), Vec::new());
         for fk in self.foreign_keys(table.source_id)? {
-            let from = format!("{}.{}", fk.from_schema, fk.from_table);
-            let to = format!("{}.{}", fk.to_schema, fk.to_table);
+            // Exact (schema, table) equality: the joined text is for display only.
+            let out = fk.from_schema == table.schema && fk.from_table == table.table;
+            let into = fk.to_schema == table.schema && fk.to_table == table.table;
+            if !out && !into {
+                continue;
+            }
             let view = ForeignKeyView {
                 name: fk.name,
-                from: from.clone(),
+                from: format!("{}.{}", fk.from_schema, fk.from_table),
                 from_columns: fk.from_columns,
-                to: to.clone(),
+                to: format!("{}.{}", fk.to_schema, fk.to_table),
                 to_columns: fk.to_columns,
+                from_end: (fk.from_schema, fk.from_table),
+                to_end: (fk.to_schema, fk.to_table),
             };
-            if from == qualified {
+            if out {
                 foreign_keys_out.push(view.clone());
             }
-            if to == qualified {
+            if into {
                 foreign_keys_in.push(view);
             }
         }
@@ -1837,6 +1848,74 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap()
+    }
+
+    fn at(schema: &str, name: &str) -> Table {
+        let mut t = table(name, &["id"]);
+        t.schema = schema.into();
+        t
+    }
+
+    #[test]
+    fn foreign_keys_match_a_table_by_exact_schema_and_name() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.add_source("odd", "sqlite", b"sealed").unwrap();
+        let snapshot = Snapshot {
+            tables: vec![at("main", "a.b"), at("main.a", "b"), at("main", "orders")],
+            foreign_keys: vec![ForeignKey {
+                name: "dotted".into(),
+                from_schema: "main".into(),
+                from_table: "a.b".into(),
+                from_columns: vec!["id".into()],
+                to_schema: "main".into(),
+                to_table: "orders".into(),
+                to_columns: vec!["id".into()],
+            }],
+        };
+        store.apply_snapshot(id, 0, &snapshot).unwrap();
+        let describe = |schema: &str, name: &str| {
+            let oid = store.table_id(id, schema, name).unwrap().unwrap();
+            store
+                .describe_table(&store.object_by_id(oid).unwrap())
+                .unwrap()
+        };
+        let dotted = describe("main", "a.b");
+        assert_eq!(dotted.foreign_keys_out.len(), 1);
+        assert!(dotted.foreign_keys_in.is_empty());
+        let other = describe("main.a", "b");
+        assert!(other.foreign_keys_out.is_empty());
+        assert!(other.foreign_keys_in.is_empty());
+        let orders = describe("main", "orders");
+        assert_eq!(orders.foreign_keys_in.len(), 1);
+        // The serialized shape is unchanged: the other end's parts stay out of it.
+        let json = serde_json::to_value(&dotted.foreign_keys_out[0]).unwrap();
+        let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["from", "from_columns", "name", "to", "to_columns"]);
+    }
+
+    #[test]
+    fn table_id_finds_the_live_object_and_the_same_one_after_a_drop_and_return() {
+        let (mut store, id) = store_with_shop();
+        let live = store.table_id(id, "main", "orders").unwrap().unwrap();
+        // The columns of a table share its schema and name but are not tables.
+        assert_eq!(store.object_by_id(live).unwrap().kind, "table");
+        // A sync without the table drops it; it is still found by its id.
+        let mut snapshot = shop_snapshot();
+        snapshot.tables.retain(|t| t.name != "orders");
+        snapshot.foreign_keys.clear();
+        store
+            .apply_snapshot(id, generation(&store, id), &snapshot)
+            .unwrap();
+        assert_eq!(store.table_id(id, "main", "orders").unwrap(), Some(live));
+        // A table of that name coming back restores the same object: the
+        // store keeps one row per (schema, name), so a dropped and a live
+        // object never share a name and the live-first order has no case.
+        store
+            .apply_snapshot(id, generation(&store, id), &shop_snapshot())
+            .unwrap();
+        assert_eq!(store.table_id(id, "main", "orders").unwrap(), Some(live));
+        assert!(!store.object_by_id(live).unwrap().dropped);
     }
 
     #[test]
