@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f023a46b95a4733591ba195d1160a1e37e943b0d",
+    "head": "b2a051f7dcec82956ae2fa03d68e344c1511de77",
+    "diff_sha256": "c695a106cfad9c4abe67f3a31511af3f8d33fc3da59e01ccb7e19621b20100fd",
+    "paths": [
+      "CHANGELOG.md",
+      "docs/playbook/works/pg-partition-locks/spec.md",
+      "odd/review-results/pg-partition-locks/f023a46b95a4-1.sweep.json",
+      "odd/review-results/pg-partition-locks/f023a46b95a4-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only f023a46b95a4733591ba195d1160a1e37e943b0d b2a051f7dcec82956ae2fa03d68e344c1511de77",
+        "result": "pass",
+        "output": "4 paths, all allowed: CHANGELOG.md, docs/playbook/works/pg-partition-locks/spec.md, odd/review-results/pg-partition-locks/f023a46b95a4-1.sweep.json, odd/review-results/pg-partition-locks/f023a46b95a4-2.json. No source, test, workflow or config file."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show b2a051f7dcec82956ae2fa03d68e344c1511de77 -s --format=%B",
+        "result": "pass",
+        "output": "Subject is 'docs: settle the pg-partition-locks review findings'. The last non-empty line is 'Risk: none'. There is no Co-Authored-By or AI attribution."
+      },
+      {
+        "command": "cd /home/labdrian/schemacard && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 125 decisions; exit=0"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard diff f023a46b95a4733591ba195d1160a1e37e943b0d b2a051f7dcec82956ae2fa03d68e344c1511de77 -- CHANGELOG.md docs/",
+        "result": "pass",
+        "output": "Prose only. CHANGELOG.md drops the sentence about PostgreSQL 14+ no longer summing a partition that is being detached. spec.md now says the pg_get_expr measurement was on PostgreSQL 13 and 17 (was 17). spec.md adds two known-limit bullets: the pending-detach filter drops a sub-partitioned subtree and only a pending leaf is tested, and how a_partition_being_detached_is_not_summed behaves on failure and cleanup. U1 status changes from Pending to Done."
+      }
+    ]
+  }
+}
