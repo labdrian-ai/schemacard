@@ -822,7 +822,16 @@ async fn search(
                 (hits, None)
             }
             Err(e) if is_store_error(&e) => return Err(e),
-            Err(e) => (Vec::new(), Some(e.to_string())),
+            Err(e) => {
+                // A known source stays in the field on an error page; an
+                // unknown one is dropped.
+                if let Some(name) = source.as_deref()
+                    && store.source(name)?.is_some()
+                {
+                    nav.source_filter = source.clone();
+                }
+                (Vec::new(), Some(e.to_string()))
+            }
         };
         Ok(Page::Search(Box::new(SearchPage {
             nav,

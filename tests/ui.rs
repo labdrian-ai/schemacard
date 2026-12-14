@@ -1508,6 +1508,21 @@ async fn an_unknown_source_error_page_carries_no_source_filter() {
 }
 
 #[tokio::test]
+async fn a_known_source_error_page_keeps_the_source_filter() {
+    let addr = serve_store(acme_store(), None).await;
+    let hidden = "<input type=\"hidden\" name=\"source\" value=\"acme\">";
+    for path in [
+        "/ui/search?q=!!&source=acme",
+        "/ui/search?q=&source=acme",
+        "/ui/search?q=!!&source=%20acme%20",
+    ] {
+        let r = get(addr, path, "localhost", None).await;
+        assert!(r.body.contains("class=\"error\""), "{path}: {}", r.body);
+        assert!(r.body.contains(hidden), "{path}: {}", r.body);
+    }
+}
+
+#[tokio::test]
 async fn a_source_name_with_markup_never_appears_raw() {
     let addr = serve_store(acme_store(), None).await;
     let r = get(
