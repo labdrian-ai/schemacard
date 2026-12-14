@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "2b5e75770739b67f5d8e671dfc8fbd4709d2d4b7",
+    "head": "9bccbb48aa1089d43c4772dd1d7e7aa022f40fcd",
+    "diff_sha256": "2d4666255052c3110b13e521e667e156344854955596c178fb730af203cb8c36",
+    "paths": [
+      "src/cli.rs",
+      "src/store.rs",
+      "src/ui.rs",
+      "src/ui/style.css",
+      "templates/describe.html",
+      "templates/table.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "2b5e75770739b67f5d8e671dfc8fbd4709d2d4b7",
+      "head": "9bccbb48aa1089d43c4772dd1d7e7aa022f40fcd",
+      "diff_sha256": "2d4666255052c3110b13e521e667e156344854955596c178fb730af203cb8c36"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/store.rs",
+        "src/ui.rs",
+        "src/ui/style.css",
+        "templates/describe.html",
+        "templates/table.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:959-973",
+        "severity": "WARNING",
+        "claim": "The textarea is submitted with no line-ending normalization. HTML form submission turns every newline in a textarea value into CRLF, and Store::set_description only trims the ends (non_empty, store.rs:1791-1797). So a multi-line description saved in the GUI is stored with interior \\r\\n where `annotate` with the same text stores \\n. Opening the edit page on a multi-line description that the CLI wrote and pressing save without changing anything rewrites its line endings and supersedes the approved row, and the \\r then shows up in the CLI, MCP JSON and the search index. This goes against 'writes match annotate' (spec U3a, web-ui-23). The tests post only single-line text, so nothing catches it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:959-973 passes form_field(&body, \"text\") straight to set_description",
+          "src/store.rs:918-939 and src/store.rs:1791-1797 trim the ends only",
+          "templates/describe.html:13 textarea name=text",
+          "tests/ui.rs a_posted_description_is_stored_as_annotate_stores_it uses only single-line text with no interior newline"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/ui.rs:959-973",
+        "severity": "SUGGESTION",
+        "claim": "The edit form does not carry the description version it showed, and POST /ui/describe always supersedes the current approved description. If two browsers edit the same object, the last save silently wins, and a save with unchanged text still adds a new approved row and supersedes the old one. The store semantics match `annotate`, but the GUI turns this into a read-modify-write flow where a lost update is easy to cause. Consider a hidden field with the current description id that is checked before writing, or skipping the write when the trimmed text equals the current one.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "templates/describe.html:5-17 has only the id and text fields",
+          "src/store.rs:925-934 does an unconditional supersede and insert"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/177215243700/scratchpad/u3a.diff, all 7 paths and every hunk, including store.rs and tests/ui.rs",
+      "docs/playbook/works/web-ui/decisions.md rows web-ui-2, -4, -5, -9..-12, -21..-23; spec.md row U3a",
+      "src/ui.rs router and guard (lines 447-506): POST /ui/describe goes through the Origin check (403 with no Origin or a foreign Origin) and, with a token, the session check (401); the session cookie is SameSite=Strict",
+      "src/ui.rs:26-27 CSP has form-action 'self', so the same-origin form post is allowed and no script is added",
+      "src/ui.rs see_other/Page::Redirect: the Location value is table_href of a numeric id, so it cannot carry header injection or an open redirect",
+      "templates/describe.html and table.html: every interpolation uses askama's default escaping; no |safe",
+      "src/cli.rs:622-631 Command::Annotate and :1155-1167 author_or_user/pick_author: the GUI calls author_or_user(None), which gives $USER else 'human' as web-ui-22 requires, and calls the same set_description",
+      "src/store.rs:918-939 set_description runs in one transaction (supersede then insert); :1791 non_empty trims and rejects blank text, which gives the 400 path",
+      "src/store.rs:1239-1300 ColumnDescription.id is the column object id with #[serde(skip)], so the MCP/CLI JSON is unchanged",
+      "src/store.rs:140-166, 550-562, 907-912, 1413-1415: describable accepts a table, view or column and refuses a source (kind database) or an unknown id with a 404; a store error gives a bare 500",
+      "form_field rejects a repeated field, and a repeated query id becomes none through query_or_none, so neither returns axum's plain-text rejection",
+      "Not run: cargo build, cargo test, clippy (review is read-only by role)"
+    ]
+  }
+}
