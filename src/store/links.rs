@@ -7,7 +7,7 @@
 //! rejected description text, come back only with new evidence.
 
 use anyhow::{Result, bail};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use super::{Store, collect, non_empty, now, object_ref};
@@ -465,18 +465,53 @@ impl Store {
     /// Confirms or discards a link; for a confirmed link with a waiting
     /// proposal, takes or drops the proposal.
     pub fn review_link(&mut self, id: i64, approve: bool) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        self.review_link_checked(id, approve, None)?;
+        Ok(())
+    }
+
+    /// As `review_link`, for a person who saw a text: if the text the review
+    /// would act on (the waiting proposal of a confirmed link, else the
+    /// link's text) is not `expected`, or `expected` is none, nothing is
+    /// written and the answer is `false` (`true`: the review was written).
+    pub fn review_link_if_current(
+        &mut self,
+        id: i64,
+        approve: bool,
+        expected: Option<&str>,
+    ) -> Result<bool> {
+        self.review_link_checked(id, approve, Some(expected))
+    }
+
+    /// `check` is none for no check, else the expected text (none: always stale).
+    fn review_link_checked(
+        &mut self,
+        id: i64,
+        approve: bool,
+        check: Option<Option<&str>>,
+    ) -> Result<bool> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now(&tx)?;
-        let found: Option<(String, Option<String>)> = tx
+        let found: Option<(String, String, Option<String>)> = tx
             .query_row(
-                "SELECT status, proposal FROM code_links WHERE id = ?1",
+                "SELECT status, body, proposal FROM code_links WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((status, proposal)) = found else {
+        let Some((status, body, proposal)) = found else {
             bail!("no link with id L{id}");
         };
+        if let Some(expected) = check {
+            let shown = match (status.as_str(), &proposal) {
+                ("confirmed", Some(p)) => p,
+                _ => &body,
+            };
+            if expected != Some(shown.as_str()) {
+                return Ok(false);
+            }
+        }
         match (status.as_str(), proposal.is_some(), approve) {
             ("inferred", _, true) => tx.execute(
                 "UPDATE code_links SET status = 'confirmed', reviewed_at = ?2 WHERE id = ?1",
@@ -521,7 +556,7 @@ impl Store {
             (status, _, _) => bail!("link L{id} is already {status}, with nothing waiting"),
         };
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// The object a link (any status) is about, none for an unknown id.
@@ -751,6 +786,117 @@ mod tests {
         assert_eq!(link.explanation, "deletes orders");
         assert_eq!(link.evidence[0].line, Some(6));
         assert_eq!(link.evidence.len(), 1);
+    }
+
+    fn link_state(store: &Store, id: i64) -> (String, String, Option<String>) {
+        store
+            .conn
+            .query_row(
+                "SELECT status, body, proposal FROM code_links WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_review_of_a_changed_inferred_text_or_without_text_writes_nothing() {
+        let (mut store, table, repo) = store_with_table();
+        let path = "models/orders.sql";
+        let (id, _) = store
+            .link_code(table, repo, path, "builds orders", "agent:x", &[code(1)])
+            .unwrap();
+        let (_, write) = store
+            .link_code(table, repo, path, "deletes orders", "agent:y", &[code(2)])
+            .unwrap();
+        assert_eq!(write, LinkWrite::Updated);
+        let before = link_state(&store, id);
+        for approve in [true, false] {
+            for expected in [Some("builds orders"), None] {
+                let done = store.review_link_if_current(id, approve, expected).unwrap();
+                assert!(!done, "{approve} {expected:?}");
+                assert_eq!(link_state(&store, id), before);
+            }
+        }
+        assert!(
+            store
+                .review_link_if_current(id, true, Some("deletes orders"))
+                .unwrap()
+        );
+        assert_eq!(link_state(&store, id).0, "confirmed");
+    }
+
+    #[test]
+    fn a_review_of_a_replaced_proposal_writes_nothing_and_the_shown_one_is_taken_or_rejected() {
+        let (mut store, table, repo) = store_with_table();
+        let path = "models/orders.sql";
+        let (id, _) = store
+            .link_code(table, repo, path, "builds orders", "agent:x", &[code(1)])
+            .unwrap();
+        store.review_link(id, true).unwrap();
+        store
+            .link_code(table, repo, path, "deletes orders", "agent:y", &[code(2)])
+            .unwrap();
+        store
+            .link_code(table, repo, path, "drops orders", "agent:y", &[code(3)])
+            .unwrap();
+        let before = link_state(&store, id);
+        // The link's text, and the replaced proposal, are not what waits now.
+        for expected in [Some("builds orders"), Some("deletes orders"), None] {
+            for approve in [true, false] {
+                assert!(
+                    !store.review_link_if_current(id, approve, expected).unwrap(),
+                    "{approve} {expected:?}"
+                );
+                assert_eq!(link_state(&store, id), before);
+            }
+        }
+        assert!(
+            store
+                .review_link_if_current(id, true, Some("drops orders"))
+                .unwrap()
+        );
+        let (status, body, proposal) = link_state(&store, id);
+        assert_eq!(
+            (status.as_str(), body.as_str()),
+            ("confirmed", "drops orders")
+        );
+        assert_eq!(proposal, None);
+        store
+            .link_code(table, repo, path, "deletes orders", "agent:y", &[code(4)])
+            .unwrap();
+        assert!(
+            store
+                .review_link_if_current(id, false, Some("deletes orders"))
+                .unwrap()
+        );
+        assert_eq!(link_state(&store, id).1, "drops orders");
+    }
+
+    #[test]
+    fn a_checked_review_keeps_the_errors_of_an_unknown_link_and_one_with_nothing_waiting() {
+        let (mut store, table, repo) = store_with_table();
+        let (id, _) = store
+            .link_code(
+                table,
+                repo,
+                "models/orders.sql",
+                "builds orders",
+                "agent:x",
+                &[code(1)],
+            )
+            .unwrap();
+        let err = store
+            .review_link_if_current(id + 1, true, Some("x"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no link with id"), "{err}");
+        store.review_link(id, true).unwrap();
+        let err = store
+            .review_link_if_current(id, true, Some("builds orders"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("nothing waiting"), "{err}");
     }
 
     #[test]

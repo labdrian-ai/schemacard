@@ -1174,6 +1174,8 @@ struct LinkRow {
     author: String,
     updated_at: String,
     text: String,
+    /// The text the buttons post back: the waiting proposal's, else the link's.
+    shown: String,
     evidence: Vec<String>,
     proposal: Option<LinkProposal>,
 }
@@ -1199,8 +1201,13 @@ fn link_rows(store: &Store) -> Result<Vec<LinkRow>> {
             Some(object) => describable_id(store, object)?.map(|(_, table)| table_href(table)),
             None => None,
         };
+        let shown = l
+            .pending_proposal
+            .clone()
+            .unwrap_or_else(|| l.explanation.clone());
         rows.push(LinkRow {
             href,
+            shown,
             repo: l.repo,
             path: l.path,
             status: l.status,
@@ -1267,6 +1274,7 @@ async fn review_page(State(gui): State<Gui>) -> Response {
 async fn review(State(gui): State<Gui>, body: Bytes) -> Response {
     let id = form_field(&body, "id");
     let action = form_field(&body, "action");
+    let text = form_field(&body, "text");
     gui.write(|store| {
         let approve = match action.as_deref() {
             Some("approve") => true,
@@ -1277,15 +1285,26 @@ async fn review(State(gui): State<Gui>, body: Bytes) -> Response {
             }
         };
         let parsed = id.as_deref().map(crate::cli::review_id);
-        let Some(Ok(parsed)) = parsed else {
-            let message = format!("no proposal with id {:?}", id.unwrap_or_default());
-            return review_queue(&gui, store, Some((StatusCode::NOT_FOUND, message)));
+        let parsed = match parsed {
+            Some(Ok(parsed)) => parsed,
+            Some(Err(e)) => {
+                return review_queue(&gui, store, Some((StatusCode::NOT_FOUND, e.to_string())));
+            }
+            None => {
+                let message = "no proposal with id \"\"".to_string();
+                return review_queue(&gui, store, Some((StatusCode::NOT_FOUND, message)));
+            }
         };
         let proposal = match parsed {
             crate::cli::ReviewId::Description(proposal) => proposal,
             crate::cli::ReviewId::Link(link) => {
-                return match store.review_link(link, approve) {
-                    Ok(()) => Ok(Page::Redirect("/ui/review".into())),
+                return match store.review_link_if_current(link, approve, text.as_deref()) {
+                    Ok(true) => Ok(Page::Redirect("/ui/review".into())),
+                    Ok(false) => {
+                        let message =
+                            format!("L{link} changed since the page was loaded; review it again");
+                        review_queue(&gui, store, Some((StatusCode::CONFLICT, message)))
+                    }
                     Err(e) if is_store_error(&e) => Err(e),
                     Err(e) => {
                         let status = if store.link_object_id(link)?.is_some() {

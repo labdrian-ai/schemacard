@@ -2752,6 +2752,18 @@ fn pending_link_ids(store: &Arc<Mutex<Store>>) -> Vec<String> {
         .collect()
 }
 
+/// The text the review forms of a link show: its waiting proposal, else its text.
+fn shown_text(store: &Arc<Mutex<Store>>, id: &str) -> String {
+    let store = store.lock().unwrap();
+    let link = store
+        .pending_links()
+        .unwrap()
+        .into_iter()
+        .find(|l| l.id == id)
+        .unwrap();
+    link.pending_proposal.unwrap_or(link.explanation)
+}
+
 #[tokio::test]
 async fn the_review_queue_lists_the_pending_links_escaped_below_the_proposals() {
     let shared = store_with_links();
@@ -2818,6 +2830,15 @@ async fn the_review_queue_lists_the_pending_links_escaped_below_the_proposals() 
         let hidden = format!("<input type=\"hidden\" name=\"id\" value=\"{id}\">");
         assert_eq!(main.matches(&hidden).count(), 2, "{main}");
     }
+    // Both forms of a link post the text the row shows for review, escaped.
+    for (id, shown) in [("L1", "linkproposal"), ("L2", "inferred")] {
+        let hidden = format!(
+            "<input type=\"hidden\" name=\"text\" value=\"{}\">",
+            evil_escaped(shown)
+        );
+        let row = row_with(main, &format!(">{id}<"));
+        assert_eq!(row.matches(&hidden).count(), 2, "{row}");
+    }
     assert!(main.contains(">confirm</button>"), "{main}");
     assert!(main.contains(">discard</button>"), "{main}");
     assert!(
@@ -2848,7 +2869,12 @@ async fn confirming_or_discarding_an_inferred_link_does_what_the_cli_review_does
         let reference = store_with_links();
         reference.lock().unwrap().review_link(2, approve).unwrap();
         let addr = serve_shared(shared.clone(), None).await;
-        let r = post_review(addr, &form(&[("id", "L2"), ("action", action)])).await;
+        let text = shown_text(&shared, "L2");
+        let r = post_review(
+            addr,
+            &form(&[("id", "L2"), ("action", action), ("text", &text)]),
+        )
+        .await;
         assert_eq!(r.status, 303, "{action}");
         assert_eq!(r.header("location"), Some("/ui/review"));
         assert_eq!(r.header("cache-control"), Some("no-store"));
@@ -2874,7 +2900,12 @@ async fn confirming_or_discarding_a_waiting_link_proposal_takes_or_rejects_it() 
         let reference = store_with_links();
         reference.lock().unwrap().review_link(1, approve).unwrap();
         let addr = serve_shared(shared.clone(), None).await;
-        let r = post_review(addr, &form(&[("id", "L1"), ("action", action)])).await;
+        let text = shown_text(&shared, "L1");
+        let r = post_review(
+            addr,
+            &form(&[("id", "L1"), ("action", action), ("text", &text)]),
+        )
+        .await;
         assert_eq!(r.status, 303, "{action}");
         assert_eq!(links_state(&shared), links_state(&reference), "{action}");
         assert_eq!(pending_link_ids(&shared), ["L2"], "{action}");
@@ -2898,6 +2929,10 @@ async fn an_unknown_link_is_a_404_and_one_with_nothing_waiting_a_409_with_the_qu
     shared.lock().unwrap().review_link(2, true).unwrap();
     let addr = serve_shared(shared.clone(), None).await;
     let state = links_state(&shared);
+    let texts = std::collections::HashMap::from([
+        ("L1", payload("explanation")),
+        ("L2", payload("inferred")),
+    ]);
     for id in ["L999", "l999", "L0", "L-1", "L", "Labc"] {
         let r = post_review(addr, &form(&[("id", id), ("action", "approve")])).await;
         assert_eq!(r.status, 404, "{id:?}");
@@ -2908,10 +2943,19 @@ async fn an_unknown_link_is_a_404_and_one_with_nothing_waiting_a_409_with_the_qu
     }
     let r = post_review(addr, &form(&[("id", "L999"), ("action", "approve")])).await;
     assert!(r.body.contains("no link with id L999"), "{}", r.body);
+    // A malformed id shows the CLI's message, not one about a proposal.
+    let r = post_review(addr, &form(&[("id", "Labc"), ("action", "approve")])).await;
+    assert!(r.body.contains("is not a review id"), "{}", r.body);
+    assert!(r.body.contains("L3 for a link"), "{}", r.body);
+    assert!(!r.body.contains("no proposal with id"), "{}", r.body);
     // Confirmed, nothing waiting.
     for id in ["L1", "L2"] {
         for action in ["approve", "reject"] {
-            let r = post_review(addr, &form(&[("id", id), ("action", action)])).await;
+            let r = post_review(
+                addr,
+                &form(&[("id", id), ("action", action), ("text", &texts[id])]),
+            )
+            .await;
             assert_eq!(r.status, 409, "{id} {action}");
             assert!(r.body.contains("<nav"), "{}", r.body);
             assert!(r.body.contains("role=\"alert\""), "{}", r.body);
@@ -2919,6 +2963,77 @@ async fn an_unknown_link_is_a_404_and_one_with_nothing_waiting_a_409_with_the_qu
             assert_eq!(links_state(&shared), state);
         }
     }
+}
+
+#[tokio::test]
+async fn a_link_review_of_a_changed_or_unsent_text_is_a_409_and_writes_nothing() {
+    for id in ["L1", "L2"] {
+        for action in ["approve", "reject"] {
+            let shared = store_with_links();
+            let before = links_state(&shared);
+            let addr = serve_shared(shared.clone(), None).await;
+            let shown = shown_text(&shared, id);
+            let stale = format!("{shown} (older)");
+            let bodies = [
+                form(&[("id", id), ("action", action), ("text", &stale)]),
+                form(&[("id", id), ("action", action), ("text", "")]),
+                form(&[("id", id), ("action", action)]),
+            ];
+            for body in bodies {
+                let r = post_review(addr, &body).await;
+                assert_eq!(r.status, 409, "{id} {action} {body}");
+                assert_security_headers(&r);
+                assert!(r.body.contains("<nav"), "{}", r.body);
+                assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+                assert!(
+                    r.body
+                        .contains(&format!("{id} changed since the page was loaded")),
+                    "{}",
+                    r.body
+                );
+                assert_eq!(links_state(&shared), before);
+                assert_eq!(pending_link_ids(&shared), ["L1", "L2"]);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_inferred_link_text_replaced_after_the_page_was_loaded_is_not_reviewed_blind() {
+    let shared = store_with_links();
+    let addr = serve_shared(shared.clone(), None).await;
+    // A newer inferred text for L2 after the page: the old text is stale.
+    let old = shown_text(&shared, "L2");
+    {
+        let mut store = shared.lock().unwrap();
+        let repo = store.require_repo("models").unwrap().id;
+        let orders = table_id(&store, "acme:orders");
+        let note = schemacard::store::NewEvidence::Note { text: "n".into() };
+        store
+            .link_code(
+                orders,
+                repo,
+                "models/orders.sql",
+                "newer text",
+                "agent:z",
+                &[note],
+            )
+            .unwrap();
+    }
+    let before = links_state(&shared);
+    let r = post_review(
+        addr,
+        &form(&[("id", "L2"), ("action", "approve"), ("text", &old)]),
+    )
+    .await;
+    assert_eq!(r.status, 409);
+    assert_eq!(links_state(&shared), before);
+    let r = post_review(
+        addr,
+        &form(&[("id", "L2"), ("action", "approve"), ("text", "newer text")]),
+    )
+    .await;
+    assert_eq!(r.status, 303);
 }
 
 #[tokio::test]
