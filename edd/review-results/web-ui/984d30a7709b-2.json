@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "d035a72b8fa8af23f924b2558ae5a1a3b3254794",
+    "head": "984d30a7709bbbaba08ca2b7345b27546f58244d",
+    "diff_sha256": "3dc5c6b08a7fb41a7f92c9440a56d6262ace747643dd665116466a0254d91b25",
+    "paths": [
+      "src/cli.rs",
+      "src/store/links.rs",
+      "src/ui.rs",
+      "templates/review.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "d035a72b8fa8af23f924b2558ae5a1a3b3254794",
+      "head": "984d30a7709bbbaba08ca2b7345b27546f58244d",
+      "diff_sha256": "3dc5c6b08a7fb41a7f92c9440a56d6262ace747643dd665116466a0254d91b25"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/store/links.rs",
+        "src/ui.rs",
+        "templates/review.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:1287",
+        "severity": "WARNING",
+        "claim": "The Confirm and Discard buttons post only `id=L<n>`, and `Store::review_link` acts on whatever the link holds at the moment of the POST. A link's text can change while its id stays the same: `link_code` updates an inferred link's text and evidence in place (LinkWrite::Updated), and it replaces the waiting proposal on a confirmed link (ProposedOnConfirmed). If an agent writes between the moment the reviewer loads `GET /ui/review` and the moment they click Confirm, the click confirms a text or takes a proposal and its evidence that the reviewer never saw. Taking a proposal also deletes the old active evidence, so this is a write that cannot be undone. U4a does not have this problem, because each description proposal is its own row with its own id. The CLI has the same race, but this change makes it reachable from a page that can stay open for a long time. Fix options: post a version marker (such as `updated_at`/`proposal_at`, or a hash of the shown text) and answer 409 when it no longer matches, or record this as a known limit. Decision web-ui-34 does not discuss it.",
+        "evidence_class": "inferential",
+        "causal_disposition": "behavior-activated",
+        "proof_refs": [
+          "src/ui.rs:1287 calls store.review_link(link, approve) with only the posted id",
+          "templates/review.html (added forms) post only id and action",
+          "src/store/links.rs:147-152 LinkWrite::Updated and ProposedOnConfirmed rewrite text under the same id",
+          "src/store/links.rs:489-506 approving a proposal deletes the active evidence and replaces the body"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/ui.rs:1281",
+        "severity": "SUGGESTION",
+        "claim": "A malformed link id such as `L` or `Labc` gets the 404 message `no proposal with id \"Labc\"`, which names a description proposal. `review_id` produces a more accurate message (`is not a review id: use 12 for a proposal, L3 for a link or R4 for a relation`), but the handler drops it. The status is correct; only the text shown above the queue is misleading for link ids.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:1279-1283 discards the Err from crate::cli::review_id and formats its own proposal message",
+          "tests/ui.rs (new test) posts \"L\" and \"Labc\" and asserts only the 404 status and the alert role"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/022495153870/scratchpad/u4b.diff",
+      "Read docs/playbook/works/web-ui/decisions.md web-ui-31..34 and the spec.md U4a/U4b rows in the worktree",
+      "Read src/ui.rs:700-712 (is_store_error) and 1141-1318 (ReviewPage, link_rows, review_queue, review handler)",
+      "Read src/cli.rs:225-253 (ReviewId, review_id: trim, L/R prefixes, '#' for descriptions)",
+      "Read src/store/links.rs:1-160 (schema, LinkWrite semantics) and 440-599 (review_link, link_object_id, pending_links, links_where)",
+      "Checked the new tests in tests/ui.rs for coverage of the decided behaviours: listing (escaped, ordered, href, repo:path, status, proposal text and evidence), nothing-to-review with links only, confirm/discard of inferred links and of waiting proposals matching the CLI's review_link, 404 for unknown/malformed L ids, 409 for nothing waiting, 400 for R ids, Origin refusal. Every decided behaviour has at least one test, so there is no coverage finding under web-ui-29",
+      "Did not report the reread-after-failure 404/409 race (web-ui-33 known limit, inherited by web-ui-34)",
+      "Nothing was run (no build or tests); this is a static review only"
+    ]
+  }
+}
