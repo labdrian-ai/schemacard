@@ -2999,6 +2999,41 @@ async fn a_link_review_of_a_changed_or_unsent_text_is_a_409_and_writes_nothing()
 }
 
 #[tokio::test]
+async fn a_multi_line_link_text_posted_with_crlf_line_breaks_is_confirmed() {
+    let shared = store_with_links();
+    let id = {
+        let mut store = shared.lock().unwrap();
+        let repo = store.require_repo("models").unwrap().id;
+        let orders = table_id(&store, "acme:orders");
+        let note = schemacard::store::NewEvidence::Note { text: "n".into() };
+        let (id, _) = store
+            .link_code(
+                orders,
+                repo,
+                "models/other.sql",
+                "first line\nsecond line",
+                "agent:z",
+                &[note],
+            )
+            .unwrap();
+        id
+    };
+    let addr = serve_shared(shared.clone(), None).await;
+    // A browser sends every line break of a form value as CRLF.
+    let r = post_review(
+        addr,
+        &form(&[
+            ("id", &format!("L{id}")),
+            ("action", "approve"),
+            ("text", "first line\r\nsecond line"),
+        ]),
+    )
+    .await;
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert!(!pending_link_ids(&shared).contains(&format!("L{id}")));
+}
+
+#[tokio::test]
 async fn an_inferred_link_text_replaced_after_the_page_was_loaded_is_not_reviewed_blind() {
     let shared = store_with_links();
     let addr = serve_shared(shared.clone(), None).await;

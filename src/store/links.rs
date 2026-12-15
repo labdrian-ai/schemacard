@@ -473,6 +473,9 @@ impl Store {
     /// would act on (the waiting proposal of a confirmed link, else the
     /// link's text) is not `expected`, or `expected` is none, nothing is
     /// written and the answer is `false` (`true`: the review was written).
+    /// The texts are compared with CRLF and lone CR read as LF, since a
+    /// browser posts every line break of a form value as CRLF; nothing else
+    /// is normalized.
     pub fn review_link_if_current(
         &mut self,
         id: i64,
@@ -508,7 +511,8 @@ impl Store {
                 ("confirmed", Some(p)) => p,
                 _ => &body,
             };
-            if expected != Some(shown.as_str()) {
+            let same = expected.is_some_and(|e| unix_breaks(e) == unix_breaks(shown));
+            if !same {
                 return Ok(false);
             }
         }
@@ -632,6 +636,11 @@ impl Store {
             })
             .collect()
     }
+}
+
+/// `text` with CRLF and lone CR as LF.
+fn unix_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 #[cfg(test)]
@@ -824,6 +833,41 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(link_state(&store, id).0, "confirmed");
+    }
+
+    #[test]
+    fn a_checked_review_compares_texts_whatever_their_line_break_form() {
+        for (stored, sent) in [
+            ("one\r\ntwo", "one\ntwo"),
+            ("one\ntwo", "one\r\ntwo"),
+            ("one\rtwo", "one\ntwo"),
+            ("one\ntwo", "one\rtwo"),
+        ] {
+            let (mut store, table, repo) = store_with_table();
+            let (id, _) = store
+                .link_code(
+                    table,
+                    repo,
+                    "models/orders.sql",
+                    stored,
+                    "agent:x",
+                    &[code(1)],
+                )
+                .unwrap();
+            let before = link_state(&store, id);
+            for other in ["one\ntwo ", "ONE\ntwo", "one\n\ntwo", "one two"] {
+                assert!(
+                    !store.review_link_if_current(id, true, Some(other)).unwrap(),
+                    "{stored:?} {other:?}"
+                );
+                assert_eq!(link_state(&store, id), before);
+            }
+            assert!(
+                store.review_link_if_current(id, true, Some(sent)).unwrap(),
+                "{stored:?} {sent:?}"
+            );
+            assert_eq!(link_state(&store, id).0, "confirmed");
+        }
     }
 
     #[test]
