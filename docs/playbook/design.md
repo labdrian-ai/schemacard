@@ -17,7 +17,7 @@ The look and layout of the web GUI served at `/ui` by `schemacard serve --http` 
   | `--accent` | links, captions, focus ring, flags, errors, search marks | `#ffb000` (amber) | `#9a4a00` |
 
   One accent only; a new colour needs a decision.
-- Square corners (no `border-radius`), 1px lines, no shadow, no icon. Prompt marks come from CSS: a `_` cursor after the name, `>` after the label of the search and login fields, `> ` before the open source, `! ` before an error.
+- Square corners (no `border-radius`), 1px lines, no shadow, no icon. Prompt marks: a `_` cursor after the name (a `span.cursor` in the template, coloured by CSS); from CSS, `>` after the label of the search and login fields, `> ` before the open source, `! ` before an error.
 
 ## Layout
 
@@ -31,14 +31,14 @@ Everything is a table with a caption in the accent colour, a heading row in `--d
 
 ## Forms
 
-Plain HTML forms, no script ([web-ui-4](works/web-ui/decisions.md)). Fields, buttons and textareas share the page background, a 1px `--line` border and the page font; a button's border and text turn accent on hover; every focusable element has a 2px accent outline on `:focus-visible`. The edit, note and add-term pages are a form around a table whose caption names the action (`edit description`), with a textarea and a `save` button beside a link back. The review queue puts Approve/Reject (or Confirm/Discard) buttons in each row, each its own inline form. A form that acts on what a page showed carries a version of it (an id or a hash), so a stale write is refused ([web-ui-24](works/web-ui/decisions.md), [web-ui-36](works/web-ui/decisions.md), [web-ui-38](works/web-ui/decisions.md)). The login form has one password field `token >`.
+Plain HTML forms, no script ([web-ui-4](works/web-ui/decisions.md)). Fields, buttons and textareas share the page background, a 1px `--line` border and the page font; a button's border and text turn accent on hover; every focusable element has a 2px accent outline on `:focus-visible`. The edit, note and add-term pages are a form around a table whose caption names the action (`edit description`), with a textarea and a button named for the action (`save`, `add note`, `add term`) beside a link back. The review queue puts `approve`/`reject` (or `confirm`/`discard`) buttons in each row, each its own inline form. A form that acts on what a page showed carries a version of it (an id or a hash), so a stale write is refused ([web-ui-24](works/web-ui/decisions.md), [web-ui-36](works/web-ui/decisions.md), [web-ui-38](works/web-ui/decisions.md)). The login form has one password field `token >`.
 
 ## Errors
 
-Inside the layout, never a bare page, so the left column stays:
+Inside the layout, so the left column stays; the one bare page is axum's default 404 for a `/ui` path no route matches ([audit-2026-12-15-2](works/audit-2026-12-15/decisions.md)):
 
-- An error is a table row marked `! ` in the accent colour with `role="alert"`, above the form or queue it belongs to. A wrong token is `wrong token` on the login form (401).
-- 404 (an unknown id, ref, term or path): the `not found` page with the message and a hint to pick a source ([web-ui-23](works/web-ui/decisions.md), [web-ui-42](works/web-ui/decisions.md)).
+- An error is marked `! ` in the accent colour with `role="alert"`: a table row inside the form it belongs to (edit, note, add term, search, `not found`), or a paragraph above the review queue and on the login form. A wrong token is `wrong token` on the login form (401).
+- 404 (an unknown id, ref or term): the `not found` page with the message and a hint to pick a source; for an unknown review id, the review queue with the error above it ([web-ui-23](works/web-ui/decisions.md), [web-ui-42](works/web-ui/decisions.md)).
 - 400 (a blank field, an empty search): the same form again with the store's error and the typed text kept ([web-ui-23](works/web-ui/decisions.md), [web-ui-18](works/web-ui/decisions.md)).
 - 409 (a stale write, a term that already exists): nothing was written; the page shows the store's error, and for a description the newer text and the typed one ([web-ui-24](works/web-ui/decisions.md), [web-ui-32](works/web-ui/decisions.md), [web-ui-42](works/web-ui/decisions.md)).
 - 403 (a `Host` or `Origin` not allowed) is a bare status with no page.

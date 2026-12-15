@@ -5,7 +5,7 @@ It documents their structure and meaning in its own store and serves that catalo
 
 Owner: Adrian Labrador.
 
-Last audit: 2026-12-14, after work pg-partition-locks. Contradictions: 1, 1.
+Last audit: 2026-12-15, after work web-ui. Contradictions: 4, 4.
 
 ## Open work
 
