@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "5b7941b7bd5b6306b7af9b951283ad930464d82e",
+    "head": "ac047fe0d0e29f2ad120db3996830881ee909e4c",
+    "diff_sha256": "b8e485004b438c205be57d2e2100aa36e982849451774b5d7bedd8db23b94f2f",
+    "paths": [
+      "src/store.rs",
+      "src/ui.rs",
+      "templates/glossary.html",
+      "templates/glossary_add.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "5b7941b7bd5b6306b7af9b951283ad930464d82e",
+      "head": "ac047fe0d0e29f2ad120db3996830881ee909e4c",
+      "diff_sha256": "b8e485004b438c205be57d2e2100aa36e982849451774b5d7bedd8db23b94f2f"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/ui.rs",
+        "templates/glossary.html",
+        "templates/glossary_add.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:223",
+        "severity": "SUGGESTION",
+        "claim": "Decision web-ui-42 says each link line is read 'as --link is', but the GUI departs from the CLI in two ways. First, it trims each line before store.resolve. Second, it silently skips blank lines, where the CLI refuses a blank --link with an error (src/cli.rs:652-654). I judge both acceptable. Trailing whitespace is already trimmed inside resolve_as (src/store.rs:797), so trimming only changes the result for leading whitespace. There the CLI splits '  acme:orders' into the prefix '  acme', which is not a known source, while the GUI resolves the intended object. Neither change can make a line resolve to a different object than the one typed, and blank lines are normal in a textarea. The interpretation is not recorded in docs/playbook/works/web-ui/decisions.md. Recording it there would keep the spec and the code consistent.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs:223",
+          "src/cli.rs:649-657",
+          "src/store.rs:788-797"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/692830010663/scratchpad/u5b.diff",
+      "src/store.rs:116-123: glossary.term is TEXT NOT NULL UNIQUE COLLATE NOCASE, so ON CONFLICT (term) DO NOTHING catches the same term in another case (ASCII case only, an existing limit shared with the CLI upsert)",
+      "src/store.rs glossary_save: check and insert are one INSERT ... ON CONFLICT DO NOTHING RETURNING statement; .optional() maps 'no row' to None before any link insert or reindex, so a 409 writes nothing even under a race; the upsert path keeps DO UPDATE, which always returns a row, so the expect cannot fire; on_conflict is a constant string, so the format! cannot inject SQL",
+      "src/store.rs:1955-1961 non_empty trims term and definition, so whitespace-only fields are a 400 with nothing written",
+      "src/ui.rs glossary_add: every link is resolved (read-only) before any write; a rusqlite error goes to a 500, any other error to the 400 form with term, definition and links kept; author is crate::cli::author_or_user(None), the same as the CLI with no --author (src/cli.rs:1155); the redirect goes to term_href(term.trim()); the 409 links to the stored term's text",
+      "src/ui.rs Page::respond: existing set gives 409, error set gives 400, otherwise 200; GUI writes run under the store mutex (src/ui.rs:709-715)",
+      "The implementation calls the new Store::glossary_add (DO NOTHING) instead of the glossary_upsert web-ui-42 names. This is the stronger reading of the decision's 'nothing written' 409 rule (web-ui-24), so it is not a defect",
+      "templates/glossary_add.html: askama escapes all typed text and the 409 href; tests/ui.rs checks this escaping",
+      "tests/ui.rs: tests cover the form and the glossary link, 303 plus the stored row matching the CLI upsert (author included), a 409 in another case with nothing overwritten, a 400 for an unresolvable link with the typed text kept, a 400 for a blank field, Origin refused (none, foreign, null), and a 401 with no session; store test glossary_add_refuses_an_existing_term_ignoring_case_and_writes_nothing. No decided behaviour is left with no test",
+      "Nothing was run (reviewer is read-only)"
+    ]
+  }
+}
