@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "45e97f75fef7f47c51e3914ae0dfb8e3a5c28547",
+    "head": "f06ea8e7d8c19068d2c52997a67d5ba68b9538ad",
+    "diff_sha256": "6fd8e47aefe7fb9a52e277e89ed5cb18169ae842ac3ce4b2018b14b3083019fa",
+    "paths": [
+      "src/cli.rs",
+      "src/store.rs",
+      "src/ui.rs",
+      "src/ui/style.css",
+      "templates/base.html",
+      "templates/review.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "45e97f75fef7f47c51e3914ae0dfb8e3a5c28547",
+      "head": "f06ea8e7d8c19068d2c52997a67d5ba68b9538ad",
+      "diff_sha256": "6fd8e47aefe7fb9a52e277e89ed5cb18169ae842ac3ce4b2018b14b3083019fa"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/store.rs",
+        "src/ui.rs",
+        "src/ui/style.css",
+        "templates/base.html",
+        "templates/review.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store.rs:1026-1042",
+        "severity": "WARNING",
+        "claim": "Misplaced doc comment. The new `description_object_id` and its two doc lines were inserted between the existing `/// Proposals waiting for review, oldest first.` and `pending_proposals`. That line now belongs to `description_object_id`, so its rustdoc opens with an unrelated sentence. `pending_proposals` is left with no doc comment.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/store.rs @@ -1024,6 +1024,19 @@: context line '/// Proposals waiting for review, oldest first.' is followed by the added '/// The object a description row...' lines and 'pub fn description_object_id', and 'pub fn pending_proposals' now comes after it with no doc comment (head src/store.rs:1026-1040)"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/ui.rs:1222-1232",
+        "severity": "SUGGESTION",
+        "claim": "The 404/409 choice comes from a second read (`description_object_id`) after `Store::review` has failed and its transaction has ended, not from the failure itself. Inside the process the GUI mutex makes this safe. Another process using the same SQLite store is not covered: a CLI command that deletes a source (descriptions cascade through objects ON DELETE CASCADE, src/store.rs:87) can run between the two reads. A store error is then reported as 'proposal N is already approved' with a 404, which contradicts the message. With rowid reuse (descriptions has no AUTOINCREMENT) the reverse case is possible: 'no proposal with id N' with a 409. Choosing the status from the error kind, such as a typed error from `Store::review`, would remove the gap. I did not show that realistic input reaches this, and it changes no stored data, only the status code.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/ui.rs review(): Err(e) => store.description_object_id(proposal)? decides CONFLICT vs NOT_FOUND after store.review returned",
+          "src/store.rs:990-1024 Store::review commits or drops its own transaction before returning",
+          "src/store.rs:87 descriptions.object_id REFERENCES objects(id) ON DELETE CASCADE"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/070164627948/scratchpad/u4a.diff (7 paths).",
+      "web-ui-32: GET /ui/review lists pending proposals oldest first with object link by id, author, date, text and evidence, or 'nothing to review'. POST calls Store::review with 303 to /ui/review, 404 for an unknown id and 409 for an already reviewed one, with the store's error above the queue. The handler matches this: 400 for an action other than approve/reject (or a missing one), 404 for a non-numeric id and for an unknown id, 409 when a description row exists with status != proposed, 303 on success. Status codes are applied through Page::Review(p) => html(p.status, ...).",
+      "State change parity: the GUI calls the same Store::review(id, approve) that the CLI's ReviewCommand::Approve/Reject call for a ReviewId::Description (src/cli.rs:935-962). No other state is written. The test approving_a_proposal_supersedes_the_approved_description compares against a reference store reviewed directly.",
+      "Store errors: is_store_error (a rusqlite::Error in the chain) maps to a 500 through gui.write. The bail! errors of Store::review are plain anyhow, so they reach the 404/409 branch.",
+      "Auth (web-ui-2, 9, 10): /ui/review is registered in the same router, under the guard layer (Origin check on non-GET/HEAD, session check with a token) and the Host layer (src/ui.rs:461-510). Tests cover no Origin, a foreign Origin and a null Origin (403), no session (401 on POST, 303 to login on GET), and success after login.",
+      "Escaping: templates/review.html is an .html askama template with default escaping. Every catalog value (reference, author, created_at, text, evidence lines, error message) is rendered with {{ }}. href is table_href(i64). The tests check SCRIPT payloads come out escaped.",
+      "Links (web-ui-16): the object link uses /ui/table?id=<id>. A column goes through describable_id to the id of its table (Store::table_id, live first).",
+      "src/cli.rs: only visibility of evidence_line changed to pub(crate). CLI output and MCP JSON are unchanged.",
+      "style.css and base.html: one inline-form rule and the top-bar 'review' link. The link is tested on /ui and /ui/review.",
+      "Test coverage: each decided behaviour of web-ui-32 has at least one test (top-bar link, listing order and escaping, empty queue, approve, reject, 404, 409, 400, Origin/session, 500 on store error). No coverage gap qualifies under the project rule.",
+      "Nothing was run (reviewer role: no build, test or command execution)."
+    ]
+  }
+}
