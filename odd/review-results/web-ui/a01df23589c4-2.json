@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "50b52a9e2f068374453d1fc1388816cae7e23005",
+    "head": "a01df23589c4e3790470e3f26784958674ce125b",
+    "diff_sha256": "247ed34d22ac47163caa3e172925729a744a6473fc02f0f022117c9dfc31e6f2",
+    "paths": [
+      "src/store.rs",
+      "src/store/relations.rs",
+      "src/ui.rs",
+      "templates/review.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "50b52a9e2f068374453d1fc1388816cae7e23005",
+      "head": "a01df23589c4e3790470e3f26784958674ce125b",
+      "diff_sha256": "247ed34d22ac47163caa3e172925729a744a6473fc02f0f022117c9dfc31e6f2"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/store/relations.rs",
+        "src/ui.rs",
+        "templates/review.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:1360",
+        "severity": "WARNING",
+        "claim": "The new GUI relation write treats the posted id `R<n>` as the version of what the page showed (web-ui-37 says 'the id is the version'). That only holds if a relation id is never reused, and it can be reused. `relations.id` is `INTEGER PRIMARY KEY` without AUTOINCREMENT (src/store/relations.rs:15). Its rows are removed by `ON DELETE CASCADE` when a source is removed (src/store/relations.rs:16, `DELETE FROM sources` at src/store.rs:471, `PRAGMA foreign_keys = ON` at src/store.rs:409). SQLite gives a new row max(rowid)+1, so once the highest-numbered relations are deleted, a relation added later gets one of their ids. Example sequence: the queue page shows R5; another process removes that source and adds a relation, which becomes R5 again; then Confirm or Discard on the stale page calls `review_relation(5, ..)` and changes the status of a relation the user never saw, with a 303 and no 409. Before this change the GUI refused every `R` id with a 400, so this stale-write path is new. The trigger needs a concurrent CLI remove-and-add between page load and click, so its reach is limited.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff hunk src/ui.rs @@ -1314,9 +1356,19 @@: base answered 400 for ReviewId::Relation; head calls store.review_relation(relation, approve) with only the id",
+          "src/store/relations.rs:15 `id INTEGER PRIMARY KEY` (no AUTOINCREMENT)",
+          "src/store/relations.rs:16 `source_id ... REFERENCES sources(id) ON DELETE CASCADE`",
+          "src/store.rs:471 `DELETE FROM sources WHERE name = ?1`",
+          "src/store.rs:409 `PRAGMA foreign_keys = ON`",
+          "docs/playbook/works/web-ui/decisions.md:41 web-ui-37: 'No version is posted ... so the id is the version'"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the candidate diff /tmp/claude-1000/s/438890540096/scratchpad/u4c.diff (all 5 changed files)",
+      "Read decisions web-ui-29 to web-ui-37 and spec row U4c in the worktree docs/playbook/works/web-ui/",
+      "Read src/store/relations.rs:150-279 (relations_of, pending_relations, relations_where, new relation_tables, review_relation) and the relations schema (lines 14-18)",
+      "Read src/store.rs:563-578 (table_id), and grepped for `DELETE FROM sources`, `foreign_keys` and AUTOINCREMENT",
+      "Read src/ui.rs:1160-1400 (LinkRow, link_rows, the new RelationRow and relation_rows, review_queue, the review handler)",
+      "Checked the template: from_href and to_href come from table_href(i64), and every catalog field goes through default template escaping; tests/ui.rs checks the escaping and markup",
+      "Checked the tests for each decided behaviour: listing and ordering, 'nothing to review' with three lists, confirm and discard match the CLI review_relation, lower-case id, 404 unknown and 409 already reviewed with the queue, foreign Origin refused (403); the store test covers looking ends up by their own columns, a table name with a dot, a second source, and a missing table",
+      "Not run: cargo fmt, clippy and test (I may not run anything)"
+    ]
+  }
+}
