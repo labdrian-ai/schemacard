@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "76aaa477560bab653a65ea502d7a73ead76928ed",
+    "head": "96b611670de00d858eb4473b9cf18d89c8b5cd03",
+    "diff_sha256": "5512f4e7e6651874b511ce2774a3551b6daf274c38d9b8752df6a42cc2975275",
+    "paths": [
+      "src/store.rs",
+      "src/store/relations.rs",
+      "src/ui.rs",
+      "templates/review.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "76aaa477560bab653a65ea502d7a73ead76928ed",
+      "head": "96b611670de00d858eb4473b9cf18d89c8b5cd03",
+      "diff_sha256": "5512f4e7e6651874b511ce2774a3551b6daf274c38d9b8752df6a42cc2975275"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/store/relations.rs",
+        "src/ui.rs",
+        "templates/review.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/store/relations.rs:59",
+        "severity": "SUGGESTION",
+        "claim": "relation_hash hashes `from` and `to` as dotted joins (schema.table.column, built in relation_view), so two relations whose identifiers differ only in where a dot falls (for example schema 'a.b' with table 'c', and schema 'a' with table 'b.c') get the same hash. The row's table links (from_href and to_href, looked up from the separate schema and table columns) would differ, but the hash does not cover them. A stale page could then still review a relation that reused the id if the source name, author and evidence are also the same. To trigger this you need id reuse, a source re-added under the same name, identical author and evidence, and identifiers that contain dots. That is unlikely, and web-ui-38 decides the hash over the shown text only.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "src/store/relations.rs:41-53 (from/to built with format!(\"{}.{}.{}\"))",
+          "src/store/relations.rs:59-72 (hash input)",
+          "src/ui.rs:1250-1262 (from_href/to_href from relation_tables, not hashed)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/438890540096/scratchpad/fix.diff and the bind file /tmp/claude-1000/s/438890540096/scratchpad/bind2.json (full base SHA)",
+      "Read decisions web-ui-35..38 in docs/playbook/works/web-ui/decisions.md of the worktree",
+      "Read src/store/relations.rs:200-299 in the worktree. review_relation_if_current matches review_relation: same UPDATE, same 'no relation with id' and 'already <status>' errors. It runs in an Immediate transaction; an early bail or return drops tx, which rolls back. The hash check comes before the status check, and a missing hash is stale (is_some_and).",
+      "Read src/ui.rs:1229-1396. The hash form field was already parsed for links; the relation branch maps Ok(false) to 409 with the queue and keeps the 404/409 second read (known limit web-ui-33). RelationRow.hash is computed from the same RelationView the page shows.",
+      "Checked text_hash in src/store/links.rs:643: it gives lowercase hex SHA-256, as web-ui-38 requires",
+      "Checked templates/review.html: both relation forms post a hidden hash field, auto-escaped",
+      "Checked tests/ui.rs: the new tests cover a wrong, empty or missing hash (409, nothing written) and an id that a new relation took over after its source was removed. The test helper builds the hash on its own rather than with relation_hash. Unit tests in relations.rs cover the hash format and the write/refuse paths.",
+      "Not run: cargo fmt, clippy, test, and the base-commit regression run (the reviewer runs nothing)"
+    ]
+  }
+}
