@@ -2752,7 +2752,12 @@ fn pending_link_ids(store: &Arc<Mutex<Store>>) -> Vec<String> {
         .collect()
 }
 
-/// The text the review forms of a link show: its waiting proposal, else its text.
+/// The hash the review forms of a link post: of its waiting proposal, else its text.
+fn shown_hash(store: &Arc<Mutex<Store>>, id: &str) -> String {
+    schemacard::store::text_hash(&shown_text(store, id))
+}
+
+/// The text the review forms of a link stand for: its waiting proposal, else its text.
 fn shown_text(store: &Arc<Mutex<Store>>, id: &str) -> String {
     let store = store.lock().unwrap();
     let link = store
@@ -2830,11 +2835,11 @@ async fn the_review_queue_lists_the_pending_links_escaped_below_the_proposals() 
         let hidden = format!("<input type=\"hidden\" name=\"id\" value=\"{id}\">");
         assert_eq!(main.matches(&hidden).count(), 2, "{main}");
     }
-    // Both forms of a link post the text the row shows for review, escaped.
+    // Both forms of a link post the hash of the text the row shows for review.
     for (id, shown) in [("L1", "linkproposal"), ("L2", "inferred")] {
         let hidden = format!(
-            "<input type=\"hidden\" name=\"text\" value=\"{}\">",
-            evil_escaped(shown)
+            "<input type=\"hidden\" name=\"hash\" value=\"{}\">",
+            schemacard::store::text_hash(&payload(shown))
         );
         let row = row_with(main, &format!(">{id}<"));
         assert_eq!(row.matches(&hidden).count(), 2, "{row}");
@@ -2869,10 +2874,10 @@ async fn confirming_or_discarding_an_inferred_link_does_what_the_cli_review_does
         let reference = store_with_links();
         reference.lock().unwrap().review_link(2, approve).unwrap();
         let addr = serve_shared(shared.clone(), None).await;
-        let text = shown_text(&shared, "L2");
+        let hash = shown_hash(&shared, "L2");
         let r = post_review(
             addr,
-            &form(&[("id", "L2"), ("action", action), ("text", &text)]),
+            &form(&[("id", "L2"), ("action", action), ("hash", &hash)]),
         )
         .await;
         assert_eq!(r.status, 303, "{action}");
@@ -2900,10 +2905,10 @@ async fn confirming_or_discarding_a_waiting_link_proposal_takes_or_rejects_it() 
         let reference = store_with_links();
         reference.lock().unwrap().review_link(1, approve).unwrap();
         let addr = serve_shared(shared.clone(), None).await;
-        let text = shown_text(&shared, "L1");
+        let hash = shown_hash(&shared, "L1");
         let r = post_review(
             addr,
-            &form(&[("id", "L1"), ("action", action), ("text", &text)]),
+            &form(&[("id", "L1"), ("action", action), ("hash", &hash)]),
         )
         .await;
         assert_eq!(r.status, 303, "{action}");
@@ -2930,8 +2935,8 @@ async fn an_unknown_link_is_a_404_and_one_with_nothing_waiting_a_409_with_the_qu
     let addr = serve_shared(shared.clone(), None).await;
     let state = links_state(&shared);
     let texts = std::collections::HashMap::from([
-        ("L1", payload("explanation")),
-        ("L2", payload("inferred")),
+        ("L1", schemacard::store::text_hash(&payload("explanation"))),
+        ("L2", schemacard::store::text_hash(&payload("inferred"))),
     ]);
     for id in ["L999", "l999", "L0", "L-1", "L", "Labc"] {
         let r = post_review(addr, &form(&[("id", id), ("action", "approve")])).await;
@@ -2953,7 +2958,7 @@ async fn an_unknown_link_is_a_404_and_one_with_nothing_waiting_a_409_with_the_qu
         for action in ["approve", "reject"] {
             let r = post_review(
                 addr,
-                &form(&[("id", id), ("action", action), ("text", &texts[id])]),
+                &form(&[("id", id), ("action", action), ("hash", &texts[id])]),
             )
             .await;
             assert_eq!(r.status, 409, "{id} {action}");
@@ -2973,10 +2978,11 @@ async fn a_link_review_of_a_changed_or_unsent_text_is_a_409_and_writes_nothing()
             let before = links_state(&shared);
             let addr = serve_shared(shared.clone(), None).await;
             let shown = shown_text(&shared, id);
-            let stale = format!("{shown} (older)");
+            let stale = schemacard::store::text_hash(&format!("{shown} (older)"));
             let bodies = [
-                form(&[("id", id), ("action", action), ("text", &stale)]),
-                form(&[("id", id), ("action", action), ("text", "")]),
+                form(&[("id", id), ("action", action), ("hash", &stale)]),
+                form(&[("id", id), ("action", action), ("hash", "")]),
+                form(&[("id", id), ("action", action), ("hash", &shown)]),
                 form(&[("id", id), ("action", action)]),
             ];
             for body in bodies {
@@ -2999,7 +3005,8 @@ async fn a_link_review_of_a_changed_or_unsent_text_is_a_409_and_writes_nothing()
 }
 
 #[tokio::test]
-async fn a_multi_line_link_text_posted_with_crlf_line_breaks_is_confirmed() {
+async fn a_link_text_with_a_nul_a_crlf_and_a_quote_is_confirmed_by_its_hash() {
+    let text = "first\r\nsecond \"q\" \0 end";
     let shared = store_with_links();
     let id = {
         let mut store = shared.lock().unwrap();
@@ -3007,30 +3014,30 @@ async fn a_multi_line_link_text_posted_with_crlf_line_breaks_is_confirmed() {
         let orders = table_id(&store, "acme:orders");
         let note = schemacard::store::NewEvidence::Note { text: "n".into() };
         let (id, _) = store
-            .link_code(
-                orders,
-                repo,
-                "models/other.sql",
-                "first line\nsecond line",
-                "agent:z",
-                &[note],
-            )
+            .link_code(orders, repo, "models/other.sql", text, "agent:z", &[note])
             .unwrap();
         id
     };
     let addr = serve_shared(shared.clone(), None).await;
-    // A browser sends every line break of a form value as CRLF.
+    let page = get(addr, "/ui/review", "localhost", None).await;
+    let hash = schemacard::store::text_hash(text);
+    let row = row_with(&page.body, &format!(">L{id}<"));
+    let hidden = format!("<input type=\"hidden\" name=\"hash\" value=\"{hash}\">");
+    assert_eq!(row.matches(&hidden).count(), 2, "{row}");
     let r = post_review(
         addr,
         &form(&[
             ("id", &format!("L{id}")),
             ("action", "approve"),
-            ("text", "first line\r\nsecond line"),
+            ("hash", &hash),
         ]),
     )
     .await;
     assert_eq!(r.status, 303, "{}", r.body);
     assert!(!pending_link_ids(&shared).contains(&format!("L{id}")));
+    let state = links_state(&shared);
+    let link = state.iter().find(|l| l.0 == format!("L{id}")).unwrap();
+    assert_eq!(link.1, "confirmed");
 }
 
 #[tokio::test]
@@ -3038,7 +3045,7 @@ async fn an_inferred_link_text_replaced_after_the_page_was_loaded_is_not_reviewe
     let shared = store_with_links();
     let addr = serve_shared(shared.clone(), None).await;
     // A newer inferred text for L2 after the page: the old text is stale.
-    let old = shown_text(&shared, "L2");
+    let old = shown_hash(&shared, "L2");
     {
         let mut store = shared.lock().unwrap();
         let repo = store.require_repo("models").unwrap().id;
@@ -3058,14 +3065,18 @@ async fn an_inferred_link_text_replaced_after_the_page_was_loaded_is_not_reviewe
     let before = links_state(&shared);
     let r = post_review(
         addr,
-        &form(&[("id", "L2"), ("action", "approve"), ("text", &old)]),
+        &form(&[("id", "L2"), ("action", "approve"), ("hash", &old)]),
     )
     .await;
     assert_eq!(r.status, 409);
     assert_eq!(links_state(&shared), before);
     let r = post_review(
         addr,
-        &form(&[("id", "L2"), ("action", "approve"), ("text", "newer text")]),
+        &form(&[
+            ("id", "L2"),
+            ("action", "approve"),
+            ("hash", &schemacard::store::text_hash("newer text")),
+        ]),
     )
     .await;
     assert_eq!(r.status, 303);

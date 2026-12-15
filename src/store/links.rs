@@ -9,6 +9,7 @@
 use anyhow::{Result, bail};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use super::{Store, collect, non_empty, now, object_ref};
 
@@ -469,23 +470,22 @@ impl Store {
         Ok(())
     }
 
-    /// As `review_link`, for a person who saw a text: if the text the review
-    /// would act on (the waiting proposal of a confirmed link, else the
-    /// link's text) is not `expected`, or `expected` is none, nothing is
-    /// written and the answer is `false` (`true`: the review was written).
-    /// The texts are compared with CRLF and lone CR read as LF, since a
-    /// browser posts every line break of a form value as CRLF; nothing else
-    /// is normalized.
+    /// As `review_link`, for a person who saw a text: if the SHA-256 (lowercase
+    /// hex, see `text_hash`) of the text the review would act on (the waiting
+    /// proposal of a confirmed link, else the link's text) is not
+    /// `expected_hash`, or `expected_hash` is none, nothing is written and the
+    /// answer is `false` (`true`: the review was written). The texts are
+    /// compared byte for byte, through their hashes.
     pub fn review_link_if_current(
         &mut self,
         id: i64,
         approve: bool,
-        expected: Option<&str>,
+        expected_hash: Option<&str>,
     ) -> Result<bool> {
-        self.review_link_checked(id, approve, Some(expected))
+        self.review_link_checked(id, approve, Some(expected_hash))
     }
 
-    /// `check` is none for no check, else the expected text (none: always stale).
+    /// `check` is none for no check, else the expected hash (none: always stale).
     fn review_link_checked(
         &mut self,
         id: i64,
@@ -511,7 +511,7 @@ impl Store {
                 ("confirmed", Some(p)) => p,
                 _ => &body,
             };
-            let same = expected.is_some_and(|e| unix_breaks(e) == unix_breaks(shown));
+            let same = expected.is_some_and(|e| e == text_hash(shown));
             if !same {
                 return Ok(false);
             }
@@ -638,9 +638,10 @@ impl Store {
     }
 }
 
-/// `text` with CRLF and lone CR as LF.
-fn unix_breaks(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
+/// The SHA-256 of the bytes of `text`, in lowercase hex: what a review form
+/// posts to say which text it showed.
+pub fn text_hash(text: &str) -> String {
+    crate::s3::sigv4::hex(&Sha256::digest(text.as_bytes()))
 }
 
 #[cfg(test)]
@@ -821,7 +822,8 @@ mod tests {
         assert_eq!(write, LinkWrite::Updated);
         let before = link_state(&store, id);
         for approve in [true, false] {
-            for expected in [Some("builds orders"), None] {
+            let old = text_hash("builds orders");
+            for expected in [Some(old.as_str()), Some("builds orders"), Some(""), None] {
                 let done = store.review_link_if_current(id, approve, expected).unwrap();
                 assert!(!done, "{approve} {expected:?}");
                 assert_eq!(link_state(&store, id), before);
@@ -829,45 +831,58 @@ mod tests {
         }
         assert!(
             store
-                .review_link_if_current(id, true, Some("deletes orders"))
+                .review_link_if_current(id, true, Some(&text_hash("deletes orders")))
                 .unwrap()
         );
         assert_eq!(link_state(&store, id).0, "confirmed");
     }
 
     #[test]
-    fn a_checked_review_compares_texts_whatever_their_line_break_form() {
-        for (stored, sent) in [
-            ("one\r\ntwo", "one\ntwo"),
-            ("one\ntwo", "one\r\ntwo"),
-            ("one\rtwo", "one\ntwo"),
-            ("one\ntwo", "one\rtwo"),
-        ] {
-            let (mut store, table, repo) = store_with_table();
-            let (id, _) = store
-                .link_code(
-                    table,
-                    repo,
-                    "models/orders.sql",
-                    stored,
-                    "agent:x",
-                    &[code(1)],
-                )
-                .unwrap();
-            let before = link_state(&store, id);
-            for other in ["one\ntwo ", "ONE\ntwo", "one\n\ntwo", "one two"] {
-                assert!(
-                    !store.review_link_if_current(id, true, Some(other)).unwrap(),
-                    "{stored:?} {other:?}"
-                );
-                assert_eq!(link_state(&store, id), before);
-            }
+    fn the_text_hash_is_the_lowercase_hex_sha256_of_the_bytes() {
+        assert_eq!(
+            text_hash("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn a_checked_review_takes_the_hash_of_a_text_differing_by_any_byte_as_stale() {
+        let stored = "one\r\ntwo \"q\" \0 end";
+        let (mut store, table, repo) = store_with_table();
+        let (id, _) = store
+            .link_code(
+                table,
+                repo,
+                "models/orders.sql",
+                stored,
+                "agent:x",
+                &[code(1)],
+            )
+            .unwrap();
+        let before = link_state(&store, id);
+        let others = [
+            "one\ntwo \"q\" \0 end",
+            "one\rtwo \"q\" \0 end",
+            "one\r\ntwo \"q\" \u{fffd} end",
+            "one\r\ntwo \"q\"  end",
+            "one\r\ntwo \"q\" \0 end ",
+            "One\r\ntwo \"q\" \0 end",
+        ];
+        for other in others {
             assert!(
-                store.review_link_if_current(id, true, Some(sent)).unwrap(),
-                "{stored:?} {sent:?}"
+                !store
+                    .review_link_if_current(id, true, Some(&text_hash(other)))
+                    .unwrap(),
+                "{other:?}"
             );
-            assert_eq!(link_state(&store, id).0, "confirmed");
+            assert_eq!(link_state(&store, id), before);
         }
+        assert!(
+            store
+                .review_link_if_current(id, true, Some(&text_hash(stored)))
+                .unwrap()
+        );
+        assert_eq!(link_state(&store, id).0, "confirmed");
     }
 
     #[test]
@@ -886,7 +901,8 @@ mod tests {
             .unwrap();
         let before = link_state(&store, id);
         // The link's text, and the replaced proposal, are not what waits now.
-        for expected in [Some("builds orders"), Some("deletes orders"), None] {
+        let (built, deleted) = (text_hash("builds orders"), text_hash("deletes orders"));
+        for expected in [Some(built.as_str()), Some(deleted.as_str()), None] {
             for approve in [true, false] {
                 assert!(
                     !store.review_link_if_current(id, approve, expected).unwrap(),
@@ -897,7 +913,7 @@ mod tests {
         }
         assert!(
             store
-                .review_link_if_current(id, true, Some("drops orders"))
+                .review_link_if_current(id, true, Some(&text_hash("drops orders")))
                 .unwrap()
         );
         let (status, body, proposal) = link_state(&store, id);
@@ -911,7 +927,7 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .review_link_if_current(id, false, Some("deletes orders"))
+                .review_link_if_current(id, false, Some(&deleted))
                 .unwrap()
         );
         assert_eq!(link_state(&store, id).1, "drops orders");
@@ -931,13 +947,13 @@ mod tests {
             )
             .unwrap();
         let err = store
-            .review_link_if_current(id + 1, true, Some("x"))
+            .review_link_if_current(id + 1, true, Some(&text_hash("x")))
             .unwrap_err()
             .to_string();
         assert!(err.contains("no link with id"), "{err}");
         store.review_link(id, true).unwrap();
         let err = store
-            .review_link_if_current(id, true, Some("builds orders"))
+            .review_link_if_current(id, true, Some(&text_hash("builds orders")))
             .unwrap_err()
             .to_string();
         assert!(err.contains("nothing waiting"), "{err}");

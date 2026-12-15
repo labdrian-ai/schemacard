@@ -1174,8 +1174,9 @@ struct LinkRow {
     author: String,
     updated_at: String,
     text: String,
-    /// The text the buttons post back: the waiting proposal's, else the link's.
-    shown: String,
+    /// The SHA-256 (lowercase hex) of the text the buttons stand for: the
+    /// waiting proposal's, else the link's.
+    hash: String,
     evidence: Vec<String>,
     proposal: Option<LinkProposal>,
 }
@@ -1201,13 +1202,10 @@ fn link_rows(store: &Store) -> Result<Vec<LinkRow>> {
             Some(object) => describable_id(store, object)?.map(|(_, table)| table_href(table)),
             None => None,
         };
-        let shown = l
-            .pending_proposal
-            .clone()
-            .unwrap_or_else(|| l.explanation.clone());
+        let hash = crate::store::text_hash(l.pending_proposal.as_deref().unwrap_or(&l.explanation));
         rows.push(LinkRow {
             href,
-            shown,
+            hash,
             repo: l.repo,
             path: l.path,
             status: l.status,
@@ -1274,7 +1272,7 @@ async fn review_page(State(gui): State<Gui>) -> Response {
 async fn review(State(gui): State<Gui>, body: Bytes) -> Response {
     let id = form_field(&body, "id");
     let action = form_field(&body, "action");
-    let text = form_field(&body, "text");
+    let hash = form_field(&body, "hash");
     gui.write(|store| {
         let approve = match action.as_deref() {
             Some("approve") => true,
@@ -1298,7 +1296,7 @@ async fn review(State(gui): State<Gui>, body: Bytes) -> Response {
         let proposal = match parsed {
             crate::cli::ReviewId::Description(proposal) => proposal,
             crate::cli::ReviewId::Link(link) => {
-                return match store.review_link_if_current(link, approve, text.as_deref()) {
+                return match store.review_link_if_current(link, approve, hash.as_deref()) {
                     Ok(true) => Ok(Page::Redirect("/ui/review".into())),
                     Ok(false) => {
                         let message =

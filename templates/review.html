@@ -51,8 +51,8 @@ proposed by {{ p.author }}: {{ p.text }}{% endif %}</td>
 proposal evidence:{% for line in p.evidence %}
 {{ line }}{% endfor %}{% endif %}</td>
           <td>
-            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ l.id }}"><input type="hidden" name="action" value="approve"><input type="hidden" name="text" value="{{ l.shown }}"><button type="submit">confirm</button></form>
-            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ l.id }}"><input type="hidden" name="action" value="reject"><input type="hidden" name="text" value="{{ l.shown }}"><button type="submit">discard</button></form>
+            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ l.id }}"><input type="hidden" name="action" value="approve"><input type="hidden" name="hash" value="{{ l.hash }}"><button type="submit">confirm</button></form>
+            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ l.id }}"><input type="hidden" name="action" value="reject"><input type="hidden" name="hash" value="{{ l.hash }}"><button type="submit">discard</button></form>
           </td>
         </tr>
 {% endfor %}
