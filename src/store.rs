@@ -1023,7 +1023,6 @@ impl Store {
         Ok(())
     }
 
-    /// Proposals waiting for review, oldest first.
     /// The object a description row, of any status, is for; none for an id no
     /// description has.
     pub fn description_object_id(&self, description_id: i64) -> Result<Option<i64>> {
@@ -1037,6 +1036,7 @@ impl Store {
             .optional()?)
     }
 
+    /// Proposals waiting for review, oldest first.
     pub fn pending_proposals(&self) -> Result<Vec<Proposal>> {
         self.proposals_where("1 = 1", &[])
     }
