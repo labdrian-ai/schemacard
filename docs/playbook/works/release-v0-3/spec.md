@@ -4,6 +4,8 @@ Type: Feature on the project's technology (Define); it releases what is on main 
 
 Status: accepted ([release-v0-3-1](decisions.md)); closed 2026-12-11, v0.3.0 released.
 
+Learned: 2026-12-15.
+
 Delivery: commit directly to main, one commit per unit.
 
 ## What and why

@@ -4,6 +4,8 @@ Type: New project (Define, Technology, Skills; no Design, there is no UI).
 
 Status: accepted ([schemacard-v0-1-14](decisions.md)).
 
+Learned: 2026-12-15.
+
 Delivery: commit directly to main for v0.1, one commit per unit.
 
 ## What and why

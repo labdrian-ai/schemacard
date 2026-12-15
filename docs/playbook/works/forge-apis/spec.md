@@ -4,6 +4,8 @@ Type: Feature that adds a technology (Define, Technology, Skills): an HTTP clien
 
 Status: accepted ([forge-apis-1](decisions.md)); closed 2026-12-11.
 
+Learned: 2026-12-15.
+
 Delivery: commit directly to main, one commit per unit.
 
 ## What and why

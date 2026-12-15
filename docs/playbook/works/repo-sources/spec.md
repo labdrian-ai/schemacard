@@ -4,6 +4,8 @@ Type: Feature that adds a technology (Define, Technology, Skills): the system `g
 
 Status: accepted ([repo-sources-1](decisions.md)); closed 2026-12-11.
 
+Learned: 2026-12-15.
+
 Delivery: commit directly to main, one commit per unit.
 
 ## What and why

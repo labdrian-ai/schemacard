@@ -4,6 +4,8 @@ Type: Feature on the project's technology (Define): the BigQuery REST API over t
 
 Status: accepted ([bigquery-source-1](decisions.md)); closed 2026-12-12.
 
+Learned: 2026-12-15.
+
 Delivery: commit directly to main, one commit per unit.
 
 ## What and why

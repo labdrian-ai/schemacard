@@ -4,6 +4,8 @@ Type: Feature that adds a technology (Define, Technology, Skills).
 
 Status: accepted ([postgres-tls-9](decisions.md)).
 
+Learned: 2026-12-15.
+
 Delivery: commit directly to main, one commit per unit.
 
 ## What and why

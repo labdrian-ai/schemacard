@@ -4,6 +4,8 @@ Type: Feature that adds a technology (Define, Technology, Skills), with an inter
 
 Status: accepted ([web-ui-7](decisions.md)); closed 2026-12-15.
 
+Learned: 2026-12-15.
+
 Delivery: commit directly to main, one commit per unit. Each unit is built through the trysm chain (builder, sweeper, reviewer, verifier) with `Build mode: builder` ([web-ui-1](decisions.md)).
 
 ## What and why
