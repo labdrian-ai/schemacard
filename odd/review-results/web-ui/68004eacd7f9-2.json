@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "bd14b1e426453ca4d5c9a1f1d8d0bf8b4b52a89f",
+    "head": "68004eacd7f93df00baf6b8e05ae9f8c743451f6",
+    "diff_sha256": "760b4f8b459e156fdb8bea6362baf390cd1011d3d250076543940ab4e8560ed6",
+    "paths": [
+      "docs/playbook/works/web-ui/decisions.md",
+      "docs/playbook/works/web-ui/spec.md",
+      "src/ui.rs",
+      "templates/note.html",
+      "templates/table.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "bd14b1e426453ca4d5c9a1f1d8d0bf8b4b52a89f",
+      "head": "68004eacd7f93df00baf6b8e05ae9f8c743451f6",
+      "diff_sha256": "760b4f8b459e156fdb8bea6362baf390cd1011d3d250076543940ab4e8560ed6"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "docs/playbook/works/web-ui/decisions.md",
+        "docs/playbook/works/web-ui/spec.md",
+        "src/ui.rs",
+        "templates/note.html",
+        "templates/table.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the whole diff /tmp/claude-1000/s/548738972152/scratchpad/u3b.diff (444 lines).",
+      "src/ui.rs:465: /ui/note is routed inside the same Router as /ui/describe. The guard layer at src/ui.rs:487-504 therefore applies to it: POST needs an allowed Origin (403 otherwise), and when a token is set it needs a session (401 for a POST, 303 to /ui/login for a GET). The Host layer covers it too.",
+      "src/ui.rs note handler: it calls add_note(target.0.id, &text, &author_or_user(None)). That matches src/cli.rs:632-641 Command::Note when no --author is given (store.add_note(object.id, &text, &author_or_user(author))). The GUI also turns CRLF and lone CR into LF, the same as describe (web-ui-22). store.rs:1057 add_note trims the text and does one INSERT plus a reindex in a single transaction, so there is no double write.",
+      "Errors: the lock or a rusqlite failure goes through gui.write to failed(), a bare 500 (is_store_error, src/ui.rs:706). The only other error add_note can return is the non_empty bail ('note must not be empty'), which is shown as a 400 by Page::Note with error.is_some(). The author can never be blank because pick_author falls back to 'human'. now() and reindex_object fail only with rusqlite errors.",
+      "404: describable (src/ui.rs:901-918) gives None for an id that is no number, no object, or a source or database object. The handler then returns gui.missing, a 404 in the layout, before any write. A repeated id field is None through form_field.",
+      "Escaping: templates/note.html and templates/table.html use only askama {{ }} expressions. id and table_id are i64. reference, text, back and message are auto-escaped, and the tests check SCRIPT_ESCAPED on the table view and on the 400 page.",
+      "templates/table.html:27: table_id is already a field of the table template (it was used at lines 20 and 22 before this change).",
+      "tests/ui.rs: there are tests for the links, the empty form, writes that match add_note (compared with a reference store), 400 for a blank note, 404 for an unknown or unnotable id, Origin and session refusal, escaping, and the bare 500. No decided behaviour of web-ui-30 is left without a test.",
+      "Not run: cargo fmt, clippy and test. I was told not to run anything."
+    ]
+  }
+}
