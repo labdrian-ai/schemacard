@@ -17,6 +17,7 @@ RUN apk add --no-cache musl-dev cmake make perl
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY templates ./templates
 RUN cargo build --release --locked \
  && strip target/release/schemacard \
  && ./target/release/schemacard --version

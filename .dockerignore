@@ -1,5 +1,7 @@
-# Only Cargo.toml, Cargo.lock and src/ are needed to build the image.
+# Only Cargo.toml, Cargo.lock, src/ and templates/ are needed to build the
+# image; tests/docker.rs checks that every folder Cargo.toml packages is here.
 *
 !/Cargo.toml
 !/Cargo.lock
 !/src/
+!/templates/
