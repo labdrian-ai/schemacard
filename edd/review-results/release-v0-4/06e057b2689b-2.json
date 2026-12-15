@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "61c08a74049d9465080e28634e4f310cb7a1f6e5",
+    "head": "06e057b2689b198373d8796ed6aa1d7b2fa4f779",
+    "diff_sha256": "f899d10fd164be563d8e6cb12033eef5c0bde5018b1605fbe401b262eab36d20",
+    "paths": [
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml",
+      "README.md"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "61c08a74049d9465080e28634e4f310cb7a1f6e5",
+      "head": "06e057b2689b198373d8796ed6aa1d7b2fa4f779",
+      "diff_sha256": "f899d10fd164be563d8e6cb12033eef5c0bde5018b1605fbe401b262eab36d20"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "Cargo.toml",
+        "README.md"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the diff at /tmp/claude-1000/s/327738151212/scratchpad/v04.diff (4 paths).",
+      "Tag and version match: release.yml (lines 38-44) reads the first '^version = ' line of Cargo.toml and requires the tag to equal v<version>; head Cargo.toml line 3 is version = \"0.4.0\", so tag v0.4.0 passes. Cargo.lock has the schemacard package at 0.4.0 (line 3014), consistent with cargo build --locked; the other 0.3.0 entries belong to third-party crates.",
+      "Changelog section: scripts/changelog-section.sh, traced by reading, starts at '## [0.4.0] - 2026-12-15' (line 7) and ends at '## [0.3.0]' (line 21); the body (Added: MySQL, DuckDB, BigQuery, Snowflake, the web GUI; Fixed: PostgreSQL partition locks) is not empty. The Unreleased heading (line 5) is empty, as the spec requires.",
+      "Compare links: Unreleased is v0.4.0...HEAD and 0.4.0 is v0.3.0...v0.4.0; older links unchanged.",
+      "README archive names: the 5 rows (lines 23-27) and the curl example (line 30) match release.yml's schemacard-v$VERSION-$TARGET naming and its 5 targets; no stale v0.3.0 download reference remains.",
+      "Store schema (inferred by the reviewer): src/store.rs MIGRATIONS has 5 entries, matching the 0.3.0 note that 0.3.0 moves the store to schema 5, so no upgrade note is needed.",
+      "Notes coverage (inferred): the works after release-v0-3 (mysql-source, duckdb-source, bigquery-source, snowflake-source, pg-partition-locks, web-ui) are all covered, matching the release-v0-4 spec. README roadmap line 568 moved from 'Unreleased' to 'v0.4' with the GUI added.",
+      "Lens risk-line: the spec's U1 row lists Risk 3,5, matching the commit trailer 'Risk: 3,5'.",
+      "Test coverage: the diff changes only version strings and documentation and leaves no decided behaviour without a test; the tag/version gate and the empty-notes check are enforced in release.yml.",
+      "No command was run by the reviewer."
+    ]
+  }
+}

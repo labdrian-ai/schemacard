@@ -38,5 +38,5 @@ None new.
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | Version 0.4.0, the README download names and the CHANGELOG section 0.4.0 | fmt, clippy, test; `cargo package --list`; the notes against the items above | 3,5 | Pending |
+| U1 | Version 0.4.0, the README download names and the CHANGELOG section 0.4.0 | fmt, clippy, test; `cargo package --list`; the notes against the items above | 3,5 | Done (06e057b) |
 | U2 | Dispatch run, tag `v0.4.0`, the release and the image; the tap formula (push, tag and publish are the owner's) | The checks above, against the published release | 5 | Pending |

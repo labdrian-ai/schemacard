@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "a85b93f4cd225db5a0c63d7cf84206d235f21516",
+    "head": "61c08a74049d9465080e28634e4f310cb7a1f6e5",
+    "diff_sha256": "10eca4bea8edb1fdcae8be6b439eb92bd31f9da7fb3599bd0d597465ebcadf1f",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/release-v0-4/decisions.md",
+      "docs/playbook/works/release-v0-4/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only a85b93f 61c08a7",
+        "result": "pass",
+        "output": "docs/playbook/README.md, docs/playbook/works/release-v0-4/decisions.md, docs/playbook/works/release-v0-4/spec.md (all under docs/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 61c08a7 --format=%B -s",
+        "result": "pass",
+        "output": "Subject 'docs: define the release-v0-4 work'; body 'Release main as v0.4.0 the way v0.3.0 was released (release-v0-4-1).'; trailer 'Risk: none'; no Co-Authored-By or AI attribution"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard worktree add --detach <scratch>/wt 61c08a7 && cd <scratch>/wt && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook; git -C /home/labdrian/schemacard worktree remove <scratch>/wt",
+        "result": "pass",
+        "output": "check-wiki passed: 194 decisions (exit 0); worktree removed (exit 0)"
+      }
+    ]
+  }
+}
