@@ -1232,7 +1232,7 @@ fn row_with<'a>(body: &'a str, needle: &str) -> &'a str {
 }
 
 #[tokio::test]
-async fn search_results_link_tables_and_columns_by_id_and_terms_not_at_all() {
+async fn search_results_link_tables_and_columns_by_id_and_terms_to_their_page() {
     let store = acme_store();
     let orders = table_id(&store, "acme:orders");
     let addr = serve_store(store, None).await;
@@ -1261,7 +1261,10 @@ async fn search_results_link_tables_and_columns_by_id_and_terms_not_at_all() {
     assert_eq!(r.status, 200);
     let term = row_with(&r.body, ">glossary:order<");
     assert!(term.contains(">term<"), "{term}");
-    assert!(!term.contains("<a "), "{term}");
+    assert!(
+        term.contains("href=\"/ui/glossary/term?term=order\""),
+        "{term}"
+    );
     assert!(term.contains("<mark>purchase</mark>"), "{term}");
 }
 
@@ -3481,4 +3484,230 @@ async fn a_relation_write_with_a_foreign_origin_is_refused_and_changes_nothing()
         assert_eq!(relations_state(&shared), before);
         assert_eq!(before.0, ["R1", "R2"]);
     }
+}
+
+// ----- glossary (U5a) -----
+
+fn encoded(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
+}
+
+#[tokio::test]
+async fn the_glossary_lists_every_term_a_to_z_with_its_fields_and_a_link() {
+    let mut store = acme_store();
+    store
+        .glossary_upsert("zeta", "Last one.", "ada", &[])
+        .unwrap();
+    store
+        .glossary_upsert("Apple", "A fruit.", "bob", &[])
+        .unwrap();
+    let addr = serve_store(store, None).await;
+    let r = get(addr, "/ui/glossary", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert!(r.body.contains("<nav"));
+    assert!(
+        r.body.contains("<a href=\"/ui/glossary\">glossary</a>"),
+        "{}",
+        r.body
+    );
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    let at = |needle: &str| {
+        main.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {main}"))
+    };
+    let (script, apple, order, zeta) = (
+        at(&evil_escaped("term")),
+        at(">Apple<"),
+        at(">order<"),
+        at(">zeta<"),
+    );
+    assert!(script < apple && apple < order && order < zeta, "{main}");
+    let row = row_with(main, ">Apple<");
+    assert!(
+        row.contains("href=\"/ui/glossary/term?term=Apple\""),
+        "{row}"
+    );
+    assert!(row.contains("A fruit."), "{row}");
+    assert!(row.contains(">bob<"), "{row}");
+}
+
+#[tokio::test]
+async fn an_empty_glossary_says_so() {
+    let addr = serve_store(Store::open_in_memory().unwrap(), None).await;
+    let r = get(addr, "/ui/glossary", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("no terms yet"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_term_page_shows_its_definition_author_and_links_tables_by_id() {
+    let mut store = acme_store();
+    let orders = table_id(&store, "acme:orders");
+    let total = store
+        .resolve_target(None, Some("acme:orders"), Some("total_cents"))
+        .unwrap();
+    let products = table_id(&store, "acme:products");
+    store
+        .glossary_upsert(
+            "order",
+            "A purchase.",
+            "owner",
+            &[orders, total.id, products],
+        )
+        .unwrap();
+    let addr = serve_store(store, None).await;
+    // Matched exactly, ignoring case.
+    let r = get(addr, "/ui/glossary/term?term=ORDER", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    assert!(r.body.contains("<nav"));
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    assert!(main.contains("A purchase."), "{main}");
+    assert!(main.contains("owner"), "{main}");
+    let table = row_with(main, ">acme:main.orders<");
+    assert!(
+        table.contains(&format!("href=\"/ui/table?id={orders}\"")),
+        "{table}"
+    );
+    let column = row_with(main, ">acme:main.orders.total_cents<");
+    assert!(
+        column.contains(&format!("href=\"/ui/table?id={orders}\"")),
+        "{column}"
+    );
+    let other = row_with(main, ">acme:main.products<");
+    assert!(
+        other.contains(&format!("href=\"/ui/table?id={products}\"")),
+        "{other}"
+    );
+    // A fuzzy match is not a term.
+    let r = get(addr, "/ui/glossary/term?term=ord", "localhost", None).await;
+    assert_eq!(r.status, 404);
+}
+
+#[tokio::test]
+async fn a_dropped_linked_object_is_marked_on_the_term_page() {
+    let mut store = acme_store();
+    let products = table_id(&store, "acme:products");
+    store
+        .glossary_upsert("catalog", "What we sell.", "owner", &[products])
+        .unwrap();
+    let source = store.source("acme").unwrap().unwrap();
+    let snapshot = schemacard::model::Snapshot {
+        tables: vec![shop_table("customers", &["id", "email"])],
+        foreign_keys: vec![],
+    };
+    store
+        .apply_snapshot(source.id, source.sync_generation, &snapshot)
+        .unwrap();
+    let addr = serve_store(store, None).await;
+    let r = get(addr, "/ui/glossary/term?term=catalog", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let row = row_with(&r.body, ">acme:main.products<");
+    assert!(row.contains("(dropped)"), "{row}");
+    assert!(
+        row.contains(&format!("href=\"/ui/table?id={products}\"")),
+        "{row}"
+    );
+}
+
+#[tokio::test]
+async fn glossary_text_is_escaped_on_the_list_the_term_page_and_the_search_hit() {
+    let mut store = acme_store();
+    let evil = table_id(&store, &format!("acme:{SCRIPT}"));
+    store
+        .glossary_upsert(
+            &payload("term"),
+            &payload("definition"),
+            &payload("author"),
+            &[evil],
+        )
+        .unwrap();
+    let addr = serve_store(store, None).await;
+    let link = format!("term={}", encoded(&payload("term")));
+    for path in [
+        "/ui/glossary".to_string(),
+        format!("/ui/glossary/term?{link}"),
+        "/ui/search?q=definition".to_string(),
+    ] {
+        let r = get(addr, &path, "localhost", None).await;
+        assert_eq!(r.status, 200, "{path}");
+        assert!(!r.body.contains("<script>"), "{path}: {}", r.body);
+        assert!(r.body.contains(&evil_escaped("term")), "{path}: {}", r.body);
+        // The term page does not link to itself.
+        if !path.starts_with("/ui/glossary/term") {
+            assert!(r.body.contains(&link), "{path}: {}", r.body);
+        }
+    }
+    let r = get(addr, "/ui/glossary", "localhost", None).await;
+    assert!(r.body.contains(&evil_escaped("definition")));
+    assert!(r.body.contains(&evil_escaped("author")));
+    let r = get(
+        addr,
+        &format!("/ui/glossary/term?{link}"),
+        "localhost",
+        None,
+    )
+    .await;
+    assert!(r.body.contains(&evil_escaped("definition")));
+    assert!(r.body.contains(&evil_escaped("author")));
+}
+
+#[tokio::test]
+async fn an_unknown_or_missing_term_is_a_404_in_the_layout() {
+    let addr = serve_store(acme_store(), None).await;
+    for path in [
+        "/ui/glossary/term?term=nothing",
+        "/ui/glossary/term?term=",
+        "/ui/glossary/term?term=+++",
+        "/ui/glossary/term",
+        "/ui/glossary/term?term=a&term=b",
+    ] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 404, "{path}");
+        assert_security_headers(&r);
+        assert!(r.body.contains("<nav"), "{path}: {}", r.body);
+        assert!(r.body.contains("role=\"alert\""), "{path}: {}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn a_term_with_a_space_an_ampersand_or_a_hash_opens_its_page() {
+    let mut store = acme_store();
+    let terms = ["net sales", "r&d", "issue #1", "100%", "a+b"];
+    for term in terms {
+        store
+            .glossary_upsert(term, &format!("About {term}."), "owner", &[])
+            .unwrap();
+    }
+    let addr = serve_store(store, None).await;
+    let list = get(addr, "/ui/glossary", "localhost", None).await;
+    for term in terms {
+        let href = format!("/ui/glossary/term?term={}", encoded(term));
+        assert!(list.body.contains(&format!("href=\"{href}\"")), "{href}");
+        let r = get(addr, &href, "localhost", None).await;
+        assert_eq!(r.status, 200, "{term}");
+        assert!(r.body.contains("About "), "{term}: {}", r.body);
+    }
+    // The search hit links the same way.
+    let r = get(addr, "/ui/search?q=sales", "localhost", None).await;
+    let hit = row_with(&r.body, ">glossary:net sales<");
+    assert!(
+        hit.contains("href=\"/ui/glossary/term?term=net+sales\""),
+        "{hit}"
+    );
+}
+
+#[tokio::test]
+async fn the_glossary_pages_need_a_session_when_there_is_a_token() {
+    let addr = serve_store(acme_store(), Some(TOKEN)).await;
+    for path in ["/ui/glossary", "/ui/glossary/term?term=order"] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 303, "{path}");
+        assert_eq!(r.header("location"), Some("/ui/login"));
+    }
+    let cookie = login(addr).await;
+    let r = get_with_cookie(addr, "/ui/glossary/term?term=order", &cookie).await;
+    assert_eq!(r.status, 200);
 }

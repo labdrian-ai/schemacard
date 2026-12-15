@@ -465,6 +465,8 @@ pub(crate) fn router(
         .route("/ui/note", get(note_page).post(note))
         .route("/ui/review", get(review_page).post(review))
         .route("/ui/search", get(search))
+        .route("/ui/glossary", get(glossary_page))
+        .route("/ui/glossary/term", get(glossary_term_page))
         .route("/ui/style.css", get(style))
         .route("/ui/login", get(login_page).post(login))
         .route("/ui/logout", post(logout))
@@ -632,6 +634,10 @@ enum Page {
     Note(Box<NotePage>),
     /// The review queue, its status says whether a review failed and how.
     Review(Box<ReviewPage>),
+    /// The glossary list.
+    Glossary(Box<GlossaryPage>),
+    /// One glossary term.
+    Term(Box<TermPage>),
     /// A 303 to a path of the GUI.
     Redirect(String),
 }
@@ -651,6 +657,8 @@ impl Page {
             Page::Note(p) if p.error.is_some() => html(StatusCode::BAD_REQUEST, &*p),
             Page::Note(p) => html(StatusCode::OK, &*p),
             Page::Review(p) => html(p.status, &*p),
+            Page::Glossary(p) => html(StatusCode::OK, &*p),
+            Page::Term(p) => html(StatusCode::OK, &*p),
             Page::Redirect(to) => see_other(&to),
         }
     }
@@ -793,6 +801,110 @@ async fn table(
     })
 }
 
+/// The link to a glossary term's page: by its text, which is unique.
+fn term_href(term: &str) -> String {
+    format!("/ui/glossary/term?term={}", encode(term))
+}
+
+#[derive(Template)]
+#[template(path = "glossary.html")]
+struct GlossaryPage {
+    nav: Nav,
+    terms: Vec<TermRow>,
+}
+
+struct TermRow {
+    term: String,
+    href: String,
+    definition: String,
+    author: String,
+    updated_at: String,
+}
+
+#[derive(Template)]
+#[template(path = "glossary_term.html")]
+struct TermPage {
+    nav: Nav,
+    term: String,
+    definition: String,
+    author: String,
+    updated_at: String,
+    linked: Vec<LinkedObject>,
+}
+
+struct LinkedObject {
+    reference: String,
+    href: Option<String>,
+    dropped: bool,
+}
+
+async fn glossary_page(State(gui): State<Gui>) -> Response {
+    gui.read(|store| {
+        let terms = store
+            .glossary_terms()?
+            .into_iter()
+            .map(|t| TermRow {
+                href: term_href(&t.term),
+                term: t.term,
+                definition: t.definition,
+                author: t.author,
+                updated_at: t.updated_at,
+            })
+            .collect();
+        Ok(Page::Glossary(Box::new(GlossaryPage {
+            nav: build_nav(store, gui.token.is_some(), None)?,
+            terms,
+        })))
+    })
+}
+
+#[derive(Deserialize, Default)]
+struct TermQuery {
+    term: Option<String>,
+}
+
+/// One term, opened by its text matched exactly ignoring case. Each linked
+/// object links to its table view by id (a column to its table's).
+async fn glossary_term_page(
+    State(gui): State<Gui>,
+    query: Result<Query<TermQuery>, QueryRejection>,
+) -> Response {
+    let text = query_or_none(query).term.unwrap_or_default();
+    gui.read(|store| {
+        let found = if text.trim().is_empty() {
+            None
+        } else {
+            store.glossary_term(&text)?
+        };
+        let Some(t) = found else {
+            return gui.missing(store, format!("no glossary term {text:?}"));
+        };
+        let mut linked = Vec::new();
+        for o in store.glossary_linked(t.id)? {
+            let href = match o.kind.as_str() {
+                "table" | "view" => Some(table_href(o.id)),
+                "column" => store
+                    .table_id(o.source_id, &o.schema, &o.table)?
+                    .map(table_href),
+                _ => Some(source_href(&o.source)),
+            };
+            linked.push(LinkedObject {
+                reference: o.reference(),
+                href,
+                dropped: o.dropped,
+            });
+        }
+        Ok(Page::Term(Box::new(TermPage {
+            nav: build_nav(store, gui.token.is_some(), None)?,
+            term: t.term,
+            definition: t.definition,
+            author: t.author,
+            updated_at: t.updated_at,
+            linked,
+        })))
+    })
+}
+
 #[derive(Deserialize, Default)]
 struct SearchParams {
     q: Option<String>,
@@ -801,8 +913,12 @@ struct SearchParams {
 
 /// The link of a hit: a table or view opens by its id, a column opens its
 /// table (found by exact schema and name), a source opens its page (by the
-/// name of its object), a glossary term has none.
-fn hit_href(store: &Store, kind: &str, id: Option<i64>) -> Result<Option<String>> {
+/// name of its object), a glossary term opens its page by its text (the
+/// hit's title), since a term hit has no object id.
+fn hit_href(store: &Store, kind: &str, id: Option<i64>, title: &str) -> Result<Option<String>> {
+    if kind == "term" {
+        return Ok(Some(term_href(title)));
+    }
     let Some(id) = id else {
         return Ok(None);
     };
@@ -849,7 +965,7 @@ async fn search(
                 let mut hits = Vec::with_capacity(found.len());
                 for h in found {
                     hits.push(HitView {
-                        href: hit_href(store, &h.kind, h.id)?,
+                        href: hit_href(store, &h.kind, h.id, &h.title)?,
                         parts: snippet_parts(&h.snippet, &open, &close),
                         kind: h.kind,
                         reference: h.reference,

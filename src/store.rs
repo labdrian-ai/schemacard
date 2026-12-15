@@ -372,6 +372,16 @@ pub struct GlossaryEntry {
     pub linked_objects: Vec<String>,
 }
 
+/// A glossary term as stored, for the GUI.
+#[derive(Debug, Clone)]
+pub struct GlossaryTerm {
+    pub id: i64,
+    pub term: String,
+    pub definition: String,
+    pub author: String,
+    pub updated_at: String,
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -1185,6 +1195,37 @@ impl Store {
             .collect()
     }
 
+    /// Every glossary term, A to Z ignoring case.
+    pub fn glossary_terms(&self) -> Result<Vec<GlossaryTerm>> {
+        collect(
+            &self.conn,
+            "SELECT id, term, definition, author, updated_at FROM glossary ORDER BY term, id",
+            [],
+            glossary_term_row,
+        )
+    }
+
+    /// The term spelled exactly as given, ignoring case (never a fuzzy
+    /// match, unlike `glossary_lookup`).
+    pub fn glossary_term(&self, term: &str) -> Result<Option<GlossaryTerm>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, term, definition, author, updated_at FROM glossary WHERE term = ?1",
+                [term],
+                glossary_term_row,
+            )
+            .optional()?)
+    }
+
+    /// The objects a term is linked to, dropped ones included.
+    pub fn glossary_linked(&self, term_id: i64) -> Result<Vec<ObjectRow>> {
+        self.objects_where(
+            "o.id IN (SELECT object_id FROM glossary_links WHERE term_id = ?1)",
+            &[&term_id],
+        )
+    }
+
     fn glossary_entry(&self, id: i64, match_kind: &str) -> Result<GlossaryEntry> {
         let (term, definition, author): (String, String, String) = self.conn.query_row(
             "SELECT term, definition, author FROM glossary WHERE id = ?1",
@@ -1682,6 +1723,16 @@ fn reindex_object(conn: &Connection, object_id: i64) -> Result<()> {
         params![object_id * 2, title, body.join("\n"), kind, source, reference],
     )?;
     Ok(())
+}
+
+fn glossary_term_row(r: &rusqlite::Row) -> rusqlite::Result<GlossaryTerm> {
+    Ok(GlossaryTerm {
+        id: r.get(0)?,
+        term: r.get(1)?,
+        definition: r.get(2)?,
+        author: r.get(3)?,
+        updated_at: r.get(4)?,
+    })
 }
 
 fn reindex_term(conn: &Connection, term_id: i64) -> Result<()> {
@@ -2565,6 +2616,27 @@ mod tests {
         assert_eq!(hits[0].id, None);
         let json = serde_json::to_value(&hits[0]).unwrap();
         assert!(json.get("id").is_none());
+    }
+
+    #[test]
+    fn glossary_terms_lists_every_term_a_to_z_ignoring_case() {
+        let (mut store, _) = store_with_shop();
+        assert!(store.glossary_terms().unwrap().is_empty());
+        for term in ["churn", "Zebra", "apple", "Banana"] {
+            store.glossary_upsert(term, "Def", "ada", &[]).unwrap();
+        }
+        let terms = store.glossary_terms().unwrap();
+        let names: Vec<&str> = terms.iter().map(|t| t.term.as_str()).collect();
+        assert_eq!(names, ["apple", "Banana", "churn", "Zebra"]);
+        assert_eq!(terms[0].definition, "Def");
+        assert_eq!(terms[0].author, "ada");
+        assert!(!terms[0].updated_at.is_empty());
+        // Exact and case-insensitive, never fuzzy.
+        assert_eq!(
+            store.glossary_term("BANANA").unwrap().unwrap().term,
+            "Banana"
+        );
+        assert!(store.glossary_term("ban").unwrap().is_none());
     }
 
     #[test]

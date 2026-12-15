@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}glossary - schemacard{% endblock %}
+{% block main %}
+    <table>
+      <caption>{{ "{:02}"|format(terms.len()) }} terms</caption>
+{% if terms.is_empty() %}
+      <tbody><tr><td class="dim">no terms yet</td></tr></tbody>
+{% else %}
+      <thead><tr><th>term</th><th>definition</th><th>author</th><th>updated</th></tr></thead>
+      <tbody>
+{% for t in terms %}
+        <tr><td class="ref"><a href="{{ t.href }}">{{ t.term }}</a></td><td class="text">{{ t.definition }}</td><td>{{ t.author }}</td><td>{{ t.updated_at }}</td></tr>
+{% endfor %}
+      </tbody>
+{% endif %}
+    </table>
+{% endblock %}

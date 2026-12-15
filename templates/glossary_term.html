@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}{{ term }} - glossary - schemacard{% endblock %}
+{% block main %}
+    <h1 class="ref">{{ term }}</h1>
+    <p class="text">{{ definition }}</p>
+    <p class="dim">{{ author }}, {{ updated_at }}</p>
+    <table>
+      <caption>{{ "{:02}"|format(linked.len()) }} linked objects</caption>
+{% if linked.is_empty() %}
+      <tbody><tr><td class="dim">no linked objects</td></tr></tbody>
+{% else %}
+      <thead><tr><th>object</th></tr></thead>
+      <tbody>
+{% for o in linked %}
+        <tr><td class="ref">{% if let Some(href) = o.href %}<a href="{{ href }}">{{ o.reference }}</a>{% else %}{{ o.reference }}{% endif %}{% if o.dropped %} <span class="dim">(dropped)</span>{% endif %}</td></tr>
+{% endfor %}
+      </tbody>
+{% endif %}
+    </table>
+    <p><a href="/ui/glossary">all terms</a></p>
+{% endblock %}
