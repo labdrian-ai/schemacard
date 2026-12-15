@@ -60,6 +60,6 @@ Terminal-like ([web-ui-5](decisions.md)): monospace stack everywhere, dark by de
 | U4a | The review queue page, with description proposals: list, approve and reject ([web-ui-31](decisions.md), [web-ui-32](decisions.md), [web-ui-33](decisions.md)) | State changes match `review` on a proposal; `Origin` refused | 1,2 | Done (f06ea8e) |
 | U4b | Code links `L<id>` in the review queue: list, confirm and discard ([web-ui-31](decisions.md), [web-ui-34..36](decisions.md)) | State changes match `review` on `L<id>`; `Origin` refused | 1,2 | Done (984d30a..674e2e2) |
 | U4c | Inferred relations `R<id>` in the review queue: list, confirm and discard ([web-ui-31](decisions.md), [web-ui-37..39](decisions.md)) | State changes match `review` on `R<id>`; `Origin` refused | 1,2 | Done (a01df23..96b6116) |
-| U5a | The glossary: the list and the term page, search hits linked ([web-ui-40..42](decisions.md)) | Escaping tests; list and term page render from a sample store; unknown term is a 404 | 2 | Pending |
+| U5a | The glossary: the list and the term page, search hits linked ([web-ui-40..43](decisions.md)) | Escaping tests; list and term page render from a sample store; unknown term is a 404 | 2 | Done (b687f65..ef48787) |
 | U5b | The glossary: add a term ([web-ui-40..42](decisions.md)) | Writes match `glossary add`; an existing term is a 409 with nothing written; `Origin` refused | 1,2 | Pending |
 | U6 | README "Web GUI", CHANGELOG, `design.md`, product and technology pages; the manual run | Reading; wiki check; the manual run | none | Pending |

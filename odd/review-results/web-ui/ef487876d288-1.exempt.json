@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "b73d2c57ccb9ac3ac91e3bdeb0218b3258449dd1",
+    "head": "ef487876d288e3a70f37358313d6b6d68e88397c",
+    "diff_sha256": "592a65a2433d136621490a2024b0cd78c89c5747974815e293b7074b3fe160bd",
+    "paths": [
+      "tests/ui.rs"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "export PATH=$HOME/.cargo/bin:$PATH; cargo fmt --check",
+        "result": "pass",
+        "output": "Ran from /home/labdrian/schemacard. HEAD was ef48787 and the working tree was clean. The command printed nothing and exited with code 0."
+      },
+      {
+        "command": "export PATH=$HOME/.cargo/bin:$PATH; cargo clippy --all-targets -- -D warnings",
+        "result": "pass",
+        "output": "Exited with code 0. Last lines: 'Checking schemacard v0.3.0 (/home/labdrian/schemacard)' and 'Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.26s'."
+      },
+      {
+        "command": "export PATH=$HOME/.cargo/bin:$PATH; cargo test",
+        "result": "pass",
+        "output": "Exited with code 0. Results by target: lib 276 passed, 0 failed; main 0 passed; tests/cli.rs 11 passed; tests/http.rs 3 passed; tests/mcp.rs 8 passed; tests/postgres_tls.rs 6 passed; tests/repos.rs 13 passed; tests/s3_live.rs 2 passed; tests/ui.rs 106 passed, 0 failed, including 'test a_term_page_links_a_linked_source_to_its_page ... ok'; doc-tests 0 passed. No target had a failure or an ignored test. SCHEMACARD_TEST_PG_DSN was not set by this run."
+      }
+    ]
+  }
+}
