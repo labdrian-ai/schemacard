@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "be135b85acc55da52f3a4af5199baa921cebc924",
+    "head": "b687f65e0600a793fe706ccdfccbfdcff8f38a83",
+    "diff_sha256": "b9ef30eeeacf0e5c0803037c436f8938db44e65c119f3b091d97348c6ff0637e",
+    "paths": [
+      "src/store.rs",
+      "src/ui.rs",
+      "templates/base.html",
+      "templates/glossary.html",
+      "templates/glossary_term.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "be135b85acc55da52f3a4af5199baa921cebc924",
+      "head": "b687f65e0600a793fe706ccdfccbfdcff8f38a83",
+      "diff_sha256": "b9ef30eeeacf0e5c0803037c436f8938db44e65c119f3b091d97348c6ff0637e"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/ui.rs",
+        "templates/base.html",
+        "templates/glossary.html",
+        "templates/glossary_term.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/ui.rs:891",
+        "severity": "SUGGESTION",
+        "claim": "The catch-all arm `_ => Some(source_href(&o.source))` in glossary_term_page links a linked object of kind `database` to `/ui?source=<name>`. web-ui-42 does not name this case and no test covers it. The behaviour itself is correct: the objects.kind CHECK constraint (src/store.rs:56) allows only database/table/view/column, so the arm can only match `database`, and it matches the decided source-hit link of web-ui-19 and hit_href (src/ui.rs:927-928). The URL is form-urlencoded and askama escapes it in the attribute. The work's decisions.md could record it as an extension of web-ui-19 so the rule is written down. This is not a coverage finding because no decided behaviour lacks a test.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "diff src/ui.rs hunk @@ -793,6 +801,110 @@ line `_ => Some(source_href(&o.source)),`",
+          "src/store.rs:56 kind CHECK IN ('database','table','view','column')",
+          "docs/playbook/works/web-ui/decisions.md:23 web-ui-19"
+        ]
+      }
+    ],
+    "evidence": [
+      "Diff /tmp/claude-1000/s/350320640788/scratchpad/u5a.diff read in full (all six changed paths).",
+      "Escaping: Cargo.toml has askama 0.16 and there is no askama.toml. No template under templates/ uses `|safe`, so default HTML escaping covers term, definition, author, updated_at, reference, href and the 404 message (the `{text:?}` echo goes through ErrorPage). Hrefs start with the fixed prefix `/ui/glossary/term?term=` and use url::form_urlencoded::byte_serialize (src/ui.rs:64-66), so a term cannot inject a scheme, a quote or a second parameter. The tests cover the `<script>` payload, space, &, #, % and +.",
+      "Lookup: glossary.term is `UNIQUE COLLATE NOCASE` (src/store.rs:118), so `WHERE term = ?1` is an exact match ignoring case, the same as the uniqueness rule. `ORDER BY term, id` sorts A to Z ignoring case. Both follow the same ASCII-only NOCASE collation the store already uses.",
+      "Search hit link: the hit title of a term is the raw term (reindex_term, src/store.rs:1759-1761), so term_href(title) opens the same term. A term hit has id None (src/store.rs:1310), so SearchHit is unchanged, as web-ui-42 says.",
+      "Linked objects: table/view link by id (web-ui-16). A column uses table_id(source_id, schema, table), which prefers the live object (src/store.rs:576-585). A dropped object stays listed via objects_where and is marked (dropped).",
+      "Routes: /ui/glossary and /ui/glossary/term sit inside the guard and host/security-header layers (src/ui.rs:461-486), so they get the session check (test the_glossary_pages_need_a_session_when_there_is_a_token).",
+      "Missing, empty, blank, repeated (`term=a&term=b`, which query_or_none turns into the default) and unknown terms all lead to gui.missing, a 404 in the layout.",
+      "Spec row U5a (spec.md:63) and decisions web-ui-16, 18, 19, 40, 41 and 42 read in the worktree. Every behaviour web-ui-42 decides for U5a has a test in tests/ui.rs.",
+      "Nothing was run: no build and no tests, per the reviewer rules."
+    ]
+  }
+}
