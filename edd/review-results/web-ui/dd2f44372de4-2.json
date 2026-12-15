@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "b9a2c58eadf653c6aa4bceb7f89752568b6f229f",
+    "head": "dd2f44372de443dcd16770152a96447368c42532",
+    "diff_sha256": "191c3e86f50d93b844d0431fed3586f5ff1318640cd7279635ec7194ef926f5b",
+    "paths": [
+      "src/store/links.rs",
+      "src/ui.rs",
+      "templates/review.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "b9a2c58eadf653c6aa4bceb7f89752568b6f229f",
+      "head": "dd2f44372de443dcd16770152a96447368c42532",
+      "diff_sha256": "191c3e86f50d93b844d0431fed3586f5ff1318640cd7279635ec7194ef926f5b"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store/links.rs",
+        "src/ui.rs",
+        "templates/review.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "templates/review.html:54",
+        "severity": "WARNING",
+        "claim": "The page echoes the stored link text back into a hidden input. The store then compares the posted value with the stored text byte for byte (src/store/links.rs:511). An HTML parser changes some characters inside an attribute value: under the HTML spec's tokenizer, U+0000 becomes U+FFFD, and askama escapes only & < > \" '. check_text (src/store/links.rs:182) accepts any non-empty text, including control characters. If a link or proposal text contains a NUL, the browser posts a different value, review_link_if_current returns Ok(false), and every Confirm or Discard of that link from /ui/review is a 409 'changed since the page was loaded'. The UI can then never review the link, though the CLI still can. Line breaks are the same class of problem; they are handled in 061227e and are not reported here. Realistic agent input is unlikely to reach this.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "templates/review.html:54-55 add value=\"{{ l.shown }}\" hidden inputs",
+          "src/store/links.rs:511 compares expected != Some(shown.as_str()) exactly",
+          "src/store/links.rs:182-188 check_text only rejects empty or too-long text"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/022495153870/scratchpad/fix-dd2f443.diff",
+      "src/store/links.rs:300-635 (link_code write paths, review_link_checked, pending_links/links_where) at head worktree",
+      "src/ui.rs:960-1335 (form_field, LinkRow/link_rows, review_queue, review handler) at head worktree",
+      "src/cli.rs:227-253 review_id error message",
+      "templates/review.html error rendering (auto-escaped {{ message }}) and forms at lines 53-56",
+      "templates/base.html meta charset utf-8 (non-ASCII form encoding is UTF-8)",
+      "edd/review-results/web-ui/984d30a7709b-2.json findings F1 and F2",
+      "/home/labdrian/schemacard/docs/playbook/works/web-ui/decisions.md web-ui-33, web-ui-34, web-ui-35 (as instructed by caller)",
+      "Checked: the check and the write share one IMMEDIATE transaction, and the early Ok(false) drops the tx without writing; unknown-link 404 and nothing-waiting 409 come before or after the check as before; a missing or repeated text field gives None and is treated as stale; the shown text in the UI (pending_proposal else explanation) matches the store's choice for pending links, because an inferred link cannot hold a proposal in any write path; reflected review_id input is HTML-escaped. Tests not run (reviewer does not execute)."
+    ]
+  }
+}

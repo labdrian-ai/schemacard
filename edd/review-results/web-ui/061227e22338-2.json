@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "dd2f44372de443dcd16770152a96447368c42532",
+    "head": "061227e2233880069495aa0351526e86de4bb435",
+    "diff_sha256": "f244baf9ecbaacc8bb8d235b8245371092c45c1c3ea98f3e647cc0e4e0934e72",
+    "paths": [
+      "src/store/links.rs",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "dd2f44372de443dcd16770152a96447368c42532",
+      "head": "061227e2233880069495aa0351526e86de4bb435",
+      "diff_sha256": "f244baf9ecbaacc8bb8d235b8245371092c45c1c3ea98f3e647cc0e4e0934e72"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store/links.rs",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the whole diff at /tmp/claude-1000/s/022495153870/scratchpad/fix-061227e.diff: two files changed, src/store/links.rs and tests/ui.rs.",
+      "Read /home/labdrian/schemacard-worktrees/review-061227e22338/src/store/links.rs:465-549. The new comparison `expected.is_some_and(|e| unix_breaks(e) == unix_breaks(shown))` is still inside the same IMMEDIATE transaction, before any write. A None `expected` still returns false and writes nothing. The texts are only compared: the stored body or proposal that gets written is never changed by the normalization.",
+      "Checked `unix_breaks` (links.rs:641-644). It replaces \\r\\n first and then any lone \\r, so CRLF, lone CR and LF all become the same text, and a sequence like \\r\\r\\n becomes \\n\\n on both sides. This matches web-ui-35: 'CRLF and lone CR read as LF on both sides', with nothing else normalized.",
+      "Read web-ui-35 in /home/labdrian/schemacard/docs/playbook/works/web-ui/decisions.md:39. The change matches the decision. Its known limit (evidence added under an unchanged text is not checked) was not reported, as the brief asked.",
+      "Checked the only production caller of review_link_if_current, /home/labdrian/schemacard-worktrees/review-061227e22338/src/ui.rs:1301. It passes the posted text unchanged, and a false result still gives the 409 path.",
+      "Lens risk 1 (data/irreversible): the gate only lets through texts that differ in line-break form alone. Negative cases in the new unit test (trailing space, case, an extra blank line, a space in place of a newline) are refused and leave the state unchanged. Lens risk 2 (security): the comparison does not let a text with different content past the gate. No new input reaches SQL or HTML.",
+      "Tests: the new unit test a_checked_review_compares_texts_whatever_their_line_break_form covers the stored and sent forms in both directions. The new HTTP test in tests/ui.rs covers a browser-style CRLF post that gets a 303. These were read only; they were not run."
+    ]
+  }
+}
