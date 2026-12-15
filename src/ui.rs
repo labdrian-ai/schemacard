@@ -1230,6 +1230,8 @@ fn link_rows(store: &Store) -> Result<Vec<LinkRow>> {
 struct RelationRow {
     /// `R<n>`, the id the buttons post.
     id: String,
+    /// The hash of the row, which the buttons post with the id.
+    hash: String,
     source: String,
     from: String,
     /// The table view of each end, if its table is in the catalog.
@@ -1251,6 +1253,7 @@ fn relation_rows(store: &Store) -> Result<Vec<RelationRow>> {
         };
         let (from, to) = tables.unwrap_or((None, None));
         rows.push(RelationRow {
+            hash: crate::store::relation_hash(&r),
             id: r.id,
             source: r.source,
             from: r.from,
@@ -1357,8 +1360,14 @@ async fn review(State(gui): State<Gui>, body: Bytes) -> Response {
                 };
             }
             crate::cli::ReviewId::Relation(relation) => {
-                return match store.review_relation(relation, approve) {
-                    Ok(()) => Ok(Page::Redirect("/ui/review".into())),
+                return match store.review_relation_if_current(relation, approve, hash.as_deref()) {
+                    Ok(true) => Ok(Page::Redirect("/ui/review".into())),
+                    Ok(false) => {
+                        let message = format!(
+                            "R{relation} changed since the page was loaded; review it again"
+                        );
+                        review_queue(&gui, store, Some((StatusCode::CONFLICT, message)))
+                    }
                     Err(e) if is_store_error(&e) => Err(e),
                     Err(e) => {
                         let status = if store.relation_tables(relation)?.is_some() {

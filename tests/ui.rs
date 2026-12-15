@@ -3122,6 +3122,35 @@ fn store_with_relations() -> Arc<Mutex<Store>> {
     Arc::new(Mutex::new(store))
 }
 
+/// The hash the review forms of a relation post: SHA-256 of its source, from,
+/// to, author, evidence path and evidence node, joined by NUL bytes. Built here
+/// from the fields, not with the library's hash function.
+fn relation_hash_of(r: &schemacard::store::RelationView) -> String {
+    let joined = [
+        &r.source,
+        &r.from,
+        &r.to,
+        &r.author,
+        &r.evidence_path,
+        &r.evidence_node,
+    ]
+    .map(String::as_str)
+    .join("\0");
+    schemacard::store::text_hash(&joined)
+}
+
+/// The hash of the pending relation `id`, as its page row shows it.
+fn shown_relation_hash(store: &Arc<Mutex<Store>>, id: &str) -> String {
+    let store = store.lock().unwrap();
+    let r = store
+        .pending_relations()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    relation_hash_of(&r)
+}
+
 type RelationState = (Vec<String>, Vec<(String, String)>);
 
 /// The pending relation ids, and (id, status) of the relations the two tables
@@ -3158,6 +3187,7 @@ async fn the_review_queue_lists_the_inferred_relations_escaped_below_the_links()
             table_id(&s, &format!("acme:{SCRIPT}")),
         )
     };
+    let shared_for_hash = shared.clone();
     let addr = serve_shared(shared, None).await;
     let r = get(addr, "/ui/review", "localhost", None).await;
     assert_eq!(r.status, 200);
@@ -3208,16 +3238,16 @@ async fn the_review_queue_lists_the_inferred_relations_escaped_below_the_links()
         assert!(r2.contains(&evil_escaped(tag)), "{tag}: {r2}");
     }
     // Confirm and discard post the `R<n>` id with the same action values and
-    // no version field.
+    // the hash of what the row shows.
     for id in ["R1", "R2"] {
         let row = row_with(main, &format!(">{id}<"));
+        let hash = shown_relation_hash(&shared_for_hash, id);
         for action in ["approve", "reject"] {
             let form = format!(
-                "<input type=\"hidden\" name=\"id\" value=\"{id}\"><input type=\"hidden\" name=\"action\" value=\"{action}\">"
+                "<input type=\"hidden\" name=\"id\" value=\"{id}\"><input type=\"hidden\" name=\"action\" value=\"{action}\"><input type=\"hidden\" name=\"hash\" value=\"{hash}\">"
             );
             assert_eq!(row.matches(&form).count(), 1, "{row}");
         }
-        assert!(!row.contains("name=\"hash\""), "{row}");
         assert!(row.contains(">confirm</button>"), "{row}");
         assert!(row.contains(">discard</button>"), "{row}");
     }
@@ -3264,7 +3294,15 @@ async fn confirming_or_discarding_a_relation_does_what_the_cli_review_does() {
             .review_relation(2, approve)
             .unwrap();
         let addr = serve_shared(shared.clone(), None).await;
-        let r = post_review(addr, &form(&[("id", "R2"), ("action", action)])).await;
+        let (h1, h2) = (
+            shown_relation_hash(&shared, "R1"),
+            shown_relation_hash(&shared, "R2"),
+        );
+        let r = post_review(
+            addr,
+            &form(&[("id", "R2"), ("action", action), ("hash", &h2)]),
+        )
+        .await;
         assert_eq!(r.status, 303, "{action}");
         assert_eq!(r.header("location"), Some("/ui/review"));
         assert_eq!(r.header("cache-control"), Some("no-store"));
@@ -3283,20 +3321,126 @@ async fn confirming_or_discarding_a_relation_does_what_the_cli_review_does() {
             assert!(r2.is_empty(), "discarded relations are not shown");
         }
         // A lower-case id is the same relation.
-        let r = post_review(addr, &form(&[("id", "r1"), ("action", action)])).await;
+        let r = post_review(
+            addr,
+            &form(&[("id", "r1"), ("action", action), ("hash", &h1)]),
+        )
+        .await;
         assert_eq!(r.status, 303, "{action}");
         assert!(relations_state(&shared).0.is_empty());
     }
 }
 
 #[tokio::test]
+async fn a_relation_form_with_a_wrong_or_no_hash_is_a_409_and_writes_nothing() {
+    let shared = store_with_relations();
+    let addr = serve_shared(shared.clone(), None).await;
+    let state = relations_state(&shared);
+    let good = shown_relation_hash(&shared, "R2");
+    // The hash of R1's row, a one-character change and an empty one.
+    let other = shown_relation_hash(&shared, "R1");
+    let changed = format!("{}0", &good[..good.len() - 1]);
+    for action in ["approve", "reject"] {
+        for body in [
+            form(&[("id", "R2"), ("action", action), ("hash", &other)]),
+            form(&[("id", "R2"), ("action", action), ("hash", &changed)]),
+            form(&[("id", "R2"), ("action", action), ("hash", "")]),
+            form(&[("id", "R2"), ("action", action)]),
+        ] {
+            let r = post_review(addr, &body).await;
+            assert_eq!(r.status, 409, "{body}");
+            assert_security_headers(&r);
+            assert!(r.body.contains("<nav"), "{}", r.body);
+            assert!(
+                r.body
+                    .contains("R2 changed since the page was loaded; review it again"),
+                "{}",
+                r.body
+            );
+            assert_eq!(relations_state(&shared), state, "{body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_relation_that_took_over_an_id_a_stale_page_showed_is_not_reviewed() {
+    use schemacard::model::Snapshot;
+    let shared = store_with_relations();
+    let addr = serve_shared(shared.clone(), None).await;
+    // The page shows R2; then its source is removed (the relations go with it)
+    // and another relation takes the id R2.
+    let stale = shown_relation_hash(&shared, "R2");
+    {
+        let mut store = shared.lock().unwrap();
+        assert!(store.remove_source("acme").unwrap());
+        let acme = store.add_source("acme", "sqlite", b"sealed").unwrap();
+        let snapshot = Snapshot {
+            tables: vec![
+                shop_table("orders", &["id", "customer_id"]),
+                shop_table("products", &["id"]),
+            ],
+            foreign_keys: vec![],
+        };
+        store.apply_snapshot(acme, 0, &snapshot).unwrap();
+        for (column, author) in [("id", "agent:a"), ("customer_id", "agent:b")] {
+            let from = store
+                .resolve_target(None, Some("acme:orders"), Some(column))
+                .unwrap();
+            let to = store
+                .resolve_target(None, Some("acme:products"), Some("id"))
+                .unwrap();
+            store
+                .add_relation(&from, &to, author, "models/y.yml", "y")
+                .unwrap();
+        }
+    }
+    // The script table is gone with its source, so `relations_state` does not apply.
+    let pending = |store: &Arc<Mutex<Store>>| {
+        let s = store.lock().unwrap();
+        let rows = s.pending_relations().unwrap();
+        rows.into_iter().map(|r| r.id).collect::<Vec<_>>()
+    };
+    assert_eq!(pending(&shared), ["R1", "R2"]);
+    for action in ["approve", "reject"] {
+        let r = post_review(
+            addr,
+            &form(&[("id", "R2"), ("action", action), ("hash", &stale)]),
+        )
+        .await;
+        assert_eq!(r.status, 409, "{action}");
+        assert_eq!(pending(&shared), ["R1", "R2"], "{action}");
+    }
+    // The hash of the row it holds now reviews it.
+    let now = shown_relation_hash(&shared, "R2");
+    let r = post_review(
+        addr,
+        &form(&[("id", "R2"), ("action", "approve"), ("hash", &now)]),
+    )
+    .await;
+    assert_eq!(r.status, 303);
+    assert_eq!(pending(&shared), ["R1"]);
+}
+
+#[tokio::test]
 async fn an_unknown_relation_is_a_404_and_one_already_reviewed_a_409_with_the_queue() {
     let shared = store_with_relations();
+    let hashes = [
+        ("R1", shown_relation_hash(&shared, "R1")),
+        ("R2", shown_relation_hash(&shared, "R2")),
+    ];
     shared.lock().unwrap().review_relation(1, true).unwrap();
     shared.lock().unwrap().review_relation(2, false).unwrap();
     let addr = serve_shared(shared.clone(), None).await;
     let state = relations_state(&shared);
-    let r = post_review(addr, &form(&[("id", "R999"), ("action", "approve")])).await;
+    let r = post_review(
+        addr,
+        &form(&[
+            ("id", "R999"),
+            ("action", "approve"),
+            ("hash", &hashes[0].1),
+        ]),
+    )
+    .await;
     assert_eq!(r.status, 404);
     assert_security_headers(&r);
     assert!(r.body.contains("<nav"), "{}", r.body);
@@ -3304,8 +3448,13 @@ async fn an_unknown_relation_is_a_404_and_one_already_reviewed_a_409_with_the_qu
     assert!(r.body.contains("no relation with id R999"), "{}", r.body);
     assert_eq!(relations_state(&shared), state);
     for (id, was) in [("R1", "confirmed"), ("R2", "discarded")] {
+        let hash = &hashes.iter().find(|h| h.0 == id).unwrap().1;
         for action in ["approve", "reject"] {
-            let r = post_review(addr, &form(&[("id", id), ("action", action)])).await;
+            let r = post_review(
+                addr,
+                &form(&[("id", id), ("action", action), ("hash", hash)]),
+            )
+            .await;
             assert_eq!(r.status, 409, "{id} {action}");
             assert_security_headers(&r);
             assert!(r.body.contains("<nav"), "{}", r.body);

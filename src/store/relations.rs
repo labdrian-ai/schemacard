@@ -4,7 +4,7 @@
 //! inferred and confirmed relations, never discarded ones.
 
 use anyhow::{Result, bail};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
 use super::{ObjectRow, Store, collect, now};
@@ -90,6 +90,49 @@ const PRESENT: &str = "EXISTS (SELECT 1 FROM objects o WHERE o.source_id = r.sou
     AND EXISTS (SELECT 1 FROM objects o WHERE o.source_id = r.source_id
         AND o.kind = 'column' AND o.dropped_at IS NULL AND o.schema_name = r.to_schema
         AND o.table_name = r.to_table AND o.column_name = r.to_column)";
+
+/// The query of a relation view, with a `WHERE` condition.
+fn relation_select(condition: &str) -> String {
+    format!(
+        "SELECT r.id, r.from_schema, r.from_table, r.from_column, r.to_schema, r.to_table,
+                r.to_column, r.status, r.author, r.evidence_path, r.evidence_node, s.name
+         FROM relations r JOIN sources s ON s.id = r.source_id
+         WHERE {condition} ORDER BY r.id"
+    )
+}
+
+fn relation_view(r: &rusqlite::Row<'_>) -> rusqlite::Result<RelationView> {
+    let part = |i: usize| r.get::<_, String>(i);
+    Ok(RelationView {
+        id: format!("R{}", r.get::<_, i64>(0)?),
+        source: part(11)?,
+        from: format!("{}.{}.{}", part(1)?, part(2)?, part(3)?),
+        to: format!("{}.{}.{}", part(4)?, part(5)?, part(6)?),
+        status: part(7)?,
+        author: part(8)?,
+        evidence_path: part(9)?,
+        evidence_node: part(10)?,
+    })
+}
+
+/// The SHA-256, in lowercase hex, of what a relation's review row shows:
+/// source, from, to, author, evidence path and evidence node, in that order,
+/// joined by a NUL byte. A review form posts it to say which relation it
+/// showed, since a relation id can be reused after its source is removed.
+pub fn relation_hash(r: &RelationView) -> String {
+    super::text_hash(
+        &[
+            &r.source,
+            &r.from,
+            &r.to,
+            &r.author,
+            &r.evidence_path,
+            &r.evidence_node,
+        ]
+        .map(String::as_str)
+        .join("\0"),
+    )
+}
 
 impl Store {
     /// Records an inferred relation between two columns of one source,
@@ -203,29 +246,7 @@ impl Store {
         condition: &str,
         args: impl rusqlite::Params,
     ) -> Result<Vec<RelationView>> {
-        collect(
-            &self.conn,
-            &format!(
-                "SELECT r.id, r.from_schema, r.from_table, r.from_column, r.to_schema, r.to_table,
-                        r.to_column, r.status, r.author, r.evidence_path, r.evidence_node, s.name
-                 FROM relations r JOIN sources s ON s.id = r.source_id
-                 WHERE {condition} ORDER BY r.id"
-            ),
-            args,
-            |r| {
-                let part = |i: usize| r.get::<_, String>(i);
-                Ok(RelationView {
-                    id: format!("R{}", r.get::<_, i64>(0)?),
-                    source: part(11)?,
-                    from: format!("{}.{}.{}", part(1)?, part(2)?, part(3)?),
-                    to: format!("{}.{}.{}", part(4)?, part(5)?, part(6)?),
-                    status: part(7)?,
-                    author: part(8)?,
-                    evidence_path: part(9)?,
-                    evidence_node: part(10)?,
-                })
-            },
-        )
+        collect(&self.conn, &relation_select(condition), args, relation_view)
     }
 
     /// The table ids of the two ends of a relation (any status), looked up by
@@ -274,5 +295,146 @@ impl Store {
             None => bail!("no relation with id R{id}"),
             Some(status) => bail!("relation R{id} is already {status}"),
         }
+    }
+
+    /// `review_relation`, when the relation's current row still hashes to
+    /// `expected_hash` (see `relation_hash`). If it does not, or
+    /// `expected_hash` is none, nothing is written and the answer is `false`
+    /// (`true`: the review was written). The check and the write are one
+    /// write-locking transaction.
+    pub fn review_relation_if_current(
+        &mut self,
+        id: i64,
+        approve: bool,
+        expected_hash: Option<&str>,
+    ) -> Result<bool> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now(&tx)?;
+        let found = collect(&tx, &relation_select("r.id = ?1"), [id], relation_view)?;
+        let Some(current) = found.into_iter().next() else {
+            bail!("no relation with id R{id}");
+        };
+        if !expected_hash.is_some_and(|e| e == relation_hash(&current)) {
+            return Ok(false);
+        }
+        if current.status != "inferred" {
+            bail!("relation R{id} is already {}", current.status);
+        }
+        let wanted = if approve { "confirmed" } else { "discarded" };
+        tx.execute(
+            "UPDATE relations SET status = ?2, reviewed_at = ?3 WHERE id = ?1",
+            params![id, wanted, now],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store with one inferred relation, R1: orders.customer_id to customers.id.
+    fn store_with_relation() -> Store {
+        let (mut store, _) = crate::store::tests::store_with_shop();
+        let from = store
+            .resolve_target(Some("shop"), Some("main.orders"), Some("customer_id"))
+            .unwrap();
+        let to = store
+            .resolve_target(Some("shop"), Some("main.customers"), Some("id"))
+            .unwrap();
+        store
+            .add_relation(&from, &to, "agent:x", "m.yml", "n")
+            .unwrap();
+        store
+    }
+
+    fn hash_of(store: &Store, id: &str) -> String {
+        let r = store
+            .pending_relations()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        relation_hash(&r)
+    }
+
+    fn status_of(store: &Store, id: i64) -> Option<String> {
+        store
+            .conn
+            .query_row("SELECT status FROM relations WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_hash_is_of_the_row_fields_joined_by_nul() {
+        let r = RelationView {
+            id: "R1".into(),
+            source: "s".into(),
+            from: "a.b.c".into(),
+            to: "d.e.f".into(),
+            status: "inferred".into(),
+            author: "me".into(),
+            evidence_path: "p".into(),
+            evidence_node: "n".into(),
+        };
+        assert_eq!(
+            relation_hash(&r),
+            super::super::text_hash("s\0a.b.c\0d.e.f\0me\0p\0n")
+        );
+    }
+
+    #[test]
+    fn a_review_with_the_current_hash_is_written_as_review_relation_does() {
+        for approve in [true, false] {
+            let mut store = store_with_relation();
+            let hash = hash_of(&store, "R1");
+            assert!(
+                store
+                    .review_relation_if_current(1, approve, Some(&hash))
+                    .unwrap()
+            );
+            let want = if approve { "confirmed" } else { "discarded" };
+            assert_eq!(status_of(&store, 1).as_deref(), Some(want));
+        }
+    }
+
+    #[test]
+    fn a_wrong_or_missing_hash_writes_nothing() {
+        let mut store = store_with_relation();
+        let hash = hash_of(&store, "R1");
+        let stale = format!("{hash}0");
+        for given in [Some(stale.as_str()), Some(""), None] {
+            assert!(!store.review_relation_if_current(1, true, given).unwrap());
+            assert_eq!(status_of(&store, 1).as_deref(), Some("inferred"));
+        }
+        assert!(
+            store
+                .review_relation_if_current(1, true, Some(&hash))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn an_unknown_relation_and_a_reviewed_one_are_refused_as_review_relation_does() {
+        let mut store = store_with_relation();
+        let hash = hash_of(&store, "R1");
+        let err = store
+            .review_relation_if_current(9, true, Some(&hash))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "no relation with id R9");
+        store.review_relation(1, true).unwrap();
+        let err = store
+            .review_relation_if_current(1, false, Some(&hash))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "relation R1 is already confirmed");
+        assert_eq!(status_of(&store, 1).as_deref(), Some("confirmed"));
     }
 }

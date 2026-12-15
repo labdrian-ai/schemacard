@@ -74,8 +74,8 @@ proposal evidence:{% for line in p.evidence %}
           <td class="text">{{ r.evidence_path }}
 {{ r.evidence_node }}</td>
           <td>
-            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="action" value="approve"><button type="submit">confirm</button></form>
-            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="action" value="reject"><button type="submit">discard</button></form>
+            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="action" value="approve"><input type="hidden" name="hash" value="{{ r.hash }}"><button type="submit">confirm</button></form>
+            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="action" value="reject"><input type="hidden" name="hash" value="{{ r.hash }}"><button type="submit">discard</button></form>
           </td>
         </tr>
 {% endfor %}

@@ -20,7 +20,7 @@ mod relations;
 mod repos;
 pub use dbt::ImportWrite;
 pub use links::{EvidenceView, LinkView, LinkWrite, MAX_EVIDENCE, NewEvidence, text_hash};
-pub use relations::{RelationView, RelationWrite};
+pub use relations::{RelationView, RelationWrite, relation_hash};
 pub use repos::{CloneRecord, NewRepo, RepoRecord, RepoSummary, needs_study as repos_needs_study};
 
 /// Migrations in order; the store's `user_version` counts those applied.
