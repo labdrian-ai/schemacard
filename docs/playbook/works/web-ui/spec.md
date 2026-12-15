@@ -59,6 +59,6 @@ Terminal-like ([web-ui-5](decisions.md)): monospace stack everywhere, dark by de
 | U3b | Add notes ([web-ui-21](decisions.md), [web-ui-30](decisions.md)) | Writes match `note`; `Origin` refused | 1,2 | Done (68004ea) |
 | U4a | The review queue page, with description proposals: list, approve and reject ([web-ui-31](decisions.md), [web-ui-32](decisions.md), [web-ui-33](decisions.md)) | State changes match `review` on a proposal; `Origin` refused | 1,2 | Done (f06ea8e) |
 | U4b | Code links `L<id>` in the review queue: list, confirm and discard ([web-ui-31](decisions.md), [web-ui-34..36](decisions.md)) | State changes match `review` on `L<id>`; `Origin` refused | 1,2 | Done (984d30a..674e2e2) |
-| U4c | Inferred relations `R<id>` in the review queue: list, confirm and discard ([web-ui-31](decisions.md), [web-ui-37](decisions.md)) | State changes match `review` on `R<id>`; `Origin` refused | 1,2 | Pending |
+| U4c | Inferred relations `R<id>` in the review queue: list, confirm and discard ([web-ui-31](decisions.md), [web-ui-37..39](decisions.md)) | State changes match `review` on `R<id>`; `Origin` refused | 1,2 | Done (a01df23..96b6116) |
 | U5 | The glossary: browse, add, approve, reject | Writes match `glossary` | 1,2 | Pending |
 | U6 | README "Web GUI", CHANGELOG, `design.md`, product and technology pages; the manual run | Reading; wiki check; the manual run | none | Pending |
