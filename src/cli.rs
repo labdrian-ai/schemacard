@@ -1012,7 +1012,7 @@ fn is_format(c: char) -> bool {
     )
 }
 
-fn evidence_line(e: &crate::store::EvidenceView) -> String {
+pub(crate) fn evidence_line(e: &crate::store::EvidenceView) -> String {
     match e.kind.as_str() {
         "code" => format!(
             "{}:{}:{} at {}",

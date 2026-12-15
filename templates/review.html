@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}review - schemacard{% endblock %}
+{% block main %}
+    <h1 class="ref">review</h1>
+{% if let Some(message) = error %}
+    <p class="error" role="alert">{{ message }}</p>
+{% endif %}
+{% if rows.is_empty() %}
+    <p class="dim">nothing to review</p>
+{% else %}
+    <table>
+      <caption>{{ "{:02}"|format(rows.len()) }} description proposals</caption>
+      <thead><tr><th>id</th><th>object</th><th>author</th><th>date</th><th>text</th><th>evidence</th><th></th></tr></thead>
+      <tbody>
+{% for p in rows %}
+        <tr>
+          <td>{{ p.id }}</td>
+          <td class="ref">{% if let Some(href) = p.href %}<a href="{{ href }}">{{ p.reference }}</a>{% else %}{{ p.reference }}{% endif %}</td>
+          <td>{{ p.author }}</td>
+          <td>{{ p.created_at }}</td>
+          <td class="text">{{ p.text }}</td>
+          <td class="text">{% if p.evidence.is_empty() %}<span class="dim">-</span>{% endif %}{% for line in p.evidence %}{{ line }}{% if !loop.last %}
+{% endif %}{% endfor %}</td>
+          <td>
+            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ p.id }}"><input type="hidden" name="action" value="approve"><button type="submit">approve</button></form>
+            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ p.id }}"><input type="hidden" name="action" value="reject"><button type="submit">reject</button></form>
+          </td>
+        </tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% endblock %}

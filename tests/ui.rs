@@ -2425,3 +2425,268 @@ async fn a_store_error_on_the_note_routes_is_a_bare_500() {
     assert_eq!(r.status, 500);
     assert!(!r.body.contains("poison"), "{}", r.body);
 }
+
+// ----- review (U4a) -----
+
+async fn post_review(addr: std::net::SocketAddr, body: &str) -> Reply {
+    send(addr, "POST", "/ui/review", Some(ORIGIN), None, body).await
+}
+
+/// The pending proposals, as (id, reference, text).
+fn pending_of(store: &Arc<Mutex<Store>>) -> Vec<(i64, String, String)> {
+    store
+        .lock()
+        .unwrap()
+        .pending_proposals()
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.id, p.reference, p.text))
+        .collect()
+}
+
+/// The acme shop with a column proposal carrying evidence added to the two
+/// proposals it has; returns the store and the ids of the three proposals,
+/// oldest first (orders, the table named like markup, the column).
+fn store_with_proposals() -> (Arc<Mutex<Store>>, Vec<i64>) {
+    let mut store = acme_store();
+    let total = column_id(&store, "acme:orders", "total_cents");
+    let note = schemacard::store::NewEvidence::Note {
+        text: payload("evidence"),
+    };
+    store
+        .propose_description_with_evidence(total, &payload("column"), "agent:z", &[note])
+        .unwrap();
+    let ids = store
+        .pending_proposals()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    (Arc::new(Mutex::new(store)), ids)
+}
+
+fn review_form(id: i64, action: &str) -> String {
+    form(&[("id", &id.to_string()), ("action", action)])
+}
+
+#[tokio::test]
+async fn the_top_bar_links_the_review_queue() {
+    let addr = serve_store(acme_store(), None).await;
+    for path in ["/ui", "/ui/review"] {
+        let r = get(addr, path, "localhost", None).await;
+        assert_eq!(r.status, 200, "{path}");
+        let bar = &r.body[..r.body.find("</header>").unwrap()];
+        assert!(bar.contains("<a href=\"/ui/review\">review</a>"), "{bar}");
+    }
+}
+
+#[tokio::test]
+async fn the_review_queue_lists_the_pending_proposals_oldest_first_escaped() {
+    let (shared, ids) = store_with_proposals();
+    let (orders, evil) = {
+        let s = shared.lock().unwrap();
+        (
+            table_id(&s, "acme:orders"),
+            table_id(&s, &format!("acme:{SCRIPT}")),
+        )
+    };
+    let addr = serve_shared(shared, None).await;
+    let r = get(addr, "/ui/review", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert!(r.body.contains("<nav"));
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    let first = main.find("A pending text.").expect("orders proposal");
+    let second = main.find(&evil_escaped("proposal")).expect("evil proposal");
+    let third = main.find(&evil_escaped("column")).expect("column proposal");
+    assert!(first < second && second < third, "{main}");
+    // The object links to its table by id; a column links to its table.
+    let orders_row = row_with(main, "A pending text.");
+    assert!(
+        orders_row.contains(&format!("href=\"/ui/table?id={orders}\"")),
+        "{orders_row}"
+    );
+    assert!(
+        orders_row.contains(&format!(">{}<", ids[0])),
+        "{orders_row}"
+    );
+    let evil_row = row_with(main, &evil_escaped("proposal"));
+    assert!(
+        evil_row.contains(&format!("href=\"/ui/table?id={evil}\"")),
+        "{evil_row}"
+    );
+    let column_row = row_with(main, &evil_escaped("column"));
+    assert!(
+        column_row.contains(&format!("href=\"/ui/table?id={orders}\"")),
+        "{column_row}"
+    );
+    assert!(
+        column_row.contains("acme:main.orders.total_cents"),
+        "{column_row}"
+    );
+    assert!(column_row.contains("agent:z"), "{column_row}");
+    assert!(
+        column_row.contains(&format!("note: {}", evil_escaped("evidence"))),
+        "{column_row}"
+    );
+    // Two buttons per row, posting the id and the action.
+    for id in &ids {
+        let hidden = format!("<input type=\"hidden\" name=\"id\" value=\"{id}\">");
+        assert_eq!(main.matches(&hidden).count(), 2, "{main}");
+    }
+    assert_eq!(main.matches("name=\"action\" value=\"approve\"").count(), 3);
+    assert_eq!(main.matches("name=\"action\" value=\"reject\"").count(), 3);
+    assert!(main.contains("method=\"post\""), "{main}");
+    assert!(main.contains("action=\"/ui/review\""), "{main}");
+    assert!(
+        !r.body.to_ascii_lowercase().contains("<script"),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn an_empty_queue_says_nothing_to_review() {
+    let addr = serve_store(Store::open_in_memory().unwrap(), None).await;
+    let r = get(addr, "/ui/review", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("nothing to review"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn approving_a_proposal_supersedes_the_approved_description() {
+    let (shared, ids) = store_with_proposals();
+    let orders = table_id(&shared.lock().unwrap(), "acme:orders");
+    // What `review approve` does, on a copy of the same catalog.
+    let (reference, _) = store_with_proposals();
+    reference.lock().unwrap().review(ids[0], true).unwrap();
+    let addr = serve_shared(shared.clone(), None).await;
+    let r = post_review(addr, &review_form(ids[0], "approve")).await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui/review"));
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert_security_headers(&r);
+    assert_eq!(
+        description_of(&shared, orders).unwrap().0,
+        "A pending text."
+    );
+    assert_eq!(
+        description_of(&shared, orders),
+        description_of(&reference, orders)
+    );
+    assert_eq!(pending_of(&shared), pending_of(&reference));
+    assert_eq!(pending_of(&shared).len(), 2);
+}
+
+#[tokio::test]
+async fn rejecting_a_proposal_leaves_the_description_and_drops_it_from_the_queue() {
+    let (shared, ids) = store_with_proposals();
+    let orders = table_id(&shared.lock().unwrap(), "acme:orders");
+    let before = description_of(&shared, orders);
+    let addr = serve_shared(shared.clone(), None).await;
+    let r = post_review(addr, &review_form(ids[0], "reject")).await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui/review"));
+    assert_eq!(description_of(&shared, orders), before);
+    let left: Vec<i64> = pending_of(&shared).into_iter().map(|p| p.0).collect();
+    assert_eq!(left, ids[1..]);
+    // A rejected proposal cannot be reviewed again.
+    let r = post_review(addr, &review_form(ids[0], "approve")).await;
+    assert_eq!(r.status, 409);
+    assert_eq!(description_of(&shared, orders), before);
+}
+
+#[tokio::test]
+async fn an_unknown_proposal_is_a_404_and_one_already_reviewed_a_409_with_the_queue() {
+    let (shared, ids) = store_with_proposals();
+    shared.lock().unwrap().review(ids[0], true).unwrap();
+    let before = pending_of(&shared);
+    let addr = serve_shared(shared.clone(), None).await;
+    for id in ["999999", "abc", "", "-1", "99999999999999999999"] {
+        let r = post_review(addr, &form(&[("id", id), ("action", "approve")])).await;
+        assert_eq!(r.status, 404, "{id:?}");
+        assert_security_headers(&r);
+        assert!(r.header("content-type").unwrap().starts_with("text/html"));
+        assert!(r.body.contains("<nav"), "{id:?}");
+        assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+        assert!(r.body.contains(&evil_escaped("proposal")), "{}", r.body);
+        assert_eq!(pending_of(&shared), before);
+    }
+    let r = post_review(addr, &form(&[("action", "approve")])).await;
+    assert_eq!(r.status, 404);
+    let r = post_review(addr, &review_form(ids[0], "reject")).await;
+    assert_eq!(r.status, 409);
+    assert!(r.body.contains("<nav"), "{}", r.body);
+    assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+    assert!(r.body.contains("already approved"), "{}", r.body);
+    assert!(r.body.contains(&evil_escaped("proposal")), "{}", r.body);
+    assert_eq!(pending_of(&shared), before);
+}
+
+#[tokio::test]
+async fn an_action_other_than_approve_or_reject_is_a_400_with_the_queue() {
+    let (shared, ids) = store_with_proposals();
+    let before = pending_of(&shared);
+    let addr = serve_shared(shared.clone(), None).await;
+    let id = ids[0].to_string();
+    for fields in [
+        vec![("id", id.as_str()), ("action", "delete")],
+        vec![("id", id.as_str()), ("action", "")],
+        vec![("id", id.as_str()), ("action", "Approve")],
+        vec![("id", id.as_str())],
+    ] {
+        let r = post_review(addr, &form(&fields)).await;
+        assert_eq!(r.status, 400, "{fields:?}");
+        assert!(r.body.contains("<nav"), "{}", r.body);
+        assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+        assert!(r.body.contains(&evil_escaped("proposal")), "{}", r.body);
+        assert_eq!(pending_of(&shared), before);
+    }
+}
+
+#[tokio::test]
+async fn a_review_write_needs_an_allowed_origin_and_a_session() {
+    let (shared, ids) = store_with_proposals();
+    let before = pending_of(&shared);
+    let addr = serve_shared(shared.clone(), None).await;
+    let body = review_form(ids[0], "approve");
+    for origin in [None, Some("http://evil.example"), Some("null")] {
+        let r = send(addr, "POST", "/ui/review", origin, None, &body).await;
+        assert_eq!(r.status, 403, "{origin:?}");
+        assert_security_headers(&r);
+        assert_eq!(pending_of(&shared), before);
+    }
+
+    let (shared, ids) = store_with_proposals();
+    let addr = serve_shared(shared.clone(), Some(TOKEN)).await;
+    let body = review_form(ids[0], "approve");
+    let r = send(addr, "POST", "/ui/review", Some(ORIGIN), None, &body).await;
+    assert_eq!(r.status, 401);
+    let r = get(addr, "/ui/review", "localhost", None).await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui/login"));
+    assert_eq!(pending_of(&shared).len(), 3);
+    let pair = login(addr).await;
+    let r = send(addr, "POST", "/ui/review", Some(ORIGIN), Some(&pair), &body).await;
+    assert_eq!(r.status, 303);
+    assert_eq!(pending_of(&shared).len(), 2);
+}
+
+#[tokio::test]
+async fn a_store_error_on_the_review_routes_is_a_bare_500() {
+    let store = Arc::new(Mutex::new(acme_store()));
+    let poisoned = store.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().unwrap();
+        panic!("poison the store lock");
+    })
+    .join();
+    let addr = serve_shared(store, None).await;
+    let r = get(addr, "/ui/review", "localhost", None).await;
+    assert_eq!(r.status, 500);
+    assert!(!r.body.contains("poison"), "{}", r.body);
+    let r = post_review(addr, "id=1&action=approve").await;
+    assert_eq!(r.status, 500);
+    assert!(!r.body.contains("poison"), "{}", r.body);
+}

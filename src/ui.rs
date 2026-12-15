@@ -463,6 +463,7 @@ pub(crate) fn router(
         .route("/ui/table", get(table))
         .route("/ui/describe", get(describe_page).post(describe))
         .route("/ui/note", get(note_page).post(note))
+        .route("/ui/review", get(review_page).post(review))
         .route("/ui/search", get(search))
         .route("/ui/style.css", get(style))
         .route("/ui/login", get(login_page).post(login))
@@ -629,6 +630,8 @@ enum Page {
     Describe(Box<DescribePage>),
     /// The add-note form, or as a 400 the same form with the store's error.
     Note(Box<NotePage>),
+    /// The review queue, its status says whether a review failed and how.
+    Review(Box<ReviewPage>),
     /// A 303 to a path of the GUI.
     Redirect(String),
 }
@@ -647,6 +650,7 @@ impl Page {
             Page::Describe(p) => html(StatusCode::OK, &*p),
             Page::Note(p) if p.error.is_some() => html(StatusCode::BAD_REQUEST, &*p),
             Page::Note(p) => html(StatusCode::OK, &*p),
+            Page::Review(p) => html(p.status, &*p),
             Page::Redirect(to) => see_other(&to),
         }
     }
@@ -902,6 +906,11 @@ fn describable(store: &Store, id: Option<&str>) -> Result<Option<(ObjectRow, i64
     let Some(Ok(id)) = id.map(str::parse::<i64>) else {
         return Ok(None);
     };
+    describable_id(store, id)
+}
+
+/// `describable` for an id already read as a number.
+fn describable_id(store: &Store, id: i64) -> Result<Option<(ObjectRow, i64)>> {
     let object = match store.object_by_id(id) {
         Ok(object) => object,
         Err(e) if is_store_error(&e) => return Err(e),
@@ -1125,6 +1134,102 @@ async fn note(State(gui): State<Gui>, body: Bytes) -> Response {
             Ok(_) => Ok(Page::Redirect(table_href(target.1))),
             Err(e) if is_store_error(&e) => Err(e),
             Err(e) => note_form(&gui, store, target, text, Some(e.to_string())),
+        }
+    })
+}
+
+#[derive(Template)]
+#[template(path = "review.html")]
+struct ReviewPage {
+    nav: Nav,
+    rows: Vec<ProposalRow>,
+    /// Why the last review failed, shown above the queue.
+    error: Option<String>,
+    /// 200, or the status of the failed review.
+    status: StatusCode,
+}
+
+struct ProposalRow {
+    id: i64,
+    reference: String,
+    /// The table view of the object (of its table, for a column), if any.
+    href: Option<String>,
+    author: String,
+    created_at: String,
+    text: String,
+    evidence: Vec<String>,
+}
+
+/// The queue of pending description proposals, oldest first. `failure` is the
+/// status and message of a review that did not happen.
+fn review_queue(gui: &Gui, store: &Store, failure: Option<(StatusCode, String)>) -> Result<Page> {
+    let mut rows = Vec::new();
+    for p in store.pending_proposals()? {
+        let href = match store.description_object_id(p.id)? {
+            Some(object) => describable_id(store, object)?.map(|(_, table)| table_href(table)),
+            None => None,
+        };
+        rows.push(ProposalRow {
+            id: p.id,
+            reference: p.reference,
+            href,
+            author: p.author,
+            created_at: p.created_at,
+            text: p.text,
+            evidence: store
+                .description_evidence(p.id)?
+                .iter()
+                .map(crate::cli::evidence_line)
+                .collect(),
+        });
+    }
+    let (status, error) = match failure {
+        Some((status, message)) => (status, Some(message)),
+        None => (StatusCode::OK, None),
+    };
+    Ok(Page::Review(Box::new(ReviewPage {
+        nav: build_nav(store, gui.token.is_some(), None)?,
+        rows,
+        error,
+        status,
+    })))
+}
+
+async fn review_page(State(gui): State<Gui>) -> Response {
+    gui.read(|store| review_queue(&gui, store, None))
+}
+
+/// Approves or rejects a proposal as `review approve` and `review reject`
+/// do. A review that does not happen shows the queue again with the store's
+/// error: 400 for another action, 404 for a proposal that is not there, 409
+/// for one already reviewed.
+async fn review(State(gui): State<Gui>, body: Bytes) -> Response {
+    let id = form_field(&body, "id");
+    let action = form_field(&body, "action");
+    gui.write(|store| {
+        let approve = match action.as_deref() {
+            Some("approve") => true,
+            Some("reject") => false,
+            _ => {
+                let message = "action must be approve or reject".to_string();
+                return review_queue(&gui, store, Some((StatusCode::BAD_REQUEST, message)));
+            }
+        };
+        let Some(Ok(proposal)) = id.as_deref().map(str::parse::<i64>) else {
+            let message = format!("no proposal with id {:?}", id.unwrap_or_default());
+            return review_queue(&gui, store, Some((StatusCode::NOT_FOUND, message)));
+        };
+        match store.review(proposal, approve) {
+            Ok(()) => Ok(Page::Redirect("/ui/review".into())),
+            Err(e) if is_store_error(&e) => Err(e),
+            Err(e) => {
+                let status = if store.description_object_id(proposal)?.is_some() {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::NOT_FOUND
+                };
+                review_queue(&gui, store, Some((status, e.to_string())))
+            }
         }
     })
 }

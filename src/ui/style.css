@@ -96,6 +96,7 @@ td.error::before { content: "! "; }
 .login form { display: grid; gap: 0.5rem; max-width: 24rem; }
 .login label::after { content: " >"; color: var(--accent); }
 .login input { width: 100%; max-width: none; }
+form.act { display: inline; }
 .error { margin: 0; color: var(--accent); }
 .error::before { content: "! "; }
 @media (max-width: 40rem) {

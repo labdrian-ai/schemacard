@@ -1024,6 +1024,19 @@ impl Store {
     }
 
     /// Proposals waiting for review, oldest first.
+    /// The object a description row, of any status, is for; none for an id no
+    /// description has.
+    pub fn description_object_id(&self, description_id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT object_id FROM descriptions WHERE id = ?1",
+                [description_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn pending_proposals(&self) -> Result<Vec<Proposal>> {
         self.proposals_where("1 = 1", &[])
     }
