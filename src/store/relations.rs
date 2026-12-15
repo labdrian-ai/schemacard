@@ -228,6 +228,29 @@ impl Store {
         )
     }
 
+    /// The table ids of the two ends of a relation (any status), looked up by
+    /// the relation's own source, schema and table columns. The outer none is
+    /// for an id no relation has; an inner none is an end whose table is not in
+    /// the catalog.
+    pub fn relation_tables(&self, relation_id: i64) -> Result<Option<(Option<i64>, Option<i64>)>> {
+        let found: Option<(i64, String, String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT source_id, from_schema, from_table, to_schema, to_table
+                 FROM relations WHERE id = ?1",
+                [relation_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        let Some((source_id, from_schema, from_table, to_schema, to_table)) = found else {
+            return Ok(None);
+        };
+        Ok(Some((
+            self.table_id(source_id, &from_schema, &from_table)?,
+            self.table_id(source_id, &to_schema, &to_table)?,
+        )))
+    }
+
     /// Confirms or discards an inferred relation. A review is final, as for
     /// links: a reviewed relation is refused.
     pub fn review_relation(&mut self, id: i64, approve: bool) -> Result<()> {

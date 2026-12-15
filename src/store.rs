@@ -2252,6 +2252,61 @@ mod tests {
     }
 
     #[test]
+    fn relation_tables_looks_the_tables_up_by_the_relations_own_columns() {
+        let (mut store, id) = store_with_shop();
+        // A second source with the same names, and a table whose name holds a dot.
+        let other = store.add_source("other", "sqlite", b"sealed").unwrap();
+        let mut snapshot = shop_snapshot();
+        snapshot.tables.push(table("x.y", &["id", "customer_id"]));
+        snapshot.foreign_keys.clear();
+        store
+            .apply_snapshot(other, generation(&store, other), &snapshot)
+            .unwrap();
+        let column = |source: &str, table: &str, column: &str| {
+            store
+                .resolve_target(Some(source), Some(table), Some(column))
+                .unwrap()
+        };
+        let from = column("other", "x.y", "customer_id");
+        let to = column("other", "main.customers", "id");
+        let orders_column = column("shop", "main.orders", "customer_id");
+        let customers_column = column("shop", "main.customers", "id");
+        store
+            .add_relation(&from, &to, "agent:x", "m.yml", "n")
+            .unwrap();
+        store
+            .add_relation(&orders_column, &customers_column, "agent:x", "m.yml", "n")
+            .unwrap();
+        let table_of =
+            |source: i64, name: &str| store.table_id(source, "main", name).unwrap().unwrap();
+        assert_eq!(
+            store.relation_tables(1).unwrap(),
+            Some((
+                Some(table_of(other, "x.y")),
+                Some(table_of(other, "customers"))
+            ))
+        );
+        assert_eq!(
+            store.relation_tables(2).unwrap(),
+            Some((
+                Some(table_of(id, "orders")),
+                Some(table_of(id, "customers"))
+            ))
+        );
+        assert_ne!(table_of(id, "orders"), table_of(other, "orders"));
+        // No such relation is not the same as a table that is gone.
+        assert_eq!(store.relation_tables(3).unwrap(), None);
+        store
+            .conn
+            .execute("DELETE FROM objects WHERE table_name = 'x.y'", [])
+            .unwrap();
+        assert_eq!(
+            store.relation_tables(1).unwrap(),
+            Some((None, Some(table_of(other, "customers"))))
+        );
+    }
+
+    #[test]
     fn live_tables_lists_one_source_without_dropped_ones() {
         let (mut store, id) = store_with_shop();
         let other = store.add_source("other", "sqlite", b"sealed").unwrap();

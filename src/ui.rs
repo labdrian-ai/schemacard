@@ -1144,6 +1144,7 @@ struct ReviewPage {
     nav: Nav,
     rows: Vec<ProposalRow>,
     links: Vec<LinkRow>,
+    relations: Vec<RelationRow>,
     /// Why the last review failed, shown above the queue.
     error: Option<String>,
     /// 200, or the status of the failed review.
@@ -1225,7 +1226,47 @@ fn link_rows(store: &Store) -> Result<Vec<LinkRow>> {
     Ok(rows)
 }
 
-/// The queue of pending description proposals and code links, oldest first.
+/// An inferred relation waiting for review.
+struct RelationRow {
+    /// `R<n>`, the id the buttons post.
+    id: String,
+    source: String,
+    from: String,
+    /// The table view of each end, if its table is in the catalog.
+    from_href: Option<String>,
+    to: String,
+    to_href: Option<String>,
+    author: String,
+    evidence_path: String,
+    evidence_node: String,
+}
+
+/// The pending relations, oldest first, each end with its table view.
+fn relation_rows(store: &Store) -> Result<Vec<RelationRow>> {
+    let mut rows = Vec::new();
+    for r in store.pending_relations()? {
+        let tables = match r.id.strip_prefix('R').and_then(|n| n.parse::<i64>().ok()) {
+            Some(n) => store.relation_tables(n)?,
+            None => None,
+        };
+        let (from, to) = tables.unwrap_or((None, None));
+        rows.push(RelationRow {
+            id: r.id,
+            source: r.source,
+            from: r.from,
+            from_href: from.map(table_href),
+            to: r.to,
+            to_href: to.map(table_href),
+            author: r.author,
+            evidence_path: r.evidence_path,
+            evidence_node: r.evidence_node,
+        });
+    }
+    Ok(rows)
+}
+
+/// The queue of pending description proposals, code links and inferred
+/// relations, oldest first.
 /// `failure` is the status and message of a review that did not happen.
 fn review_queue(gui: &Gui, store: &Store, failure: Option<(StatusCode, String)>) -> Result<Page> {
     let mut rows = Vec::new();
@@ -1256,6 +1297,7 @@ fn review_queue(gui: &Gui, store: &Store, failure: Option<(StatusCode, String)>)
         nav: build_nav(store, gui.token.is_some(), None)?,
         rows,
         links: link_rows(store)?,
+        relations: relation_rows(store)?,
         error,
         status,
     })))
@@ -1314,9 +1356,19 @@ async fn review(State(gui): State<Gui>, body: Bytes) -> Response {
                     }
                 };
             }
-            crate::cli::ReviewId::Relation(_) => {
-                let message = "relations are reviewed in the CLI, not here".to_string();
-                return review_queue(&gui, store, Some((StatusCode::BAD_REQUEST, message)));
+            crate::cli::ReviewId::Relation(relation) => {
+                return match store.review_relation(relation, approve) {
+                    Ok(()) => Ok(Page::Redirect("/ui/review".into())),
+                    Err(e) if is_store_error(&e) => Err(e),
+                    Err(e) => {
+                        let status = if store.relation_tables(relation)?.is_some() {
+                            StatusCode::CONFLICT
+                        } else {
+                            StatusCode::NOT_FOUND
+                        };
+                        review_queue(&gui, store, Some((status, e.to_string())))
+                    }
+                };
             }
         };
         match store.review(proposal, approve) {

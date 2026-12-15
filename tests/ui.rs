@@ -2535,9 +2535,10 @@ async fn the_review_queue_lists_the_pending_proposals_oldest_first_escaped() {
         let hidden = format!("<input type=\"hidden\" name=\"id\" value=\"{id}\">");
         assert_eq!(main.matches(&hidden).count(), 2, "{main}");
     }
-    // The catalog's one pending link has its own two buttons, `L<n>` ids.
-    assert_eq!(main.matches("name=\"action\" value=\"approve\"").count(), 4);
-    assert_eq!(main.matches("name=\"action\" value=\"reject\"").count(), 4);
+    // The catalog's one pending link and one pending relation have their own
+    // two buttons each, `L<n>` and `R<n>` ids.
+    assert_eq!(main.matches("name=\"action\" value=\"approve\"").count(), 5);
+    assert_eq!(main.matches("name=\"action\" value=\"reject\"").count(), 5);
     assert!(main.contains("method=\"post\""), "{main}");
     assert!(main.contains("action=\"/ui/review\""), "{main}");
     assert!(
@@ -3083,21 +3084,6 @@ async fn an_inferred_link_text_replaced_after_the_page_was_loaded_is_not_reviewe
 }
 
 #[tokio::test]
-async fn a_relation_id_is_a_400_pointing_to_the_cli() {
-    let shared = store_with_links();
-    let before = links_state(&shared);
-    let addr = serve_shared(shared.clone(), None).await;
-    for id in ["R1", "r2"] {
-        let r = post_review(addr, &form(&[("id", id), ("action", "approve")])).await;
-        assert_eq!(r.status, 400, "{id}");
-        assert!(r.body.contains("<nav"), "{}", r.body);
-        assert!(r.body.contains("role=\"alert\""), "{}", r.body);
-        assert!(r.body.contains("reviewed in the CLI"), "{}", r.body);
-        assert_eq!(links_state(&shared), before);
-    }
-}
-
-#[tokio::test]
 async fn a_link_write_with_a_foreign_origin_is_refused_and_changes_nothing() {
     let shared = store_with_links();
     let before = links_state(&shared);
@@ -3108,5 +3094,242 @@ async fn a_link_write_with_a_foreign_origin_is_refused_and_changes_nothing() {
         assert_eq!(r.status, 403, "{origin:?}");
         assert_eq!(links_state(&shared), before);
         assert_eq!(pending_link_ids(&shared), ["L1", "L2"]);
+    }
+}
+
+// ----- review: inferred relations (U4c) -----
+
+/// The acme shop with a second inferred relation, whose text fields hold
+/// markup: R1 is the one `acme_store` has (the script column to
+/// `customers.id`), R2 is `orders.customer_id` to `products.id`.
+fn store_with_relations() -> Arc<Mutex<Store>> {
+    let mut store = acme_store();
+    let from = store
+        .resolve_target(None, Some("acme:orders"), Some("customer_id"))
+        .unwrap();
+    let to = store
+        .resolve_target(None, Some("acme:products"), Some("id"))
+        .unwrap();
+    store
+        .add_relation(
+            &from,
+            &to,
+            &payload("relauthor"),
+            &payload("relpath"),
+            &payload("relnode"),
+        )
+        .unwrap();
+    Arc::new(Mutex::new(store))
+}
+
+type RelationState = (Vec<String>, Vec<(String, String)>);
+
+/// The pending relation ids, and (id, status) of the relations the two tables
+/// show (discarded ones are not shown).
+fn relations_state(store: &Arc<Mutex<Store>>) -> RelationState {
+    let store = store.lock().unwrap();
+    let pending = store
+        .pending_relations()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    let mut shown = Vec::new();
+    for table in ["acme:orders", &format!("acme:{SCRIPT}")] {
+        let table = store.resolve_table(None, table).unwrap();
+        for r in store.relations_of(&table).unwrap() {
+            shown.push((r.id, r.status));
+        }
+    }
+    shown.sort();
+    shown.dedup();
+    (pending, shown)
+}
+
+#[tokio::test]
+async fn the_review_queue_lists_the_inferred_relations_escaped_below_the_links() {
+    let shared = store_with_relations();
+    let (customers, products, orders, evil) = {
+        let s = shared.lock().unwrap();
+        (
+            table_id(&s, "acme:customers"),
+            table_id(&s, "acme:products"),
+            table_id(&s, "acme:orders"),
+            table_id(&s, &format!("acme:{SCRIPT}")),
+        )
+    };
+    let addr = serve_shared(shared, None).await;
+    let r = get(addr, "/ui/review", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    assert!(!main.contains("nothing to review"), "{main}");
+    assert!(main.contains("02 inferred relations"), "{main}");
+    // After the code links, the oldest relation first.
+    let links = main.find("01 code links").unwrap();
+    let relations = main.find("02 inferred relations").unwrap();
+    assert!(links < relations, "{main}");
+    assert!(
+        main.find(">R1<").unwrap() < main.find(">R2<").unwrap(),
+        "{main}"
+    );
+
+    let r1 = row_with(main, ">R1<");
+    let r2 = row_with(main, ">R2<");
+    // R1: markup in the column names; both tables are linked.
+    assert!(r1.contains(">acme<"), "{r1}");
+    assert!(
+        r1.contains(&format!(
+            "<a href=\"/ui/table?id={evil}\">main.{SCRIPT_ESCAPED}.{SCRIPT_ESCAPED}</a>"
+        )),
+        "{r1}"
+    );
+    assert!(
+        r1.contains(&format!(
+            "<a href=\"/ui/table?id={customers}\">main.customers.id</a>"
+        )),
+        "{r1}"
+    );
+    assert!(r1.contains("agent:x"), "{r1}");
+    assert!(r1.contains("models/x.yml"), "{r1}");
+    // R2: markup in author, path and node.
+    assert!(
+        r2.contains(&format!(
+            "<a href=\"/ui/table?id={orders}\">main.orders.customer_id</a>"
+        )),
+        "{r2}"
+    );
+    assert!(
+        r2.contains(&format!(
+            "<a href=\"/ui/table?id={products}\">main.products.id</a>"
+        )),
+        "{r2}"
+    );
+    for tag in ["relauthor", "relpath", "relnode"] {
+        assert!(r2.contains(&evil_escaped(tag)), "{tag}: {r2}");
+    }
+    // Confirm and discard post the `R<n>` id with the same action values and
+    // no version field.
+    for id in ["R1", "R2"] {
+        let row = row_with(main, &format!(">{id}<"));
+        for action in ["approve", "reject"] {
+            let form = format!(
+                "<input type=\"hidden\" name=\"id\" value=\"{id}\"><input type=\"hidden\" name=\"action\" value=\"{action}\">"
+            );
+            assert_eq!(row.matches(&form).count(), 1, "{row}");
+        }
+        assert!(!row.contains("name=\"hash\""), "{row}");
+        assert!(row.contains(">confirm</button>"), "{row}");
+        assert!(row.contains(">discard</button>"), "{row}");
+    }
+    assert!(
+        !r.body.to_ascii_lowercase().contains("<script"),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn nothing_to_review_needs_proposals_links_and_relations_empty() {
+    // Relations only.
+    let mut store = acme_store();
+    for p in store.pending_proposals().unwrap() {
+        store.review(p.id, false).unwrap();
+    }
+    for l in store.pending_links().unwrap() {
+        let n: i64 = l.id[1..].parse().unwrap();
+        store.review_link(n, false).unwrap();
+    }
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let r = get(addr, "/ui/review", "localhost", None).await;
+    assert!(!r.body.contains("nothing to review"), "{}", r.body);
+    assert!(r.body.contains("01 inferred relations"), "{}", r.body);
+    assert!(!r.body.contains("description proposals"), "{}", r.body);
+    assert!(!r.body.contains("code links"), "{}", r.body);
+    // Nothing at all.
+    shared.lock().unwrap().review_relation(1, false).unwrap();
+    let r = get(addr, "/ui/review", "localhost", None).await;
+    assert!(r.body.contains("nothing to review"), "{}", r.body);
+    assert!(!r.body.contains("inferred relations"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn confirming_or_discarding_a_relation_does_what_the_cli_review_does() {
+    for (action, approve) in [("approve", true), ("reject", false)] {
+        let shared = store_with_relations();
+        let reference = store_with_relations();
+        reference
+            .lock()
+            .unwrap()
+            .review_relation(2, approve)
+            .unwrap();
+        let addr = serve_shared(shared.clone(), None).await;
+        let r = post_review(addr, &form(&[("id", "R2"), ("action", action)])).await;
+        assert_eq!(r.status, 303, "{action}");
+        assert_eq!(r.header("location"), Some("/ui/review"));
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        assert_security_headers(&r);
+        assert_eq!(
+            relations_state(&shared),
+            relations_state(&reference),
+            "{action}"
+        );
+        let (pending, shown) = relations_state(&shared);
+        assert_eq!(pending, ["R1"], "{action}");
+        let r2: Vec<_> = shown.iter().filter(|r| r.0 == "R2").collect();
+        if approve {
+            assert_eq!(r2[0].1, "confirmed");
+        } else {
+            assert!(r2.is_empty(), "discarded relations are not shown");
+        }
+        // A lower-case id is the same relation.
+        let r = post_review(addr, &form(&[("id", "r1"), ("action", action)])).await;
+        assert_eq!(r.status, 303, "{action}");
+        assert!(relations_state(&shared).0.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_relation_is_a_404_and_one_already_reviewed_a_409_with_the_queue() {
+    let shared = store_with_relations();
+    shared.lock().unwrap().review_relation(1, true).unwrap();
+    shared.lock().unwrap().review_relation(2, false).unwrap();
+    let addr = serve_shared(shared.clone(), None).await;
+    let state = relations_state(&shared);
+    let r = post_review(addr, &form(&[("id", "R999"), ("action", "approve")])).await;
+    assert_eq!(r.status, 404);
+    assert_security_headers(&r);
+    assert!(r.body.contains("<nav"), "{}", r.body);
+    assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+    assert!(r.body.contains("no relation with id R999"), "{}", r.body);
+    assert_eq!(relations_state(&shared), state);
+    for (id, was) in [("R1", "confirmed"), ("R2", "discarded")] {
+        for action in ["approve", "reject"] {
+            let r = post_review(addr, &form(&[("id", id), ("action", action)])).await;
+            assert_eq!(r.status, 409, "{id} {action}");
+            assert_security_headers(&r);
+            assert!(r.body.contains("<nav"), "{}", r.body);
+            assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+            assert!(
+                r.body.contains(&format!("relation {id} is already {was}")),
+                "{}",
+                r.body
+            );
+            assert_eq!(relations_state(&shared), state);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_relation_write_with_a_foreign_origin_is_refused_and_changes_nothing() {
+    let shared = store_with_relations();
+    let before = relations_state(&shared);
+    let addr = serve_shared(shared.clone(), None).await;
+    let body = form(&[("id", "R1"), ("action", "approve")]);
+    for origin in [None, Some("http://evil.example"), Some("null")] {
+        let r = send(addr, "POST", "/ui/review", origin, None, &body).await;
+        assert_eq!(r.status, 403, "{origin:?}");
+        assert_eq!(relations_state(&shared), before);
+        assert_eq!(before.0, ["R1", "R2"]);
     }
 }

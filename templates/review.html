@@ -5,7 +5,7 @@
 {% if let Some(message) = error %}
     <p class="error" role="alert">{{ message }}</p>
 {% endif %}
-{% if rows.is_empty() && links.is_empty() %}
+{% if rows.is_empty() && links.is_empty() && relations.is_empty() %}
     <p class="dim">nothing to review</p>
 {% endif %}
 {% if !rows.is_empty() %}
@@ -53,6 +53,29 @@ proposal evidence:{% for line in p.evidence %}
           <td>
             <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ l.id }}"><input type="hidden" name="action" value="approve"><input type="hidden" name="hash" value="{{ l.hash }}"><button type="submit">confirm</button></form>
             <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ l.id }}"><input type="hidden" name="action" value="reject"><input type="hidden" name="hash" value="{{ l.hash }}"><button type="submit">discard</button></form>
+          </td>
+        </tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% if !relations.is_empty() %}
+    <table>
+      <caption>{{ "{:02}"|format(relations.len()) }} inferred relations</caption>
+      <thead><tr><th>id</th><th>source</th><th>from</th><th>to</th><th>author</th><th>evidence</th><th></th></tr></thead>
+      <tbody>
+{% for r in relations %}
+        <tr>
+          <td>{{ r.id }}</td>
+          <td>{{ r.source }}</td>
+          <td class="ref">{% if let Some(href) = r.from_href %}<a href="{{ href }}">{{ r.from }}</a>{% else %}{{ r.from }}{% endif %}</td>
+          <td class="ref">{% if let Some(href) = r.to_href %}<a href="{{ href }}">{{ r.to }}</a>{% else %}{{ r.to }}{% endif %}</td>
+          <td>{{ r.author }}</td>
+          <td class="text">{{ r.evidence_path }}
+{{ r.evidence_node }}</td>
+          <td>
+            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="action" value="approve"><button type="submit">confirm</button></form>
+            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ r.id }}"><input type="hidden" name="action" value="reject"><button type="submit">discard</button></form>
           </td>
         </tr>
 {% endfor %}
