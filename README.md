@@ -20,14 +20,14 @@ Agents that write SQL or answer data questions fail on the same things people do
 
 | Platform | Archive |
 |----------|---------|
-| Linux x86_64 (static, musl) | `schemacard-v0.3.0-x86_64-unknown-linux-musl.tar.gz` |
-| Linux arm64 (static, musl) | `schemacard-v0.3.0-aarch64-unknown-linux-musl.tar.gz` |
-| macOS Apple silicon | `schemacard-v0.3.0-aarch64-apple-darwin.tar.gz` |
-| macOS Intel | `schemacard-v0.3.0-x86_64-apple-darwin.tar.gz` |
-| Windows x86_64 | `schemacard-v0.3.0-x86_64-pc-windows-msvc.zip` |
+| Linux x86_64 (static, musl) | `schemacard-v0.4.0-x86_64-unknown-linux-musl.tar.gz` |
+| Linux arm64 (static, musl) | `schemacard-v0.4.0-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Apple silicon | `schemacard-v0.4.0-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `schemacard-v0.4.0-x86_64-apple-darwin.tar.gz` |
+| Windows x86_64 | `schemacard-v0.4.0-x86_64-pc-windows-msvc.zip` |
 
 ```sh
-v=v0.3.0 t=x86_64-unknown-linux-musl
+v=v0.4.0 t=x86_64-unknown-linux-musl
 curl -fsSLO "https://github.com/labdrian-ai/schemacard/releases/download/$v/schemacard-$v-$t.tar.gz"
 curl -fsSLO "https://github.com/labdrian-ai/schemacard/releases/download/$v/SHA256SUMS"
 sha256sum --ignore-missing -c SHA256SUMS          # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
@@ -565,7 +565,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - v0.1: PostgreSQL and SQLite drivers, catalog and full-text search, glossary, notes, sample queries, review of proposals, MCP over stdio and HTTP.
 - v0.2: TLS for PostgreSQL connections; prebuilt binaries, a container image and a Homebrew tap; the acme shop demo. See [CHANGELOG.md](CHANGELOG.md).
 - v0.3: code repositories (GitHub, Bitbucket Cloud, Git over HTTPS), code study over MCP, evidence-backed links between code and tables, read-only pull requests, issues and CI runs, docs folders, dbt import (descriptions and relations), and S3-compatible storage (Parquet and CSV files as tables).
-- Unreleased: MySQL and MariaDB sources; DuckDB files (cargo feature `duckdb`); BigQuery projects; Snowflake accounts.
+- v0.4: MySQL and MariaDB sources; DuckDB files (cargo feature `duckdb`); BigQuery projects; Snowflake accounts; a web GUI at `/ui` for the person who keeps the catalog.
 - Next: more drivers behind the `Driver` trait, column statistics and sample values (opt-in), import and export of the documentation, scheduled sync.
 
 ## Development
