@@ -1124,20 +1124,61 @@ impl Store {
         author: &str,
         links: &[i64],
     ) -> Result<i64> {
+        Ok(self
+            .glossary_save(term, definition, author, links, true)?
+            .expect("an upsert always yields an id"))
+    }
+
+    /// Adds a glossary term and links it, never overwriting: a term that
+    /// already exists (ignoring case) is left untouched, nothing is written
+    /// and the answer is `None`. The check and the insert are one statement
+    /// in one transaction, so a term added in between is never replaced.
+    pub fn glossary_add(
+        &mut self,
+        term: &str,
+        definition: &str,
+        author: &str,
+        links: &[i64],
+    ) -> Result<Option<i64>> {
+        self.glossary_save(term, definition, author, links, false)
+    }
+
+    /// The insert, links and reindex that `glossary_upsert` and
+    /// `glossary_add` share; `overwrite` says what an existing term does.
+    fn glossary_save(
+        &mut self,
+        term: &str,
+        definition: &str,
+        author: &str,
+        links: &[i64],
+        overwrite: bool,
+    ) -> Result<Option<i64>> {
         let term = non_empty(term, "term")?;
         let definition = non_empty(definition, "definition")?;
         let author = non_empty(author, "author")?;
         let now = self.now()?;
+        let on_conflict = if overwrite {
+            "DO UPDATE SET definition = excluded.definition,
+                 author = excluded.author, updated_at = excluded.updated_at"
+        } else {
+            "DO NOTHING"
+        };
         let tx = self.conn.transaction()?;
-        let id: i64 = tx.query_row(
-            "INSERT INTO glossary (term, definition, author, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)
-             ON CONFLICT (term) DO UPDATE SET definition = excluded.definition,
-                 author = excluded.author, updated_at = excluded.updated_at
-             RETURNING id",
-            params![term, definition, author, now],
-            |r| r.get(0),
-        )?;
+        let id: Option<i64> = tx
+            .query_row(
+                &format!(
+                    "INSERT INTO glossary (term, definition, author, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?4)
+                     ON CONFLICT (term) {on_conflict}
+                     RETURNING id"
+                ),
+                params![term, definition, author, now],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else {
+            return Ok(None);
+        };
         for object_id in links {
             tx.execute(
                 "INSERT OR IGNORE INTO glossary_links (term_id, object_id) VALUES (?1, ?2)",
@@ -1147,7 +1188,7 @@ impl Store {
         }
         reindex_term(&tx, id)?;
         tx.commit()?;
-        Ok(id)
+        Ok(Some(id))
     }
 
     /// Looks a term up: exact matches (ignoring case) first, then fuzzy ones
@@ -2637,6 +2678,51 @@ mod tests {
             "Banana"
         );
         assert!(store.glossary_term("ban").unwrap().is_none());
+    }
+
+    #[test]
+    fn glossary_add_refuses_an_existing_term_ignoring_case_and_writes_nothing() {
+        let (mut store, _) = store_with_shop();
+        let orders = store.resolve(None, "orders").unwrap();
+        let total = store.resolve(None, "orders.total_cents").unwrap();
+        let id = store
+            .glossary_add("GMV", "Gross value", "ada", &[orders.id])
+            .unwrap()
+            .expect("a new term is added");
+        let before = store.glossary_term("GMV").unwrap().unwrap();
+        assert_eq!(before.id, id);
+        assert!(
+            store
+                .glossary_add("gmv", "Other", "bob", &[total.id])
+                .unwrap()
+                .is_none()
+        );
+        let after = store.glossary_term("GMV").unwrap().unwrap();
+        assert_eq!(
+            (
+                after.term.as_str(),
+                after.definition.as_str(),
+                after.author.as_str()
+            ),
+            ("GMV", "Gross value", "ada")
+        );
+        assert_eq!(after.updated_at, before.updated_at);
+        assert_eq!(store.glossary_terms().unwrap().len(), 1);
+        let linked = store.glossary_linked(id).unwrap();
+        assert_eq!(linked.len(), 1);
+        assert_eq!(linked[0].id, orders.id);
+        // Blank input is still refused, and a new term matches the upsert.
+        assert!(store.glossary_add(" ", "d", "ada", &[]).is_err());
+        assert!(store.glossary_add("t", " ", "ada", &[]).is_err());
+        let other = store
+            .glossary_add(" Churn ", " Lost customers ", "ada", &[])
+            .unwrap()
+            .unwrap();
+        let t = store.glossary_term("churn").unwrap().unwrap();
+        assert_eq!(
+            (t.id, t.term.as_str(), t.definition.as_str()),
+            (other, "Churn", "Lost customers")
+        );
     }
 
     #[test]

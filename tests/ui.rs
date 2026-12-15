@@ -3727,3 +3727,230 @@ async fn the_glossary_pages_need_a_session_when_there_is_a_token() {
     let r = get_with_cookie(addr, "/ui/glossary/term?term=order", &cookie).await;
     assert_eq!(r.status, 200);
 }
+
+// ----- add a glossary term (U5b) -----
+
+async fn post_term(addr: std::net::SocketAddr, fields: &[(&str, &str)]) -> Reply {
+    send(
+        addr,
+        "POST",
+        "/ui/glossary/add",
+        Some(ORIGIN),
+        None,
+        &form(fields),
+    )
+    .await
+}
+
+/// A term as stored: (term, definition, author, linked references).
+fn term_of(store: &Arc<Mutex<Store>>, term: &str) -> Option<(String, String, String, Vec<String>)> {
+    let store = store.lock().unwrap();
+    let t = store.glossary_term(term).unwrap()?;
+    let linked = store
+        .glossary_linked(t.id)
+        .unwrap()
+        .iter()
+        .map(|o| o.reference())
+        .collect();
+    Some((t.term, t.definition, t.author, linked))
+}
+
+#[tokio::test]
+async fn the_add_term_page_is_a_form_and_the_glossary_links_to_it() {
+    let addr = serve_store(acme_store(), None).await;
+    let r = get(addr, "/ui/glossary", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("href=\"/ui/glossary/add\""), "{}", r.body);
+    let r = get(addr, "/ui/glossary/add", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    assert_security_headers(&r);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert!(r.body.contains("<nav"));
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    assert!(main.contains("method=\"post\""), "{main}");
+    assert!(main.contains("action=\"/ui/glossary/add\""), "{main}");
+    for name in ["term", "definition", "links"] {
+        assert!(main.contains(&format!("name=\"{name}\"")), "{name}: {main}");
+    }
+}
+
+#[tokio::test]
+async fn a_valid_term_is_stored_as_glossary_add_stores_it_and_redirects_to_its_page() {
+    let shared = Arc::new(Mutex::new(acme_store()));
+    let addr = serve_shared(shared.clone(), None).await;
+    let r = post_term(
+        addr,
+        &[
+            ("term", "  Net Sales "),
+            ("definition", "Revenue after refunds."),
+            ("links", "acme:orders\r\n\r\n  acme:customers  \r\n"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert_eq!(
+        r.header("location"),
+        Some("/ui/glossary/term?term=Net+Sales")
+    );
+    // What the CLI path stores for the same input.
+    let mut cli = acme_store();
+    let ids: Vec<i64> = ["acme:orders", "acme:customers"]
+        .iter()
+        .map(|l| cli.resolve(None, l).unwrap().id)
+        .collect();
+    cli.glossary_upsert(
+        "  Net Sales ",
+        "Revenue after refunds.",
+        &annotate_author(),
+        &ids,
+    )
+    .unwrap();
+    let cli = Arc::new(Mutex::new(cli));
+    let got = term_of(&shared, "net sales").expect("stored");
+    assert_eq!(got, term_of(&cli, "net sales").unwrap());
+    assert_eq!(got.0, "Net Sales");
+    assert_eq!(got.3.len(), 2);
+    let page = get(addr, "/ui/glossary/term?term=Net+Sales", "localhost", None).await;
+    assert_eq!(page.status, 200);
+}
+
+#[tokio::test]
+async fn a_term_that_exists_in_another_case_is_a_409_and_nothing_is_overwritten() {
+    let mut store = acme_store();
+    let orders = store.resolve(None, "acme:orders").unwrap().id;
+    store
+        .glossary_upsert("GMV", "Gross value.", "ada", &[orders])
+        .unwrap();
+    let shared = Arc::new(Mutex::new(store));
+    let addr = serve_shared(shared.clone(), None).await;
+    let before = term_of(&shared, "GMV").unwrap();
+    let r = post_term(
+        addr,
+        &[
+            ("term", "gmv"),
+            ("definition", "Typed over."),
+            ("links", "acme:customers"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, 409);
+    assert!(r.body.contains("<nav"));
+    assert!(
+        r.body.contains("href=\"/ui/glossary/term?term=GMV\""),
+        "{}",
+        r.body
+    );
+    assert!(r.body.contains("Typed over."), "{}", r.body);
+    assert_eq!(term_of(&shared, "GMV").unwrap(), before);
+    assert_eq!(before.2, "ada");
+}
+
+#[tokio::test]
+async fn an_unresolvable_link_is_a_400_with_the_typed_text_kept_and_nothing_written() {
+    let shared = Arc::new(Mutex::new(acme_store()));
+    let addr = serve_shared(shared.clone(), None).await;
+    let r = post_term(
+        addr,
+        &[
+            ("term", "Churn"),
+            ("definition", "Lost customers."),
+            ("links", "acme:orders\nacme:nowhere"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    assert!(r.body.contains("<nav"));
+    assert!(r.body.contains("value=\"Churn\""), "{}", r.body);
+    assert!(r.body.contains("Lost customers."), "{}", r.body);
+    assert!(r.body.contains("acme:nowhere"), "{}", r.body);
+    assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+    assert!(term_of(&shared, "Churn").is_none());
+}
+
+#[tokio::test]
+async fn a_blank_term_or_definition_is_a_400_and_nothing_is_written() {
+    let shared = Arc::new(Mutex::new(acme_store()));
+    let addr = serve_shared(shared.clone(), None).await;
+    let before = shared.lock().unwrap().glossary_terms().unwrap().len();
+    for (term, definition) in [
+        ("", "Def."),
+        ("   ", "Def."),
+        ("Churn", ""),
+        ("Churn", " \r\n "),
+    ] {
+        let r = post_term(addr, &[("term", term), ("definition", definition)]).await;
+        assert_eq!(r.status, 400, "{term:?} {definition:?}");
+        assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+    }
+    let r = post_term(addr, &[]).await;
+    assert_eq!(r.status, 400);
+    assert_eq!(
+        shared.lock().unwrap().glossary_terms().unwrap().len(),
+        before
+    );
+}
+
+#[tokio::test]
+async fn typed_text_on_the_add_term_error_page_is_escaped() {
+    let addr = serve_store(acme_store(), None).await;
+    let r = post_term(
+        addr,
+        &[
+            ("term", "<script>t</script>"),
+            ("definition", ""),
+            ("links", "<script>l</script>"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    assert!(!r.body.contains("<script>t"), "{}", r.body);
+    assert!(!r.body.contains("<script>l"), "{}", r.body);
+    assert!(r.body.contains("&#60;script&#62;t"), "{}", r.body);
+    assert!(r.body.contains("&#60;script&#62;l"), "{}", r.body);
+    let r = post_term(
+        addr,
+        &[
+            ("term", "x"),
+            ("definition", "<script>d</script>"),
+            ("links", "<b>"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    assert!(!r.body.contains("<script>d"), "{}", r.body);
+    assert!(r.body.contains("&#60;script&#62;d"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn an_add_term_write_needs_an_allowed_origin_and_a_session() {
+    let shared = Arc::new(Mutex::new(acme_store()));
+    let addr = serve_shared(shared.clone(), None).await;
+    let body = form(&[("term", "Churn"), ("definition", "Lost customers.")]);
+    for origin in [None, Some("http://evil.example"), Some("null")] {
+        let r = send(addr, "POST", "/ui/glossary/add", origin, None, &body).await;
+        assert_eq!(r.status, 403, "{origin:?}");
+        assert_security_headers(&r);
+        assert!(term_of(&shared, "Churn").is_none());
+    }
+
+    let shared = Arc::new(Mutex::new(acme_store()));
+    let addr = serve_shared(shared.clone(), Some(TOKEN)).await;
+    let r = send(addr, "POST", "/ui/glossary/add", Some(ORIGIN), None, &body).await;
+    assert_eq!(r.status, 401);
+    let r = get(addr, "/ui/glossary/add", "localhost", None).await;
+    assert_eq!(r.status, 303);
+    assert_eq!(r.header("location"), Some("/ui/login"));
+    assert!(term_of(&shared, "Churn").is_none());
+    let pair = login(addr).await;
+    let r = send(
+        addr,
+        "POST",
+        "/ui/glossary/add",
+        Some(ORIGIN),
+        Some(&pair),
+        &body,
+    )
+    .await;
+    assert_eq!(r.status, 303);
+    assert!(term_of(&shared, "Churn").is_some());
+}

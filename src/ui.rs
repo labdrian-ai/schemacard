@@ -466,6 +466,10 @@ pub(crate) fn router(
         .route("/ui/review", get(review_page).post(review))
         .route("/ui/search", get(search))
         .route("/ui/glossary", get(glossary_page))
+        .route(
+            "/ui/glossary/add",
+            get(glossary_add_page).post(glossary_add),
+        )
         .route("/ui/glossary/term", get(glossary_term_page))
         .route("/ui/style.css", get(style))
         .route("/ui/login", get(login_page).post(login))
@@ -638,6 +642,8 @@ enum Page {
     Glossary(Box<GlossaryPage>),
     /// One glossary term.
     Term(Box<TermPage>),
+    /// The add-term form: empty, a 400 with an error, or a 409 when the term exists.
+    GlossaryAdd(Box<GlossaryAddPage>),
     /// A 303 to a path of the GUI.
     Redirect(String),
 }
@@ -659,6 +665,9 @@ impl Page {
             Page::Review(p) => html(p.status, &*p),
             Page::Glossary(p) => html(StatusCode::OK, &*p),
             Page::Term(p) => html(StatusCode::OK, &*p),
+            Page::GlossaryAdd(p) if p.existing.is_some() => html(StatusCode::CONFLICT, &*p),
+            Page::GlossaryAdd(p) if p.error.is_some() => html(StatusCode::BAD_REQUEST, &*p),
+            Page::GlossaryAdd(p) => html(StatusCode::OK, &*p),
             Page::Redirect(to) => see_other(&to),
         }
     }
@@ -855,6 +864,81 @@ async fn glossary_page(State(gui): State<Gui>) -> Response {
             nav: build_nav(store, gui.token.is_some(), None)?,
             terms,
         })))
+    })
+}
+
+/// The add-term form: empty, or with what was typed and why it failed.
+#[derive(Template)]
+#[template(path = "glossary_add.html")]
+struct GlossaryAddPage {
+    nav: Nav,
+    term: String,
+    definition: String,
+    /// One object reference per line, as typed.
+    links: String,
+    error: Option<String>,
+    /// The page of the term that already exists (a 409).
+    existing: Option<String>,
+}
+
+async fn glossary_add_page(State(gui): State<Gui>) -> Response {
+    gui.read(|store| {
+        Ok(Page::GlossaryAdd(Box::new(GlossaryAddPage {
+            nav: build_nav(store, gui.token.is_some(), None)?,
+            term: String::new(),
+            definition: String::new(),
+            links: String::new(),
+            error: None,
+            existing: None,
+        })))
+    })
+}
+
+/// Adds a term as `glossary add` does, with its author, but never
+/// overwrites: every link is resolved first, then the store adds the term
+/// only when no term of that text exists, ignoring case (a 409 with a link to
+/// it otherwise). A blank field or a link that does not resolve is a 400.
+/// All three show the form again with the typed text and write nothing.
+async fn glossary_add(State(gui): State<Gui>, body: Bytes) -> Response {
+    let term = form_field(&body, "term").unwrap_or_default();
+    let definition = normalize_newlines(&form_field(&body, "definition").unwrap_or_default());
+    let links = normalize_newlines(&form_field(&body, "links").unwrap_or_default());
+    gui.write(|store| {
+        let form = |store: &Store, error: String, existing: Option<String>| {
+            Ok(Page::GlossaryAdd(Box::new(GlossaryAddPage {
+                nav: build_nav(store, gui.token.is_some(), None)?,
+                term: term.clone(),
+                definition: definition.clone(),
+                links: links.clone(),
+                error: Some(error),
+                existing,
+            })))
+        };
+        let mut ids = Vec::new();
+        for line in links.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            match store.resolve(None, line) {
+                Ok(o) => ids.push(o.id),
+                Err(e) if is_store_error(&e) => return Err(e),
+                Err(e) => return form(store, e.to_string(), None),
+            }
+        }
+        let author = crate::cli::author_or_user(None);
+        match store.glossary_add(&term, &definition, &author, &ids) {
+            Ok(Some(_)) => Ok(Page::Redirect(term_href(term.trim()))),
+            Ok(None) => {
+                let href = match store.glossary_term(term.trim())? {
+                    Some(t) => term_href(&t.term),
+                    None => term_href(term.trim()),
+                };
+                form(
+                    store,
+                    format!("a term {:?} already exists", term.trim()),
+                    Some(href),
+                )
+            }
+            Err(e) if is_store_error(&e) => Err(e),
+            Err(e) => form(store, e.to_string(), None),
+        }
     })
 }
 

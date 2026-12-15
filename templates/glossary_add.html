@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}add glossary term - schemacard{% endblock %}
+{% block main %}
+    <form method="post" action="/ui/glossary/add">
+      <table>
+        <caption>add glossary term</caption>
+        <tbody>
+{% if let Some(message) = error %}
+          <tr><td class="error" role="alert">{{ message }}{% if let Some(href) = existing %} <a href="{{ href }}">see the existing term</a>{% endif %}</td></tr>
+{% endif %}
+          <tr><td><input type="text" name="term" value="{{ term }}" aria-label="term"></td></tr>
+          <tr><td><textarea name="definition" rows="6" aria-label="definition">{{ definition }}</textarea></td></tr>
+          <tr><td><textarea name="links" rows="4" aria-label="links, one object per line">{{ links }}</textarea></td></tr>
+          <tr><td><button type="submit">add term</button> <a href="/ui/glossary">back to the glossary</a></td></tr>
+        </tbody>
+      </table>
+    </form>
+{% endblock %}

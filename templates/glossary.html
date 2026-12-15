@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}glossary - schemacard{% endblock %}
 {% block main %}
+    <p><a href="/ui/glossary/add">add term</a></p>
     <table>
       <caption>{{ "{:02}"|format(terms.len()) }} terms</caption>
 {% if terms.is_empty() %}
