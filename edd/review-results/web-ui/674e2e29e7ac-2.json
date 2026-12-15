@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "5fcad7a8d15c0337d064f43b2cdea326f32fdc81",
+    "head": "674e2e29e7ac1640d7d085f537f9af065d90f343",
+    "diff_sha256": "b8e8356ab2414d7e3e1e90f85b4218ae44404f6ee33331236dd0979c4f5eadb0",
+    "paths": [
+      "src/store.rs",
+      "src/store/links.rs",
+      "src/ui.rs",
+      "templates/review.html",
+      "tests/ui.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "5fcad7a8d15c0337d064f43b2cdea326f32fdc81",
+      "head": "674e2e29e7ac1640d7d085f537f9af065d90f343",
+      "diff_sha256": "b8e8356ab2414d7e3e1e90f85b4218ae44404f6ee33331236dd0979c4f5eadb0"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/store.rs",
+        "src/store/links.rs",
+        "src/ui.rs",
+        "templates/review.html",
+        "tests/ui.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/022495153870/scratchpad/fix-674e2e2.diff (the path the caller gave).",
+      "Read decisions web-ui-34, -35 and -36 in /home/labdrian/schemacard-worktrees/review-674e2e29e7ac/docs/playbook/works/web-ui/decisions.md. The change matches web-ui-36: the forms post a lowercase hex SHA-256, the store compares it byte for byte with the hash of the current text inside the same IMMEDIATE transaction, the CRLF normalization (unix_breaks) is gone, and a missing or wrong hash returns Ok(false), which gives a 409.",
+      "Read /home/labdrian/schemacard-worktrees/review-674e2e29e7ac/src/store/links.rs:473-560. On a stale hash, the early return drops the transaction before any write, so it rolls back. The shown-text selection (the proposal of a confirmed link, else the body) did not change.",
+      "Read /home/labdrian/schemacard-worktrees/review-674e2e29e7ac/src/s3/sigv4.rs:144-151. hex() writes lowercase {b:02x}. sha2 0.11 is an unconditional dependency in Cargo.toml:62, and lib.rs declares `pub mod s3` with no feature gate.",
+      "Grep found one production caller of review_link_if_current, src/ui.rs:1299, and it passes the posted `hash` field. No template or src code still posts or reads a `text` field for link reviews. The other remaining `text` fields belong to the describe and note forms and are unrelated.",
+      "src/ui.rs link_rows hashes pending_proposal.unwrap_or(explanation). pending_proposal is set only for confirmed links (LinkView doc, links.rs:130-132), which matches the store's choice of shown text.",
+      "Tests: links.rs covers stale hashes (the raw text, an empty string, None, the old hash), the hash of a text that differs by any byte (CRLF/LF/CR, NUL vs U+FFFD, whitespace, case), and a known-answer test for SHA-256 of 'abc'. tests/ui.rs covers the rendered hidden hash field, a NUL+CRLF+quote text confirmed through its hash, and a 409 for a stale hash, an empty hash, the raw text posted as the hash, and a missing hash. No decided behaviour is left with no test.",
+      "Risk lens (1 data/irreversible, 2 security): the hash is a public digest of text already on the page, not a secret, so a non-constant-time comparison has no security effect. A wrong or missing hash cannot cause a write. Pages loaded before the change post no hash and get a 409, which web-ui-36 decides.",
+      "Nothing was run (reviewer is read-only): cargo fmt, clippy and test are not run."
+    ]
+  }
+}
