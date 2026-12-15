@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "e3028e0a7bbc06b4073f0bcbb30bbc54932f6d48",
+    "head": "bf72d3655b235c2ca7ff0e835127d5ab0e638616",
+    "diff_sha256": "a87819b03d7507a83a6f6e21f3b7732364b70bc3a9ae45273020fe3dad76ed3e",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/web-ui/decisions.md",
+      "docs/playbook/works/web-ui/spec.md",
+      "src/store.rs"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "export PATH=$HOME/.cargo/bin:$PATH; git diff e3028e0 bf72d36 -- src",
+        "result": "pass",
+        "output": "HEAD is bf72d3655b235c2ca7ff0e835127d5ab0e638616 and the tree is clean. The diff touches only src/store.rs, in two hunks. The first removes the line '/// Proposals waiting for review, oldest first.' from above description_object_id. The second adds the same line directly above 'pub fn pending_proposals'. No line other than these doc comments changed."
+      },
+      {
+        "command": "export PATH=$HOME/.cargo/bin:$PATH; cargo fmt --check",
+        "result": "pass",
+        "output": "No output, exit 0."
+      },
+      {
+        "command": "export PATH=$HOME/.cargo/bin:$PATH; cargo clippy --all-targets -- -D warnings",
+        "result": "pass",
+        "output": "'Checking schemacard v0.3.0 (/home/labdrian/schemacard)' then 'Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.00s', exit 0."
+      },
+      {
+        "command": "export PATH=$HOME/.cargo/bin:$PATH; cargo test 2>&1 | rg \"^test result|FAILED|panicked|^error\"",
+        "result": "pass",
+        "output": "10 test result lines, all ok with 0 failed: 264, 0, 11, 3, 8, 6, 13, 2, 81 and 0 passed (388 total). cargo exit 0. SCHEMACARD_TEST_PG_DSN was not set, so the Postgres tests were not part of this run."
+      }
+    ]
+  }
+}
