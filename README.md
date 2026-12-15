@@ -117,7 +117,7 @@ SCHEMACARD_HTTP_TOKEN=change-me schemacard serve --http :8080   # endpoint: http
 claude mcp add --transport http schemacard http://127.0.0.1:8080/mcp --header "Authorization: Bearer change-me"
 ```
 
-In Cursor, use `"url": "http://127.0.0.1:8080/mcp"` and `"headers": { "Authorization": "Bearer change-me" }` instead of `command` and `args`.
+In Cursor, use `"url": "http://127.0.0.1:8080/mcp"` and `"headers": { "Authorization": "Bearer change-me" }` instead of `command` and `args`. The same server also has a browser GUI at `http://127.0.0.1:8080/ui` ([Web GUI](#web-gui)).
 
 A PostgreSQL source is added the same way; pass its connection string on stdin so it stays out of shell history:
 
@@ -454,6 +454,29 @@ schemacard serve --http :8080 --token-file ~/.config/schemacard/http-token
 
 `:8080` binds loopback. To serve other hosts, bind an address such as `0.0.0.0:8080` with a token (without one the server refuses to start unless you pass `--insecure-no-auth`), pass each name clients use with `--allowed-host` (the Host header is checked against DNS rebinding; by default only `localhost`, `127.0.0.1` and `::1` are accepted), and put TLS in front with a reverse proxy. The token is never taken as a command-line value, so it stays out of the process list; a token that is set but blank is an error.
 
+## Web GUI
+
+`schemacard serve --http` also serves a browser GUI at `/ui`, beside `/mcp`, for one person who keeps the catalog (the owner or a data steward). It shows the same store the CLI and the agents use, with a terminal-like look (monospace, dark by default, light under `prefers-color-scheme: light`); see [`docs/playbook/design.md`](docs/playbook/design.md).
+
+**Open it.** Browse to `http://127.0.0.1:8080/ui`. With a token, `/ui` shows a login form: type the same token `serve` uses, and the GUI answers with a session cookie (`HttpOnly`, `SameSite=Strict`, no `Secure` flag since `serve` speaks plain HTTP; off loopback, put a TLS proxy in front). The `Authorization: Bearer` header does not open `/ui`; it stays for `/mcp`. A logout button ends the session. With no token (loopback), `/ui` opens directly, as `/mcp` does.
+
+**What you can do.**
+
+- Browse the sources, schemas and tables in the left column, and read a table: columns, types, keys, foreign keys, code links, notes, properties and pending proposals.
+- Search from the top field: up to 50 hits, the matched words marked.
+- Edit a table's or a column's description, and add a note to either. A description is saved as `annotate` saves it, and a note as `note` does, by the `$USER` of the `serve` process, else "human".
+- Review what agents proposed at `/ui/review`: description proposals (approve or reject), code links `L<id>` (confirm or discard) and inferred relations `R<id>` (confirm or discard), as `schemacard review` does.
+- Read the glossary at `/ui/glossary`, open a term, and add one at `/ui/glossary/add` (term, definition and links, one object per line). A term that already exists is refused; changing a definition stays in `schemacard glossary add`.
+
+**What it never does.** It takes no secret: adding or removing sources and repositories, credentials and syncs stay in the CLI. It runs no SQL against a source and shows no connection string. It has no JavaScript: every page is a full page load and every action a plain HTML form.
+
+**Safety.**
+
+- Every `/ui` request checks its `Host` header against the same allowed hosts as `/mcp`.
+- Every write checks its `Origin` header against those hosts and is refused (403) when it is missing or not allowed.
+- Responses carry a Content-Security-Policy with no `script-src` (`default-src 'none'`), so no script can run, plus `nosniff`, `no-referrer` and `X-Frame-Options: DENY`. Catalog text is escaped.
+- A write acts only on what the page showed: a description, a code link or a relation that changed since the page was drawn is a 409 and nothing is written.
+
 ## MCP tools
 
 | Tool | What it does |
@@ -511,6 +534,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - `dbt import --repo` clones, then reads the clone without holding it: a refresh by another process at that moment can make the read fail or read a newer commit than the one printed.
 - A `ref('package', 'model')` target is matched by model name; two packages with a model of the same name are not told apart.
 - Of two relations over the same columns (or one repeating a foreign key), join paths follow the foreign key or the older relation, with its review state; the copy still waits in `review list`, where reviewing it changes no path. `review` takes any `R<id>`, also one whose columns were dropped and that no listing shows.
+- Web GUI: GUI sessions are kept in memory, have no idle timeout and end on logout or when `serve` restarts. The GUI has no page for a database, so a note on a whole source stays in the CLI. A glossary term is added in the GUI but never overwritten there. On the review page, a 404 or 409 is chosen by reading the object again after a failed review, so another process writing the store in between can give a status that contradicts the message (nothing stored is affected). Two relations whose schema, table and column names differ only where a dot falls can hash alike in a stale review form, which matters only if the relation's id was reused, its source re-added under the same name, and author and evidence are the same too. The glossary links box trims each line and skips blank ones, where `glossary add --link` refuses a blank one.
 
 ## Security model
 
@@ -529,6 +553,7 @@ Agents write catalog metadata only, and what they write is attributed as `agent:
 - **Read-only Snowflake.** Only one plain `SELECT`, `SHOW` or `DESCRIBE` statement per request passes the client's guard, with `MULTI_STATEMENT_COUNT` 1; the role you give is the real boundary, since the SQL API has no read-only session ([Snowflake](#snowflake)).
 - **Read-only storage.** The S3 client has GET requests only (listing and byte ranges), follows no redirect and uses no proxy; grant it `s3:ListBucket` and `s3:GetObject` and nothing else ([S3](#s3-and-compatible-storage)).
 - **HTTP.** Loopback by default, Host header allow-list, bearer token required off loopback. There is no TLS in the server itself.
+- **Web GUI.** With a token, `/ui` opens only with the session cookie of its login form (random id kept in memory, `HttpOnly`, `SameSite=Strict`); a write needs an allowed `Origin`; no script can run under its Content-Security-Policy; no form takes a secret ([Web GUI](#web-gui)).
 - **Store file.** Created `0600`. It holds structure and documentation, not data rows.
 
 ## How sync works
