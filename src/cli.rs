@@ -225,13 +225,13 @@ enum DbtCommand {
 }
 
 /// A review id: `12` or `#12` for a description proposal, `L3` for a link.
-enum ReviewId {
+pub(crate) enum ReviewId {
     Description(i64),
     Link(i64),
     Relation(i64),
 }
 
-fn review_id(text: &str) -> Result<ReviewId> {
+pub(crate) fn review_id(text: &str) -> Result<ReviewId> {
     let text = text.trim();
     let (kind, number): (fn(i64) -> ReviewId, &str) =
         if let Some(rest) = text.strip_prefix(['L', 'l']) {

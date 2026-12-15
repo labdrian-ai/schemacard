@@ -524,6 +524,18 @@ impl Store {
         Ok(())
     }
 
+    /// The object a link (any status) is about, none for an unknown id.
+    pub fn link_object_id(&self, link_id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT object_id FROM code_links WHERE id = ?1",
+                [link_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Links waiting for review: inferred ones, and confirmed ones with a
     /// proposal, oldest first.
     pub fn pending_links(&self) -> Result<Vec<LinkView>> {
@@ -634,6 +646,26 @@ mod tests {
             .to_string();
         assert!(err.contains("evidence is required"), "{err}");
         assert!(store.pending_links().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_link_names_its_object_whatever_its_status() {
+        let (mut store, table, repo) = store_with_table();
+        assert_eq!(store.link_object_id(1).unwrap(), None);
+        let (id, _) = store
+            .link_code(
+                table,
+                repo,
+                "models/orders.sql",
+                "builds orders",
+                "agent:x",
+                &[code(1)],
+            )
+            .unwrap();
+        assert_eq!(store.link_object_id(id).unwrap(), Some(table));
+        store.review_link(id, false).unwrap();
+        assert_eq!(store.link_object_id(id).unwrap(), Some(table));
+        assert_eq!(store.link_object_id(id + 1).unwrap(), None);
     }
 
     #[test]

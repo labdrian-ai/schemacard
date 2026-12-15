@@ -2535,8 +2535,9 @@ async fn the_review_queue_lists_the_pending_proposals_oldest_first_escaped() {
         let hidden = format!("<input type=\"hidden\" name=\"id\" value=\"{id}\">");
         assert_eq!(main.matches(&hidden).count(), 2, "{main}");
     }
-    assert_eq!(main.matches("name=\"action\" value=\"approve\"").count(), 3);
-    assert_eq!(main.matches("name=\"action\" value=\"reject\"").count(), 3);
+    // The catalog's one pending link has its own two buttons, `L<n>` ids.
+    assert_eq!(main.matches("name=\"action\" value=\"approve\"").count(), 4);
+    assert_eq!(main.matches("name=\"action\" value=\"reject\"").count(), 4);
     assert!(main.contains("method=\"post\""), "{main}");
     assert!(main.contains("action=\"/ui/review\""), "{main}");
     assert!(
@@ -2689,4 +2690,262 @@ async fn a_store_error_on_the_review_routes_is_a_bare_500() {
     let r = post_review(addr, "id=1&action=approve").await;
     assert_eq!(r.status, 500);
     assert!(!r.body.contains("poison"), "{}", r.body);
+}
+
+// ----- review: code links (U4b) -----
+
+/// The acme shop with an inferred link on `orders` added to the confirmed
+/// link with a waiting proposal it already has: L1 is the confirmed one, L2
+/// the inferred one.
+fn store_with_links() -> Arc<Mutex<Store>> {
+    let mut store = acme_store();
+    let repo = store.require_repo("models").unwrap().id;
+    let orders = table_id(&store, "acme:orders");
+    let note = schemacard::store::NewEvidence::Note {
+        text: payload("inferredevidence"),
+    };
+    let (id, _) = store
+        .link_code(
+            orders,
+            repo,
+            "models/orders.sql",
+            &payload("inferred"),
+            "agent:q",
+            &[note],
+        )
+        .unwrap();
+    assert_eq!(id, 2);
+    Arc::new(Mutex::new(store))
+}
+
+type LinkState = (String, String, String, Option<String>, usize, usize);
+
+/// The links the table views show now (discarded ones are not shown):
+/// (id, status, text, proposal, evidence, proposal evidence).
+fn links_state(store: &Arc<Mutex<Store>>) -> Vec<LinkState> {
+    let store = store.lock().unwrap();
+    let mut all = Vec::new();
+    for table in ["acme:orders", &format!("acme:{SCRIPT}")] {
+        let table = store.resolve_table(None, table).unwrap();
+        for l in store.describe_table(&table).unwrap().code_links {
+            all.push((
+                l.id,
+                l.status,
+                l.explanation,
+                l.pending_proposal,
+                l.evidence.len(),
+                l.proposal_evidence.len(),
+            ));
+        }
+    }
+    all.sort();
+    all
+}
+
+fn pending_link_ids(store: &Arc<Mutex<Store>>) -> Vec<String> {
+    let store = store.lock().unwrap();
+    store
+        .pending_links()
+        .unwrap()
+        .into_iter()
+        .map(|l| l.id)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_review_queue_lists_the_pending_links_escaped_below_the_proposals() {
+    let shared = store_with_links();
+    let (orders, evil) = {
+        let s = shared.lock().unwrap();
+        (
+            table_id(&s, "acme:orders"),
+            table_id(&s, &format!("acme:{SCRIPT}")),
+        )
+    };
+    let addr = serve_shared(shared, None).await;
+    let r = get(addr, "/ui/review", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    assert!(!main.contains("nothing to review"), "{main}");
+    assert!(main.contains("02 description proposals"), "{main}");
+    assert!(main.contains("02 code links"), "{main}");
+    // The links come after the proposals, the oldest first.
+    let proposals = main.find("A pending text.").unwrap();
+    let confirmed = main.find(&evil_escaped("explanation")).unwrap();
+    let inferred = main.find(&evil_escaped("inferred")).unwrap();
+    assert!(proposals < confirmed && confirmed < inferred, "{main}");
+
+    let inferred_row = row_with(main, &evil_escaped("inferred"));
+    assert!(inferred_row.contains(">L2<"), "{inferred_row}");
+    assert!(
+        inferred_row.contains(&format!("href=\"/ui/table?id={orders}\"")),
+        "{inferred_row}"
+    );
+    assert!(inferred_row.contains("acme:main.orders"), "{inferred_row}");
+    assert!(
+        inferred_row.contains("models:models/orders.sql"),
+        "{inferred_row}"
+    );
+    assert!(inferred_row.contains(">inferred<"), "{inferred_row}");
+    assert!(inferred_row.contains("agent:q"), "{inferred_row}");
+    assert!(
+        inferred_row.contains(&format!("note: {}", evil_escaped("inferredevidence"))),
+        "{inferred_row}"
+    );
+
+    // A confirmed link with a waiting proposal: both texts, both evidences.
+    let confirmed_row = row_with(main, &evil_escaped("explanation"));
+    assert!(confirmed_row.contains(">L1<"), "{confirmed_row}");
+    assert!(
+        confirmed_row.contains(&format!("href=\"/ui/table?id={evil}\"")),
+        "{confirmed_row}"
+    );
+    assert!(
+        confirmed_row.contains(&evil_escaped("path")),
+        "{confirmed_row}"
+    );
+    assert!(confirmed_row.contains(">confirmed<"), "{confirmed_row}");
+    assert!(
+        confirmed_row.contains(&evil_escaped("linkproposal")),
+        "{confirmed_row}"
+    );
+    assert!(confirmed_row.contains("agent:y"), "{confirmed_row}");
+    assert!(confirmed_row.contains("note: a"), "{confirmed_row}");
+    assert!(confirmed_row.contains("note: b"), "{confirmed_row}");
+
+    // Confirm and discard post the `L<n>` id with the same action values.
+    for id in ["L1", "L2"] {
+        let hidden = format!("<input type=\"hidden\" name=\"id\" value=\"{id}\">");
+        assert_eq!(main.matches(&hidden).count(), 2, "{main}");
+    }
+    assert!(main.contains(">confirm</button>"), "{main}");
+    assert!(main.contains(">discard</button>"), "{main}");
+    assert!(
+        !r.body.to_ascii_lowercase().contains("<script"),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn nothing_to_review_needs_both_lists_empty() {
+    // Links only: no proposal is pending.
+    let mut store = acme_store();
+    for p in store.pending_proposals().unwrap() {
+        store.review(p.id, false).unwrap();
+    }
+    let addr = serve_store(store, None).await;
+    let r = get(addr, "/ui/review", "localhost", None).await;
+    assert!(!r.body.contains("nothing to review"), "{}", r.body);
+    assert!(r.body.contains("01 code links"), "{}", r.body);
+    assert!(!r.body.contains("description proposals"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn confirming_or_discarding_an_inferred_link_does_what_the_cli_review_does() {
+    for (action, approve) in [("approve", true), ("reject", false)] {
+        let shared = store_with_links();
+        let reference = store_with_links();
+        reference.lock().unwrap().review_link(2, approve).unwrap();
+        let addr = serve_shared(shared.clone(), None).await;
+        let r = post_review(addr, &form(&[("id", "L2"), ("action", action)])).await;
+        assert_eq!(r.status, 303, "{action}");
+        assert_eq!(r.header("location"), Some("/ui/review"));
+        assert_eq!(r.header("cache-control"), Some("no-store"));
+        assert_security_headers(&r);
+        assert_eq!(links_state(&shared), links_state(&reference), "{action}");
+        assert_eq!(pending_link_ids(&shared), ["L1"], "{action}");
+        let state = links_state(&shared);
+        let inferred: Vec<_> = state.iter().filter(|l| l.0 == "L2").collect();
+        if approve {
+            assert_eq!(inferred[0].1, "confirmed");
+        } else {
+            assert!(inferred.is_empty(), "discarded links are not listed");
+            let err = shared.lock().unwrap().review_link(2, true).unwrap_err();
+            assert!(err.to_string().contains("already discarded"), "{err}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn confirming_or_discarding_a_waiting_link_proposal_takes_or_rejects_it() {
+    for (action, approve) in [("approve", true), ("reject", false)] {
+        let shared = store_with_links();
+        let reference = store_with_links();
+        reference.lock().unwrap().review_link(1, approve).unwrap();
+        let addr = serve_shared(shared.clone(), None).await;
+        let r = post_review(addr, &form(&[("id", "L1"), ("action", action)])).await;
+        assert_eq!(r.status, 303, "{action}");
+        assert_eq!(links_state(&shared), links_state(&reference), "{action}");
+        assert_eq!(pending_link_ids(&shared), ["L2"], "{action}");
+        let state = links_state(&shared);
+        let link = state.iter().find(|l| l.0 == "L1").unwrap();
+        assert_eq!(link.1, "confirmed");
+        assert_eq!(link.3, None);
+        let expected = if approve {
+            "linkproposal"
+        } else {
+            "explanation"
+        };
+        assert_eq!(link.2, payload(expected), "{action}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_link_is_a_404_and_one_with_nothing_waiting_a_409_with_the_queue() {
+    let shared = store_with_links();
+    shared.lock().unwrap().review_link(1, false).unwrap();
+    shared.lock().unwrap().review_link(2, true).unwrap();
+    let addr = serve_shared(shared.clone(), None).await;
+    let state = links_state(&shared);
+    for id in ["L999", "l999", "L0", "L-1", "L", "Labc"] {
+        let r = post_review(addr, &form(&[("id", id), ("action", "approve")])).await;
+        assert_eq!(r.status, 404, "{id:?}");
+        assert_security_headers(&r);
+        assert!(r.body.contains("<nav"), "{id:?}");
+        assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+        assert_eq!(links_state(&shared), state);
+    }
+    let r = post_review(addr, &form(&[("id", "L999"), ("action", "approve")])).await;
+    assert!(r.body.contains("no link with id L999"), "{}", r.body);
+    // Confirmed, nothing waiting.
+    for id in ["L1", "L2"] {
+        for action in ["approve", "reject"] {
+            let r = post_review(addr, &form(&[("id", id), ("action", action)])).await;
+            assert_eq!(r.status, 409, "{id} {action}");
+            assert!(r.body.contains("<nav"), "{}", r.body);
+            assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+            assert!(r.body.contains("nothing waiting"), "{}", r.body);
+            assert_eq!(links_state(&shared), state);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_relation_id_is_a_400_pointing_to_the_cli() {
+    let shared = store_with_links();
+    let before = links_state(&shared);
+    let addr = serve_shared(shared.clone(), None).await;
+    for id in ["R1", "r2"] {
+        let r = post_review(addr, &form(&[("id", id), ("action", "approve")])).await;
+        assert_eq!(r.status, 400, "{id}");
+        assert!(r.body.contains("<nav"), "{}", r.body);
+        assert!(r.body.contains("role=\"alert\""), "{}", r.body);
+        assert!(r.body.contains("reviewed in the CLI"), "{}", r.body);
+        assert_eq!(links_state(&shared), before);
+    }
+}
+
+#[tokio::test]
+async fn a_link_write_with_a_foreign_origin_is_refused_and_changes_nothing() {
+    let shared = store_with_links();
+    let before = links_state(&shared);
+    let addr = serve_shared(shared.clone(), None).await;
+    let body = form(&[("id", "L2"), ("action", "approve")]);
+    for origin in [None, Some("http://evil.example"), Some("null")] {
+        let r = send(addr, "POST", "/ui/review", origin, None, &body).await;
+        assert_eq!(r.status, 403, "{origin:?}");
+        assert_eq!(links_state(&shared), before);
+        assert_eq!(pending_link_ids(&shared), ["L1", "L2"]);
+    }
 }

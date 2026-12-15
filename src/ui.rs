@@ -1143,6 +1143,7 @@ async fn note(State(gui): State<Gui>, body: Bytes) -> Response {
 struct ReviewPage {
     nav: Nav,
     rows: Vec<ProposalRow>,
+    links: Vec<LinkRow>,
     /// Why the last review failed, shown above the queue.
     error: Option<String>,
     /// 200, or the status of the failed review.
@@ -1160,8 +1161,67 @@ struct ProposalRow {
     evidence: Vec<String>,
 }
 
-/// The queue of pending description proposals, oldest first. `failure` is the
-/// status and message of a review that did not happen.
+/// A code link waiting for review: an inferred one, or a confirmed one with a
+/// newer text waiting.
+struct LinkRow {
+    /// `L<n>`, the id the buttons post.
+    id: String,
+    reference: String,
+    href: Option<String>,
+    repo: String,
+    path: String,
+    status: String,
+    author: String,
+    updated_at: String,
+    text: String,
+    evidence: Vec<String>,
+    proposal: Option<LinkProposal>,
+}
+
+struct LinkProposal {
+    author: String,
+    text: String,
+    evidence: Vec<String>,
+}
+
+/// The pending links, oldest first, each with its object's table view.
+fn link_rows(store: &Store) -> Result<Vec<LinkRow>> {
+    let lines = |list: &[crate::store::EvidenceView]| -> Vec<String> {
+        list.iter().map(crate::cli::evidence_line).collect()
+    };
+    let mut rows = Vec::new();
+    for l in store.pending_links()? {
+        let object = match l.id.strip_prefix('L').and_then(|n| n.parse::<i64>().ok()) {
+            Some(n) => store.link_object_id(n)?,
+            None => None,
+        };
+        let href = match object {
+            Some(object) => describable_id(store, object)?.map(|(_, table)| table_href(table)),
+            None => None,
+        };
+        rows.push(LinkRow {
+            href,
+            repo: l.repo,
+            path: l.path,
+            status: l.status,
+            author: l.author,
+            updated_at: l.updated_at,
+            text: l.explanation,
+            evidence: lines(&l.evidence),
+            proposal: l.pending_proposal.map(|text| LinkProposal {
+                author: l.proposal_author.unwrap_or_default(),
+                text,
+                evidence: lines(&l.proposal_evidence),
+            }),
+            id: l.id,
+            reference: l.reference,
+        });
+    }
+    Ok(rows)
+}
+
+/// The queue of pending description proposals and code links, oldest first.
+/// `failure` is the status and message of a review that did not happen.
 fn review_queue(gui: &Gui, store: &Store, failure: Option<(StatusCode, String)>) -> Result<Page> {
     let mut rows = Vec::new();
     for p in store.pending_proposals()? {
@@ -1190,6 +1250,7 @@ fn review_queue(gui: &Gui, store: &Store, failure: Option<(StatusCode, String)>)
     Ok(Page::Review(Box::new(ReviewPage {
         nav: build_nav(store, gui.token.is_some(), None)?,
         rows,
+        links: link_rows(store)?,
         error,
         status,
     })))
@@ -1215,9 +1276,31 @@ async fn review(State(gui): State<Gui>, body: Bytes) -> Response {
                 return review_queue(&gui, store, Some((StatusCode::BAD_REQUEST, message)));
             }
         };
-        let Some(Ok(proposal)) = id.as_deref().map(str::parse::<i64>) else {
+        let parsed = id.as_deref().map(crate::cli::review_id);
+        let Some(Ok(parsed)) = parsed else {
             let message = format!("no proposal with id {:?}", id.unwrap_or_default());
             return review_queue(&gui, store, Some((StatusCode::NOT_FOUND, message)));
+        };
+        let proposal = match parsed {
+            crate::cli::ReviewId::Description(proposal) => proposal,
+            crate::cli::ReviewId::Link(link) => {
+                return match store.review_link(link, approve) {
+                    Ok(()) => Ok(Page::Redirect("/ui/review".into())),
+                    Err(e) if is_store_error(&e) => Err(e),
+                    Err(e) => {
+                        let status = if store.link_object_id(link)?.is_some() {
+                            StatusCode::CONFLICT
+                        } else {
+                            StatusCode::NOT_FOUND
+                        };
+                        review_queue(&gui, store, Some((status, e.to_string())))
+                    }
+                };
+            }
+            crate::cli::ReviewId::Relation(_) => {
+                let message = "relations are reviewed in the CLI, not here".to_string();
+                return review_queue(&gui, store, Some((StatusCode::BAD_REQUEST, message)));
+            }
         };
         match store.review(proposal, approve) {
             Ok(()) => Ok(Page::Redirect("/ui/review".into())),

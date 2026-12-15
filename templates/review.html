@@ -5,9 +5,10 @@
 {% if let Some(message) = error %}
     <p class="error" role="alert">{{ message }}</p>
 {% endif %}
-{% if rows.is_empty() %}
+{% if rows.is_empty() && links.is_empty() %}
     <p class="dim">nothing to review</p>
-{% else %}
+{% endif %}
+{% if !rows.is_empty() %}
     <table>
       <caption>{{ "{:02}"|format(rows.len()) }} description proposals</caption>
       <thead><tr><th>id</th><th>object</th><th>author</th><th>date</th><th>text</th><th>evidence</th><th></th></tr></thead>
@@ -24,6 +25,34 @@
           <td>
             <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ p.id }}"><input type="hidden" name="action" value="approve"><button type="submit">approve</button></form>
             <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ p.id }}"><input type="hidden" name="action" value="reject"><button type="submit">reject</button></form>
+          </td>
+        </tr>
+{% endfor %}
+      </tbody>
+    </table>
+{% endif %}
+{% if !links.is_empty() %}
+    <table>
+      <caption>{{ "{:02}"|format(links.len()) }} code links</caption>
+      <thead><tr><th>id</th><th>object</th><th>repo:path</th><th>status</th><th>author</th><th>date</th><th>text</th><th>evidence</th><th></th></tr></thead>
+      <tbody>
+{% for l in links %}
+        <tr>
+          <td>{{ l.id }}</td>
+          <td class="ref">{% if let Some(href) = l.href %}<a href="{{ href }}">{{ l.reference }}</a>{% else %}{{ l.reference }}{% endif %}</td>
+          <td class="ref">{{ l.repo }}:{{ l.path }}</td>
+          <td>{{ l.status }}</td>
+          <td>{{ l.author }}</td>
+          <td>{{ l.updated_at }}</td>
+          <td class="text">{{ l.text }}{% if let Some(p) = l.proposal %}
+proposed by {{ p.author }}: {{ p.text }}{% endif %}</td>
+          <td class="text">{% if l.evidence.is_empty() %}<span class="dim">-</span>{% endif %}{% for line in l.evidence %}{{ line }}{% if !loop.last %}
+{% endif %}{% endfor %}{% if let Some(p) = l.proposal %}
+proposal evidence:{% for line in p.evidence %}
+{{ line }}{% endfor %}{% endif %}</td>
+          <td>
+            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ l.id }}"><input type="hidden" name="action" value="approve"><button type="submit">confirm</button></form>
+            <form class="act" method="post" action="/ui/review"><input type="hidden" name="id" value="{{ l.id }}"><input type="hidden" name="action" value="reject"><button type="submit">discard</button></form>
           </td>
         </tr>
 {% endfor %}
