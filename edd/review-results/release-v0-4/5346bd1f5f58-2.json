@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "6f6cc2696882172d925149329c8a7bbdfb62e35b",
+    "head": "5346bd1f5f588986fc195f8994a2f304942171ca",
+    "diff_sha256": "a0d56a9a94a66d21572b85804682c1506202cd93c9d1534f3b92e4ae012e04e9",
+    "paths": [
+      ".dockerignore",
+      "Dockerfile",
+      "tests/docker.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "6f6cc2696882172d925149329c8a7bbdfb62e35b",
+      "head": "5346bd1f5f588986fc195f8994a2f304942171ca",
+      "diff_sha256": "a0d56a9a94a66d21572b85804682c1506202cd93c9d1534f3b92e4ae012e04e9"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".dockerignore",
+        "Dockerfile",
+        "tests/docker.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "tests/docker.rs:55-58",
+        "severity": "SUGGESTION",
+        "claim": "The guard only checks top-level folders from `include`. It drops top-level files (`/Cargo.toml`, `/Cargo.lock`, `/README.md`, ...) because they have no '/' after the leading one. So a future top-level build input listed in `include`, such as a `/build.rs` or an `/askama.toml`, would not be checked against the Dockerfile COPY or the `.dockerignore` allow list, and the same image-only compile failure could come back unflagged. At head no such file exists: Glob found no build.rs and no askama.toml. The README, LICENSE and CHANGELOG files are not compile inputs, so the gap is latent.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/docker.rs:55-58 filter_map returns None for paths with no second '/'",
+          "Cargo.toml:13 include list"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "tests/docker.rs:75-83",
+        "severity": "SUGGESTION",
+        "claim": "The test matches exact text: `COPY {f} ./{f}` and `!/{f}/` after trim. Equivalent valid forms (`COPY templates/ ./templates/`, `COPY templates templates`, `!templates`, `!/templates`) would fail the test even though the image build is correct. It also needs `include` written on one line that starts with `include = [`. For the current Cargo.toml (line 13, one line) and the current Dockerfile and .dockerignore it parses correctly, and each failure message names the missing line or the one-line expectation, so failures are meaningful. The risk is a false failure only.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/docker.rs:47-50",
+          "tests/docker.rs:75-83",
+          "Cargo.toml:13"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/327738151212/scratchpad/u1b.diff (3 paths)",
+      "Read Cargo.toml in the worktree: include on one line (line 13); folders it gives are src and templates, and the rest are top-level files; no build = key; askama 0.16",
+      "Glob found no build.rs and no askama.toml, so askama uses its default `templates` dir relative to CARGO_MANIFEST_DIR, which the Dockerfile now copies to /src/templates next to /src/Cargo.toml",
+      "Grep of src/ for include_str!/include_bytes!/#[template: the only include_str! is src/ui.rs:25 `ui/style.css` (inside src/, already copied); 12 #[template(path=...)] all name files present under templates/",
+      "Read Dockerfile: COPY templates ./templates comes before cargo build in the build stage; WORKDIR /src",
+      "Read .github/workflows/release.yml lines 175-224: the image-smoke and image-push jobs both use docker/build-push-action with context '.' and the default Dockerfile, so they pick up the fix",
+      "Reasoned about .dockerignore: `*` then `!/templates/`. Docker cleans the pattern and an exception on a directory brings in its contents, the same form as the existing `!/src/` that already let nested src/ui/style.css in. Not run here: docker build (the caller reports it succeeded)",
+      "Read spec.md U1b row and the decisions.md release-v0-4-2 reference",
+      "Did not run cargo test, docker build or any other command: not run"
+    ]
+  }
+}

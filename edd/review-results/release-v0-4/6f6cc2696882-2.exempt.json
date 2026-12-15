@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f91c88bb57283da4f6f8eb213b398a082cd1ab39",
+    "head": "6f6cc2696882172d925149329c8a7bbdfb62e35b",
+    "diff_sha256": "356ff1c8730481fc7f8e388fd482531e5d6cbac9489d1a4a7f4d90666ef69bd4",
+    "paths": [
+      "docs/playbook/works/release-v0-4/decisions.md",
+      "docs/playbook/works/release-v0-4/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only f91c88b 6f6cc26",
+        "result": "pass",
+        "output": "docs/playbook/works/release-v0-4/decisions.md, docs/playbook/works/release-v0-4/spec.md (every path is under docs/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 6f6cc26 --format=%B -s",
+        "result": "pass",
+        "output": "Subject 'docs: record release-v0-4-2 and unit U1b, the image templates fix'; trailer 'Risk: none'; no Co-Authored-By or AI attribution"
+      },
+      {
+        "command": "D=$(mktemp -d); git -C /home/labdrian/schemacard worktree add --detach $D/wt 6f6cc26 && cd $D/wt && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook; git -C /home/labdrian/schemacard worktree remove $D/wt",
+        "result": "pass",
+        "output": "check-wiki passed: 195 decisions; script exit 0; worktree removed"
+      }
+    ]
+  }
+}
