@@ -3587,6 +3587,22 @@ async fn a_term_page_shows_its_definition_author_and_links_tables_by_id() {
 }
 
 #[tokio::test]
+async fn a_term_page_links_a_linked_source_to_its_page() {
+    let mut store = acme_store();
+    let source = store.resolve(Some("acme"), "").unwrap();
+    assert_eq!(source.kind, "database");
+    store
+        .glossary_upsert("shop", "The whole shop.", "owner", &[source.id])
+        .unwrap();
+    let addr = serve_store(store, None).await;
+    let r = get(addr, "/ui/glossary/term?term=shop", "localhost", None).await;
+    assert_eq!(r.status, 200);
+    let main = &r.body[r.body.find("<main").unwrap()..];
+    assert!(main.contains("The whole shop."), "{main}");
+    assert!(main.contains("href=\"/ui?source=acme\""), "{main}");
+}
+
+#[tokio::test]
 async fn a_dropped_linked_object_is_marked_on_the_term_page() {
     let mut store = acme_store();
     let products = table_id(&store, "acme:products");
