@@ -4,6 +4,12 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-16
+
+### Fixed
+
+- Join paths (`find_join_path` and `schemacard join`) identify each table by its separate schema and table, not by the joined text `schema.table`. Two tables whose names join to the same text, such as table `a.b` in schema `main` and table `b` in schema `main.a`, are no longer one node of the search, so a path never starts at, ends at or passes through the wrong one, and never follows the other table's keys. The returned steps and SQL still write `schema.table` unquoted, which stays ambiguous for such names.
+
 ## [0.4.0] - 2026-12-15
 
 ### Added
@@ -68,7 +74,8 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 - Connection strings encrypted at rest with AES-256-GCM, with the key kept outside the store.
 - MCP tools over stdio and streamable HTTP: `list_databases`, `search_catalog`, `describe_table`, `find_join_path`, `glossary_lookup`, `propose_description`, `record_note`, `add_sample_query`.
 
-[Unreleased]: https://github.com/labdrian-ai/schemacard/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/labdrian-ai/schemacard/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/labdrian-ai/schemacard/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/labdrian-ai/schemacard/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/labdrian-ai/schemacard/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/labdrian-ai/schemacard/compare/v0.1.0...v0.2.0
