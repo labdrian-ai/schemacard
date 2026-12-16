@@ -391,6 +391,8 @@ A team's documentation can live in the repository: `schemacard repo docs shop-ap
 
 For GitHub and Bitbucket repositories, agents also follow development through the forge's REST API with the same token, read-only: pull requests, issues and CI runs. Repositories added with `--url` have no forge API.
 
+GitLab and Gitea repositories are added with `--url`: schemacard clones and reads their code, but not their merge requests, issues or pipelines. For those, give the agent the forge's own MCP server beside schemacard: GitLab's built-in MCP server (enabled by a group Owner on gitlab.com, by an administrator on a self-managed instance) or Gitea's [`gitea-mcp`](https://gitea.com/gitea/gitea-mcp). Its token then lives in the agent's MCP configuration, not sealed in schemacard's store, and these servers can also write: give them a token with read-only scopes.
+
 Run `schemacard repo check` from cron once a day: it records each branch head without cloning and marks the repositories whose branch moved as needing study; a failed check keeps the previous head and makes the command fail. It also removes clones idle for 24 hours.
 
 - **Tokens** are sealed with the same key as connection strings and are never printed or returned. There is no flag that takes a token, so it stays out of the shell history and the process list. Use read-only tokens: schemacard only reads.
