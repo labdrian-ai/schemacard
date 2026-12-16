@@ -27,6 +27,6 @@ Decided by the owner in the written brief ([schemacard-v0-1-2](works/schemacard-
 
 Delivery default: commit directly to main, one commit per unit.
 
-Versioning: version in Cargo.toml and `CHANGELOG.md`; an annotated tag `vX.Y.Z` on a commit with green CI, made when the owner asks, publishes the release through `release.yml` after a `workflow_dispatch` run of it passes ([release-v0-2-1](works/release-v0-2/decisions.md), [release-v0-2-8](works/release-v0-2/decisions.md)). The Homebrew formula is updated by hand from the new `SHA256SUMS`.
+Versioning: version in Cargo.toml and `CHANGELOG.md`; an annotated tag `vX.Y.Z` on a commit with green CI, made when the owner asks, publishes the release through `release.yml` after a `workflow_dispatch` run of it passes ([release-v0-2-1](works/release-v0-2/decisions.md), [release-v0-2-8](works/release-v0-2/decisions.md)). The Homebrew formula is updated by hand from the new `SHA256SUMS`. A release goes out the way the last one did: binaries with `SHA256SUMS`, the ghcr image `<version>` and `latest` for amd64 and arm64, and the Homebrew formula, nothing on crates.io; the channels are not asked, only the version bump ([join-path-dotted-3](works/join-path-dotted/decisions.md), [audit-2026-12-16-6](works/audit-2026-12-16/decisions.md)).
 
 The Rust toolchain lives in `~/.cargo/bin`, which is not on `PATH` by default: prefix commands with `export PATH=$HOME/.cargo/bin:$PATH;`.
