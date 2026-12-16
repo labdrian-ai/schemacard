@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "0974b5a1b98b7df88177b09f7aa6c564156d854b",
+    "head": "445a758541cdfd202dc65d7b5190c951ed796b0c",
+    "diff_sha256": "c2be1590a4f18ef0d061b02ed8957a73a401d3ef78074b0ee569ef2be5a29c4b",
+    "paths": [
+      "CLAUDE.md",
+      "docs/playbook/works/join-path-dotted/decisions.md",
+      "docs/playbook/works/join-path-dotted/spec.md",
+      "docs/playbook/works/release-v0-4/spec.md",
+      "edd/review-results/join-path-dotted/0974b5a1b98b-1.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 0974b5a 445a758",
+        "result": "pass",
+        "output": "5 paths, all allowed: CLAUDE.md, docs/playbook/works/join-path-dotted/decisions.md, docs/playbook/works/join-path-dotted/spec.md, docs/playbook/works/release-v0-4/spec.md, edd/review-results/join-path-dotted/0974b5a1b98b-1.exempt.json"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 445a758 --format=%B -s",
+        "result": "pass",
+        "output": "'docs: audit-learning of join-path-dotted and release-v0-4, the release delegation' with trailer 'Risk: none'; no Co-Authored-By or AI attribution"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard worktree add --detach /home/labdrian/schemacard-worktrees/exempt-445a758 445a758 && (cd /home/labdrian/schemacard-worktrees/exempt-445a758 && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook); git -C /home/labdrian/schemacard worktree remove --force /home/labdrian/schemacard-worktrees/exempt-445a758",
+        "result": "pass",
+        "output": "check-wiki passed: 200 decisions (exit 0); worktree removed (exit 0)"
+      }
+    ]
+  }
+}
