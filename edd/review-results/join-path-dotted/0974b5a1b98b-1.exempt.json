@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "a6ba78ff960d950168773528122037b42ac8fba2",
+    "head": "0974b5a1b98b7df88177b09f7aa6c564156d854b",
+    "diff_sha256": "c6218a0e88d85a2f58ddc35015d4bca438f330c871f4e65236f6651da99cf4e2",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/join-path-dotted/spec.md",
+      "edd/review-results/join-path-dotted/a6ba78ff960d-1.sweep.json",
+      "edd/review-results/join-path-dotted/a6ba78ff960d-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only a6ba78f 0974b5a",
+        "result": "pass",
+        "output": "4 paths, all under docs/ or edd/review-results/: docs/playbook/README.md, docs/playbook/works/join-path-dotted/spec.md, edd/review-results/join-path-dotted/a6ba78ff960d-1.sweep.json, edd/review-results/join-path-dotted/a6ba78ff960d-2.json"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 0974b5a --format=%B -s",
+        "result": "pass",
+        "output": "'chore: the review records of join-path-dotted U1, U1 done' followed by the trailer 'Risk: none'; no Co-Authored-By line and no AI attribution"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard worktree add --detach /home/labdrian/schemacard-worktrees/exempt-0974b5a 0974b5a && (cd /home/labdrian/schemacard-worktrees/exempt-0974b5a && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook); git -C /home/labdrian/schemacard worktree remove --force /home/labdrian/schemacard-worktrees/exempt-0974b5a",
+        "result": "pass",
+        "output": "check-wiki passed: 199 decisions (exit 0); worktree removed"
+      }
+    ]
+  }
+}

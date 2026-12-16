@@ -4,6 +4,8 @@ Type: Feature on the project's technology (Define); a bug fix.
 
 Status: accepted ([join-path-dotted-2](decisions.md)).
 
+Learned: 2026-12-16
+
 Delivery: commit directly to main, one commit per unit.
 
 ## What and why
