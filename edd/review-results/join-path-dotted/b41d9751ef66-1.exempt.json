@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "35e1ae0c5369c12fb7b4fa24aa85ee52faa91f0e",
+    "head": "b41d9751ef66047401df39e891e54ea5487c2a80",
+    "diff_sha256": "4191aa42ef56cdbd8a8a88277ac7ead0a3851fe24635b48dd1c2fc19a2409732",
+    "paths": [
+      "CLAUDE.md",
+      "docs/playbook/README.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/audit-2026-12-16/decisions.md",
+      "docs/playbook/works/join-path-dotted/decisions.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 35e1ae0 b41d975",
+        "result": "pass",
+        "output": "CLAUDE.md, docs/playbook/README.md, docs/playbook/technology.md, docs/playbook/works/audit-2026-12-16/decisions.md, docs/playbook/works/join-path-dotted/decisions.md (all CLAUDE.md or under docs/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show b41d975 --format=%B -s",
+        "result": "pass",
+        "output": "'docs: audit 2026-12-16, tool splits and the release line in technology.md' with trailer 'Risk: none'; no Co-Authored-By or AI attribution"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard worktree add --detach /home/labdrian/schemacard-worktrees/exempt-b41d975 b41d975 && (cd /home/labdrian/schemacard-worktrees/exempt-b41d975 && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook); git -C /home/labdrian/schemacard worktree remove --force /home/labdrian/schemacard-worktrees/exempt-b41d975",
+        "result": "pass",
+        "output": "check-wiki passed: 210 decisions (exit 0); worktree removed (exit 0)"
+      }
+    ]
+  }
+}

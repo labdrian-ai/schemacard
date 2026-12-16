@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "b41d9751ef66047401df39e891e54ea5487c2a80",
+    "head": "2d8d9255897583e189dd7e6522bd6932582a16ac",
+    "diff_sha256": "6abb990af984ce33e9309fae3e90291ad2e5a6075f86783dff1668aeb6b2e366",
+    "paths": [
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml",
+      "README.md"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "b41d9751ef66047401df39e891e54ea5487c2a80",
+      "head": "2d8d9255897583e189dd7e6522bd6932582a16ac",
+      "diff_sha256": "6abb990af984ce33e9309fae3e90291ad2e5a6075f86783dff1668aeb6b2e366"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "Cargo.toml",
+        "README.md"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/507523528068/scratchpad/v041.diff: CHANGELOG 0.4.1 section and compare links, the schemacard version in Cargo.lock, the Cargo.toml version, the README download names and the v= line.",
+      "Searched the worktree for 0.4.0 and 0.4.1 (Cargo.lock excluded): 0.4.0 is left only in the CHANGELOG's 0.4.0 heading and link and in release-v0-4 history records; Cargo.toml line 3 and every README name say 0.4.1.",
+      "Dockerfile, ci.yml and image-smoke.sh only run --version; release.yml (lines 38-45) reads the version from Cargo.toml's first ^version = line; no test, label or packaging file hardcodes the version.",
+      "Traced scripts/changelog-section.sh by hand: for 0.4.1 it matches ## [0.4.1] and stops at ## [0.4.0]; the section body is non-empty, so the release job's notes check passes.",
+      "Compare links: Unreleased is v0.4.1...HEAD and 0.4.1 is v0.4.0...v0.4.1.",
+      "The changelog entry matches src/joinpath.rs (nodes keyed by (schema, table), lines 41-46 and 91-94; output text unquoted, lines 30-31 and 171-201), the regression test tables_whose_joined_names_collide_stay_apart (lines 369-395), the callers src/mcp.rs:677-683 and src/cli.rs:604-610, and decision join-path-dotted-1.",
+      "Not run by the reviewer: cargo fmt, clippy, test, cargo package, the changelog script. The main session checked with git that a6ba78f is the only commit touching src or tests since v0.4.0."
+    ]
+  }
+}

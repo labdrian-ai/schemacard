@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "445a758541cdfd202dc65d7b5190c951ed796b0c",
+    "head": "35e1ae0c5369c12fb7b4fa24aa85ee52faa91f0e",
+    "diff_sha256": "71c8394ce136d17f20e4fbc08dd5af6e3df7b70737f5fd63922eb573ab2c3980",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/works/join-path-dotted/spec.md",
+      "edd/review-results/join-path-dotted/445a758541cd-1.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 445a758 35e1ae0",
+        "result": "pass",
+        "output": "docs/playbook/README.md, docs/playbook/product.md, docs/playbook/works/join-path-dotted/spec.md, edd/review-results/join-path-dotted/445a758541cd-1.exempt.json (all under docs/ or edd/review-results/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 35e1ae0 --format=%B -s",
+        "result": "pass",
+        "output": "'docs: close join-path-dotted' with trailer 'Risk: none'; no Co-Authored-By or AI attribution"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard worktree add --detach /home/labdrian/schemacard-worktrees/exempt-35e1ae0 35e1ae0 && (cd /home/labdrian/schemacard-worktrees/exempt-35e1ae0 && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook); git -C /home/labdrian/schemacard worktree remove --force /home/labdrian/schemacard-worktrees/exempt-35e1ae0",
+        "result": "pass",
+        "output": "check-wiki passed: 200 decisions (exit 0); worktree removed (exit 0)"
+      }
+    ]
+  }
+}
