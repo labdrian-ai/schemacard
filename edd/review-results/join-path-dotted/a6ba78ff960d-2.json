@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "6bfac3720061661e8c47b576ce404249f3ed4dad",
+    "head": "a6ba78ff960d950168773528122037b42ac8fba2",
+    "diff_sha256": "a4fdd02ec2d6f0c1ff2c739ee99b7e4de8642c79a68478fa67324e889567fce6",
+    "paths": [
+      "src/cli.rs",
+      "src/dbt.rs",
+      "src/joinpath.rs",
+      "src/mcp.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "6bfac3720061661e8c47b576ce404249f3ed4dad",
+      "head": "a6ba78ff960d950168773528122037b42ac8fba2",
+      "diff_sha256": "a4fdd02ec2d6f0c1ff2c739ee99b7e4de8642c79a68478fa67324e889567fce6"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "src/cli.rs",
+        "src/dbt.rs",
+        "src/joinpath.rs",
+        "src/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/507523528068/scratchpad/u1.diff (all four changed paths).",
+      "Read src/joinpath.rs:1-230 at head. The adjacency, distance, predecessors, BFS queue, backtracking stack, the from==to short circuit and the Hop type are all keyed by Node=(String,String) built from the separate schema/table values (node(&fk.from_schema,&fk.from_table) and the others). The joined text comes only from text()/qualified() and is used only in build_path output (step from/to, condition, SQL), so the returned text is the same as before, per decision join-path-dotted-1.",
+      "Read src/mcp.rs:665-691 and src/cli.rs:594-621 at head. Both callers now pass (&from.schema,&from.table) and (&to.schema,&to.table) of the resolved tables. MCP still reports from/to as qualified_table() in JoinPaths, which is display text only and in scope of join-path-dotted-1.",
+      "Grep of find_paths / joinpath:: across the worktree. Every call site (cli.rs:604, mcp.rs:677, dbt.rs:1194 and 1266, joinpath.rs tests) uses the new tuple signature, and no other callers exist.",
+      "Compared the existing tests in src/joinpath.rs and src/dbt.rs before and after. Only the argument form changed (\"s.x\" became (\"s\",\"x\"), \"main.customers\" became (\"main\",\"customers\")), and the asserted values are the same.",
+      "Read the new regression test tables_whose_joined_names_collide_stay_apart (joinpath.rs:361-396). It covers start, target and from==to separation for (main, a.b) and (main.a, b), and that the key followed is the one of the starting table. Under the base joined-text keying these two tables collapse into one node, so assertions such as find_paths(dotted_table, y).is_empty() would fail there. I did not run this check.",
+      "Read docs/playbook/works/join-path-dotted/spec.md (U1, check criteria, out of scope).",
+      "Not run: cargo fmt, clippy, test (the reviewer only reads)."
+    ]
+  }
+}

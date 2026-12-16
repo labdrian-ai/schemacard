@@ -26,4 +26,4 @@ The search identifies a table by its separate schema and table values, never by 
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | Join-path search keyed by (schema, table); MCP and CLI callers pass the separate values; the regression test | The checks above | 3 | Pending |
+| U1 | Join-path search keyed by (schema, table); MCP and CLI callers pass the separate values; the regression test | The checks above | 3 | Done |
