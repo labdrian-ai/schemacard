@@ -677,8 +677,8 @@ impl CatalogServer {
             let paths = joinpath::find_paths_marked(
                 &keys,
                 &inferred,
-                &from.qualified_table(),
-                &to.qualified_table(),
+                (&from.schema, &from.table),
+                (&to.schema, &to.table),
                 clamp(p.max_paths, 3, 10),
             );
             Ok(JoinPaths {

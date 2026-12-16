@@ -38,16 +38,28 @@ struct Edge {
     forward: bool,
 }
 
+/// A table, identified by its separate `(schema, table)` values, never by the
+/// joined text: (main, a.b) and (main.a, b) are two tables.
+type Node = (String, String);
+
+fn node(schema: &str, table: &str) -> Node {
+    (schema.to_string(), table.to_string())
+}
+
+fn text(node: &Node) -> String {
+    qualified(&node.0, &node.1)
+}
+
 /// One hop of a path being built: from table, to table, and the key walked.
-type Hop = (String, String, Edge);
+type Hop = (Node, Node, Edge);
 
 /// Finds up to `max_paths` shortest paths from `from` to `to`, where both
-/// are qualified `schema.table` names. Self-referencing keys are skipped.
+/// are `(schema, table)` pairs. Self-referencing keys are skipped.
 /// Returns an empty list when no path exists.
 pub fn find_paths(
     foreign_keys: &[ForeignKey],
-    from: &str,
-    to: &str,
+    from: (&str, &str),
+    to: (&str, &str),
     max_paths: usize,
 ) -> Vec<JoinPath> {
     find_paths_marked(foreign_keys, &[], from, to, max_paths)
@@ -59,10 +71,12 @@ pub fn find_paths(
 pub fn find_paths_marked(
     foreign_keys: &[ForeignKey],
     inferred: &[bool],
-    from: &str,
-    to: &str,
+    from: (&str, &str),
+    to: (&str, &str),
     max_paths: usize,
 ) -> Vec<JoinPath> {
+    let from = node(from.0, from.1);
+    let to = node(to.0, to.1);
     if max_paths == 0 {
         return Vec::new();
     }
@@ -70,14 +84,14 @@ pub fn find_paths_marked(
         return vec![JoinPath {
             hops: 0,
             steps: Vec::new(),
-            sql: format!("FROM {from}"),
+            sql: format!("FROM {}", text(&from)),
         }];
     }
 
-    let mut adjacency: HashMap<String, Vec<(String, Edge)>> = HashMap::new();
+    let mut adjacency: HashMap<Node, Vec<(Node, Edge)>> = HashMap::new();
     for (i, fk) in foreign_keys.iter().enumerate() {
-        let child = qualified(&fk.from_schema, &fk.from_table);
-        let parent = qualified(&fk.to_schema, &fk.to_table);
+        let child = node(&fk.from_schema, &fk.from_table);
+        let parent = node(&fk.to_schema, &fk.to_table);
         if child == parent {
             continue;
         }
@@ -98,12 +112,12 @@ pub fn find_paths_marked(
     }
 
     // Breadth-first search that keeps every predecessor on a shortest path.
-    let mut distance: HashMap<String, usize> = HashMap::from([(from.to_string(), 0)]);
-    let mut predecessors: HashMap<String, Vec<(String, Edge)>> = HashMap::new();
-    let mut queue = VecDeque::from([from.to_string()]);
+    let mut distance: HashMap<Node, usize> = HashMap::from([(from.clone(), 0)]);
+    let mut predecessors: HashMap<Node, Vec<(Node, Edge)>> = HashMap::new();
+    let mut queue = VecDeque::from([from.clone()]);
     while let Some(node) = queue.pop_front() {
         let d = distance[&node];
-        if distance.get(to).is_some_and(|&target| d >= target) {
+        if distance.get(&to).is_some_and(|&target| d >= target) {
             break;
         }
         for (next, edge) in adjacency.get(&node).into_iter().flatten() {
@@ -124,16 +138,16 @@ pub fn find_paths_marked(
             }
         }
     }
-    if !distance.contains_key(to) {
+    if !distance.contains_key(&to) {
         return Vec::new();
     }
 
     // Walk predecessors back from the target, depth first, until enough paths.
     let mut paths = Vec::new();
-    let mut stack: Vec<(String, Vec<Hop>)> = vec![(to.to_string(), Vec::new())];
+    let mut stack: Vec<(Node, Vec<Hop>)> = vec![(to.clone(), Vec::new())];
     while let Some((node, suffix)) = stack.pop() {
         if node == from {
-            paths.push(build_path(foreign_keys, inferred, from, &suffix));
+            paths.push(build_path(foreign_keys, inferred, &from, &suffix));
             if paths.len() == max_paths {
                 break;
             }
@@ -151,10 +165,10 @@ pub fn find_paths_marked(
 fn build_path(
     foreign_keys: &[ForeignKey],
     inferred: &[bool],
-    from: &str,
+    from: &Node,
     hops: &[Hop],
 ) -> JoinPath {
-    let mut sql = format!("FROM {from}");
+    let mut sql = format!("FROM {}", text(from));
     let steps: Vec<JoinStep> = hops
         .iter()
         .map(|(a, b, edge)| {
@@ -183,10 +197,11 @@ fn build_path(
             } else {
                 String::new()
             };
+            let (a, b) = (text(a), text(b));
             sql.push_str(&format!("\nJOIN {b} {mark}ON {condition}"));
             JoinStep {
-                from: a.clone(),
-                to: b.clone(),
+                from: a,
+                to: b,
                 foreign_key: fk.name.clone(),
                 condition,
                 inferred: is_inferred,
@@ -251,7 +266,7 @@ mod tests {
 
     #[test]
     fn finds_multi_hop_path_across_directions() {
-        let paths = find_paths(&shop(), "s.customers", "s.products", 3);
+        let paths = find_paths(&shop(), ("s", "customers"), ("s", "products"), 3);
         assert_eq!(paths.len(), 1);
         let path = &paths[0];
         assert_eq!(path.hops, 3);
@@ -278,20 +293,23 @@ mod tests {
             "customers",
             &["id"],
         ));
-        let paths = find_paths(&keys, "s.orders", "s.customers", 5);
+        let paths = find_paths(&keys, ("s", "orders"), ("s", "customers"), 5);
         assert_eq!(paths.len(), 2);
         let names: Vec<_> = paths
             .iter()
             .map(|p| p.steps[0].foreign_key.as_str())
             .collect();
         assert!(names.contains(&"orders_customer") && names.contains(&"orders_ship_to"));
-        assert_eq!(find_paths(&keys, "s.orders", "s.customers", 1).len(), 1);
+        assert_eq!(
+            find_paths(&keys, ("s", "orders"), ("s", "customers"), 1).len(),
+            1
+        );
     }
 
     #[test]
     fn composite_keys_join_on_every_column() {
         let keys = vec![fk("ab", "a", &["x", "y"], "b", &["x", "y"])];
-        let paths = find_paths(&keys, "s.a", "s.b", 1);
+        let paths = find_paths(&keys, ("s", "a"), ("s", "b"), 1);
         assert_eq!(
             paths[0].steps[0].condition,
             "s.a.x = s.b.x AND s.a.y = s.b.y"
@@ -310,7 +328,13 @@ mod tests {
             ),
             fk("R4", "refunds", &["order_id"], "orders", &["id"]),
         ];
-        let paths = find_paths_marked(&keys, &[false, true], "s.customers", "s.refunds", 3);
+        let paths = find_paths_marked(
+            &keys,
+            &[false, true],
+            ("s", "customers"),
+            ("s", "refunds"),
+            3,
+        );
         assert_eq!(paths[0].hops, 2);
         assert!(!paths[0].steps[0].inferred);
         assert!(paths[0].steps[1].inferred);
@@ -322,19 +346,60 @@ mod tests {
             paths[0].sql
         );
         assert!(
-            find_paths(&keys, "s.customers", "s.refunds", 3)[0]
+            find_paths(&keys, ("s", "customers"), ("s", "refunds"), 3)[0]
                 .steps
                 .iter()
                 .all(|s| !s.inferred)
         );
     }
 
+    fn keyed(name: &str, from: (&str, &str), to: (&str, &str)) -> ForeignKey {
+        ForeignKey {
+            name: name.into(),
+            from_schema: from.0.into(),
+            from_table: from.1.into(),
+            from_columns: vec!["id".into()],
+            to_schema: to.0.into(),
+            to_table: to.1.into(),
+            to_columns: vec!["id".into()],
+        }
+    }
+
+    #[test]
+    fn tables_whose_joined_names_collide_stay_apart() {
+        // (main, a.b) and (main.a, b) both join to the text "main.a.b".
+        let keys = vec![
+            keyed("ab_x", ("main", "a.b"), ("main", "x")),
+            keyed("ab_y", ("main.a", "b"), ("main", "y")),
+        ];
+        let dotted_table = ("main", "a.b");
+        let dotted_schema = ("main.a", "b");
+        let (x, y) = (("main", "x"), ("main", "y"));
+
+        assert_eq!(find_paths(&keys, dotted_table, x, 3).len(), 1);
+        assert!(find_paths(&keys, dotted_table, y, 3).is_empty());
+        assert_eq!(find_paths(&keys, dotted_schema, y, 3).len(), 1);
+        assert!(find_paths(&keys, dotted_schema, x, 3).is_empty());
+        // Walking back from a target never crosses into the other table.
+        assert!(find_paths(&keys, x, dotted_schema, 3).is_empty());
+        assert!(find_paths(&keys, y, dotted_table, 3).is_empty());
+        assert!(find_paths(&keys, dotted_table, dotted_schema, 3).is_empty());
+
+        // The key each step follows is the one of the table the path started at.
+        let from_table = &find_paths(&keys, dotted_table, x, 3)[0];
+        assert_eq!(from_table.steps.len(), 1);
+        assert_eq!(from_table.steps[0].foreign_key, "ab_x");
+        let from_schema = &find_paths(&keys, dotted_schema, y, 3)[0];
+        assert_eq!(from_schema.steps.len(), 1);
+        assert_eq!(from_schema.steps[0].foreign_key, "ab_y");
+    }
+
     #[test]
     fn unreachable_and_trivial_cases() {
-        assert!(find_paths(&shop(), "s.customers", "s.employees", 3).is_empty());
-        assert!(find_paths(&shop(), "s.customers", "s.nowhere", 3).is_empty());
-        let same = find_paths(&shop(), "s.orders", "s.orders", 3);
+        assert!(find_paths(&shop(), ("s", "customers"), ("s", "employees"), 3).is_empty());
+        assert!(find_paths(&shop(), ("s", "customers"), ("s", "nowhere"), 3).is_empty());
+        let same = find_paths(&shop(), ("s", "orders"), ("s", "orders"), 3);
         assert_eq!(same[0].hops, 0);
-        assert!(find_paths(&shop(), "s.orders", "s.customers", 0).is_empty());
+        assert!(find_paths(&shop(), ("s", "orders"), ("s", "customers"), 0).is_empty());
     }
 }

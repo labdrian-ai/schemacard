@@ -1188,7 +1188,7 @@ mod tests {
         assert_eq!(ref_name("ref('')"), None);
     }
 
-    fn join(store: &Store, from: &str, to: &str) -> crate::joinpath::JoinPath {
+    fn join(store: &Store, from: (&str, &str), to: (&str, &str)) -> crate::joinpath::JoinPath {
         let id = store.source("shop").unwrap().unwrap().id;
         let (keys, inferred) = store.join_keys(id).unwrap();
         crate::joinpath::find_paths_marked(&keys, &inferred, from, to, 3)
@@ -1210,7 +1210,7 @@ mod tests {
                 "{fixture_name}: {:?}",
                 report.unmatched
             );
-            let path = join(&store, "main.customers", "main.orders");
+            let path = join(&store, ("main", "customers"), ("main", "orders"));
             assert!(path.steps[0].inferred, "{fixture_name}");
             assert_eq!(
                 path.steps[0].condition,
@@ -1230,7 +1230,7 @@ mod tests {
             let again = import(&mut store, "shop", &project, None).unwrap();
             assert_eq!((again.relations_added, again.relations_known), (0, 1));
             store.review_relation(1, true).unwrap();
-            assert!(!join(&store, "main.customers", "main.orders").steps[0].inferred);
+            assert!(!join(&store, ("main", "customers"), ("main", "orders")).steps[0].inferred);
         }
     }
 
@@ -1263,8 +1263,13 @@ mod tests {
             1
         );
         let (keys, _) = store.join_keys(id).unwrap();
-        let paths =
-            crate::joinpath::find_paths_marked(&keys, &[false], "main.customers", "main.orders", 3);
+        let paths = crate::joinpath::find_paths_marked(
+            &keys,
+            &[false],
+            ("main", "customers"),
+            ("main", "orders"),
+            3,
+        );
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0].steps[0].foreign_key, "orders_customer");
         assert!(!paths[0].steps[0].inferred);

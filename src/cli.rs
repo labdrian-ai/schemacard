@@ -604,8 +604,8 @@ async fn run(cli: Cli) -> Result<()> {
             let found = joinpath::find_paths_marked(
                 &keys,
                 &inferred,
-                &from.qualified_table(),
-                &to.qualified_table(),
+                (&from.schema, &from.table),
+                (&to.schema, &to.table),
                 max_paths.into(),
             );
             if found.is_empty() {
