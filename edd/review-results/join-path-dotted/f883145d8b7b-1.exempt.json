@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "2e9480371f0a6f9ee563a7bb73bbbb245dc2b218",
+    "head": "f883145d8b7b8b8dede20a1bf4a8c64da584b4eb",
+    "diff_sha256": "cfc83bc1138228f2ef5c4072be45dd5cc022a8b0cd47d8c583ba137e10c0c118",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/join-path-dotted/decisions.md",
+      "docs/playbook/works/join-path-dotted/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 2e94803 f883145",
+        "result": "pass",
+        "output": "exit 0; 3 paths, all under docs/: docs/playbook/README.md, docs/playbook/works/join-path-dotted/decisions.md, docs/playbook/works/join-path-dotted/spec.md"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show f883145 --format=%B -s",
+        "result": "pass",
+        "output": "exit 0; docs: define join-path-dotted, spec accepted + Risk: none; no Co-Authored-By or AI attribution"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard worktree add --detach <scratch>/wt f883145 && cd <scratch>/wt && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook; git -C /home/labdrian/schemacard worktree remove <scratch>/wt",
+        "result": "pass",
+        "output": "check-wiki passed: 199 decisions (exit 0); worktree removed (exit 0)"
+      }
+    ]
+  }
+}
