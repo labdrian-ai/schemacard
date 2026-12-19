@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "671befbdf9ef4b151ddb0ac0410686799c643749",
+    "head": "082b57b5dc792863877068ee26ddd9a8090c8089",
+    "diff_sha256": "fe445288eee17a4ed09fa1ab5da134c3f13d0ff271ce02b7b0018a5308025eb1",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/works/join-path-quoting/decisions.md",
+      "docs/playbook/works/join-path-quoting/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 671befb 082b57b",
+        "result": "pass",
+        "output": "docs/playbook/README.md, docs/playbook/works/join-path-quoting/decisions.md, docs/playbook/works/join-path-quoting/spec.md (all under docs/)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 082b57b --format=%B -s",
+        "result": "pass",
+        "output": "docs: define join-path-quoting with trailer Risk: none; no AI attribution"
+      },
+      {
+        "command": "worktree at 082b57b: sh check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 213 decisions; worktree removed (exit 0)"
+      }
+    ]
+  }
+}
