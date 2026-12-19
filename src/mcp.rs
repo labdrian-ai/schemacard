@@ -663,7 +663,7 @@ impl CatalogServer {
     }
 
     #[tool(
-        description = "Find the shortest join paths between two tables of one database, following foreign keys, and relations inferred from dbt tests or confirmed by a person, in either direction. Returns each hop with its join condition and a FROM/JOIN clause; a hop on a relation only inferred has inferred: true and is marked in the SQL.",
+        description = "Find the shortest join paths between two tables of one database, following foreign keys, and relations inferred from dbt tests or confirmed by a person, in either direction. Returns each hop with its join condition and a FROM/JOIN clause; every schema, table and column name in the SQL and the conditions is quoted in the source's dialect. A hop on a relation only inferred has inferred: true and is marked in the SQL.",
         annotations(read_only_hint = true)
     )]
     fn find_join_path(
@@ -677,6 +677,7 @@ impl CatalogServer {
             let paths = joinpath::find_paths_marked(
                 &keys,
                 &inferred,
+                s.join_dialect(&from)?,
                 (&from.schema, &from.table),
                 (&to.schema, &to.table),
                 clamp(p.max_paths, 3, 10),

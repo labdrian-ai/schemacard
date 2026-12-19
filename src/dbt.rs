@@ -1191,7 +1191,8 @@ mod tests {
     fn join(store: &Store, from: (&str, &str), to: (&str, &str)) -> crate::joinpath::JoinPath {
         let id = store.source("shop").unwrap().unwrap().id;
         let (keys, inferred) = store.join_keys(id).unwrap();
-        crate::joinpath::find_paths_marked(&keys, &inferred, from, to, 3)
+        let dialect = crate::joinpath::Dialect::DoubleQuote;
+        crate::joinpath::find_paths_marked(&keys, &inferred, dialect, from, to, 3)
             .into_iter()
             .next()
             .expect("a join path")
@@ -1214,10 +1215,11 @@ mod tests {
             assert!(path.steps[0].inferred, "{fixture_name}");
             assert_eq!(
                 path.steps[0].condition,
-                "main.customers.id = main.orders.customer_id"
+                r#""main"."customers"."id" = "main"."orders"."customer_id""#
             );
             assert!(
-                path.sql.contains("JOIN main.orders /* inferred (R1) */ ON"),
+                path.sql
+                    .contains(r#"JOIN "main"."orders" /* inferred (R1) */ ON"#),
                 "{}",
                 path.sql
             );
@@ -1266,6 +1268,7 @@ mod tests {
         let paths = crate::joinpath::find_paths_marked(
             &keys,
             &[false],
+            crate::joinpath::Dialect::DoubleQuote,
             ("main", "customers"),
             ("main", "orders"),
             3,

@@ -604,6 +604,7 @@ async fn run(cli: Cli) -> Result<()> {
             let found = joinpath::find_paths_marked(
                 &keys,
                 &inferred,
+                store.join_dialect(&from)?,
                 (&from.schema, &from.table),
                 (&to.schema, &to.table),
                 max_paths.into(),

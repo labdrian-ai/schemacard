@@ -515,8 +515,16 @@ async fn read_tools_answer_from_the_catalog() {
     assert_eq!(path["hops"], 3);
     assert_eq!(
         path["steps"][2]["condition"],
-        "main.order_items.product_id = main.products.id"
+        r#""main"."order_items"."product_id" = "main"."products"."id""#
     );
+    assert!(
+        path["sql"]
+            .as_str()
+            .unwrap()
+            .starts_with("FROM \"main\".\"customers\"\nJOIN \"main\".\"orders\" ON"),
+        "{path}"
+    );
+    assert_eq!(path["steps"][2]["to"], "main.products");
 
     let (err, message) = call(&client, "describe_table", json!({"table": "nope"})).await;
     assert!(err);
@@ -526,6 +534,96 @@ async fn read_tools_answer_from_the_catalog() {
             .unwrap()
             .contains("nothing in the catalog matches")
     );
+}
+
+fn plain_table(schema: &str, name: &str, columns: &[&str]) -> schemacard::model::Table {
+    schemacard::model::Table {
+        schema: schema.into(),
+        name: name.into(),
+        kind: schemacard::model::TableKind::Table,
+        columns: columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| schemacard::model::Column {
+                name: (*c).into(),
+                data_type: "INTEGER".into(),
+                nullable: true,
+                default: None,
+                ordinal: i as i64 + 1,
+                properties: Default::default(),
+            })
+            .collect(),
+        primary_key: vec!["id".into()],
+        row_estimate: None,
+        properties: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn find_join_path_quotes_names_in_the_dialect_of_the_source_driver() {
+    let mut store = Store::open_in_memory().unwrap();
+    for (source, driver) in [
+        ("my", "mysql"),
+        ("bq", "bigquery"),
+        ("lite", "sqlite"),
+        ("snow", "snowflake"),
+    ] {
+        let id = store.add_source(source, driver, b"sealed").unwrap();
+        let generation = store.source(source).unwrap().unwrap().sync_generation;
+        let schema = if driver == "snowflake" {
+            "SHOP.PUBLIC"
+        } else {
+            "main"
+        };
+        let snapshot = schemacard::model::Snapshot {
+            tables: vec![
+                plain_table(schema, "customers", &["id"]),
+                plain_table(schema, "orders", &["id", "customer_id"]),
+            ],
+            foreign_keys: vec![schemacard::model::ForeignKey {
+                name: "orders_customer".into(),
+                from_schema: schema.into(),
+                from_table: "orders".into(),
+                from_columns: vec!["customer_id".into()],
+                to_schema: schema.into(),
+                to_table: "customers".into(),
+                to_columns: vec!["id".into()],
+            }],
+        };
+        store.apply_snapshot(id, generation, &snapshot).unwrap();
+    }
+    let client = connect(Arc::new(Mutex::new(store))).await;
+    // (source, quoted schema, quote character)
+    for (source, schema, q) in [
+        ("my", "`main`", "`"),
+        ("bq", "`main`", "`"),
+        ("lite", "\"main\"", "\""),
+        ("snow", "\"SHOP\".\"PUBLIC\"", "\""),
+    ] {
+        let (err, paths) = call(
+            &client,
+            "find_join_path",
+            json!({"source": source, "from_table": "orders", "to_table": "customers"}),
+        )
+        .await;
+        assert!(!err, "{paths}");
+        let step = &paths["paths"][0]["steps"][0];
+        let condition =
+            format!("{schema}.{q}orders{q}.{q}customer_id{q} = {schema}.{q}customers{q}.{q}id{q}");
+        assert_eq!(step["condition"], condition, "{source}");
+        let sql = paths["paths"][0]["sql"].as_str().unwrap();
+        assert_eq!(
+            sql,
+            format!("FROM {schema}.{q}orders{q}\nJOIN {schema}.{q}customers{q} ON {condition}"),
+            "{source}"
+        );
+        // The display fields stay unquoted.
+        assert!(
+            !step["from"].as_str().unwrap().contains(['"', '`']),
+            "{step}"
+        );
+        assert!(!step["to"].as_str().unwrap().contains(['"', '`']), "{step}");
+    }
 }
 
 #[tokio::test]

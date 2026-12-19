@@ -884,6 +884,14 @@ impl Store {
         Ok(object)
     }
 
+    /// The quoting dialect of the source an object belongs to, chosen from its driver.
+    pub fn join_dialect(&self, object: &ObjectRow) -> Result<crate::joinpath::Dialect> {
+        let source = self
+            .source(&object.source)?
+            .with_context(|| format!("source {} is not registered", object.source))?;
+        Ok(crate::joinpath::Dialect::from_driver(&source.driver))
+    }
+
     /// Resolves a table, or a column of it when `column` is given, or the
     /// source's database when `table` is empty.
     pub fn resolve_target(

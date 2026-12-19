@@ -486,7 +486,7 @@ schemacard serve --http :8080 --token-file ~/.config/schemacard/http-token
 | `list_databases` | Registered sources with driver, last sync time and object counts. |
 | `search_catalog` | Ranked full-text search over names, approved descriptions, notes, sample query titles and the glossary. |
 | `describe_table` | Columns (type, nullability, default, primary key, description), foreign keys in and out, notes, sample queries, linked glossary terms, pending proposals; for S3 files, the object's key, format, size and column statistics as `properties`. |
-| `find_join_path` | Shortest paths between two tables of one source over foreign keys and inferred or confirmed relations (from dbt tests), in either direction, with each join condition and a `FROM … JOIN … ON …` clause; hops on inferred relations are marked. |
+| `find_join_path` | Shortest paths between two tables of one source over foreign keys and inferred or confirmed relations (from dbt tests), in either direction, with each join condition and a `FROM … JOIN … ON …` clause that quotes every schema, table and column name in the source's dialect (`"` or a backtick); hops on inferred relations are marked. |
 | `glossary_lookup` | A business term: exact match first, then fuzzy matches, each with its definition and linked objects. |
 | `propose_description` | Proposes a description for a database, table or column. Stored as *proposed* until a person runs `schemacard review approve`. |
 | `record_note` | Attaches a free-form note to a database, table or column. |
