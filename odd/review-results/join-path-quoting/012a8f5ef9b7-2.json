@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "b4143ff3a5ecace927513cf8d9a8a258a9990fa1",
+    "head": "012a8f5ef9b7dda79d46bc05cb91518728058ff5",
+    "diff_sha256": "28a8fe3effe20dbc82fd9554e0472619ef2c5cd28437def972d16e74cdccae45",
+    "paths": [
+      "README.md",
+      "src/cli.rs",
+      "src/dbt.rs",
+      "src/joinpath.rs",
+      "src/mcp.rs",
+      "src/store.rs",
+      "tests/mcp.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "b4143ff3a5ecace927513cf8d9a8a258a9990fa1",
+      "head": "012a8f5ef9b7dda79d46bc05cb91518728058ff5",
+      "diff_sha256": "28a8fe3effe20dbc82fd9554e0472619ef2c5cd28437def972d16e74cdccae45"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "README.md",
+        "src/cli.rs",
+        "src/dbt.rs",
+        "src/joinpath.rs",
+        "src/mcp.rs",
+        "src/store.rs",
+        "tests/mcp.rs"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "src/cli.rs:604-611",
+        "severity": "SUGGESTION",
+        "claim": "No test covers the quoting in the CLI `schemacard join` output, which is one of the two consumer contracts this unit changes. tests/cli.rs:35-36 only checks that the output contains \"3 hops\". Every quoted-output assertion goes through MCP find_join_path (tests/mcp.rs) or calls joinpath directly. If cli.rs passed a hard-coded Dialect, or lost the store.join_dialect(&from) argument, every test would still pass.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "tests/cli.rs:35-36",
+          "tests/mcp.rs:562-627"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "src/joinpath.rs:221-232",
+        "severity": "WARNING",
+        "claim": "For BigQuery the ON condition puts the dataset in front of each column, as `dataset`.`table`.`column`. In GoogleSQL the implicit alias of a table path is its last part only, so a dataset-qualified column reference is very likely rejected (unrecognized name). Quoting keeps this shape and does not change it: the unquoted base output had the same three-part column references. This is a pre-existing limit of the 'ready-to-adapt' SQL, and the backtick quoting does not make it valid. I did not check this against a live BigQuery or its docs.",
+        "evidence_class": "inferential",
+        "causal_disposition": "pre-existing",
+        "proof_refs": [
+          "src/joinpath.rs:215-216 (diff)",
+          "src/drivers/bigquery.rs:253-265"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/420739279430/scratchpad/u1.diff",
+      "Read docs/playbook/works/join-path-quoting/spec.md and decisions.md",
+      "Read src/joinpath.rs Dialect::from_driver/quote/qualified and build_path as changed: sql and condition are quoted, and step from/to plus the MCP result from/to (mcp.rs:685-690, qualified_table) stay plain",
+      "Grep for callers of find_paths/find_paths_marked/join_dialect: only cli.rs:604, mcp.rs:677, dbt.rs tests and joinpath.rs tests; all pass a dialect; src/drivers has no join-path tests to update",
+      "Checked src/drivers/mod.rs:63-72: the stored driver names mysql|mariadb, bigquery, snowflake, postgres|postgresql, sqlite, s3 and duckdb all map to the dialects the spec decides (postgresql falls to DoubleQuote)",
+      "Checked src/drivers/snowflake.rs:109 and :368-374: the schema is stored as DATABASE.SCHEMA, which matches the first-dot split",
+      "Checked store.rs:493 source(name) and ObjectRow.source, used by the new join_dialect",
+      "Read src/cli.rs:594-622: the CLI prints path.sql, and its messages use the unquoted reference()",
+      "Checked the MCP tool description (mcp.rs:666) and the README row (README.md:489) for the quoting statement",
+      "Checked tests/cli.rs:35-36 for the CLI join assertions",
+      "CHANGELOG [Unreleased] has no entry; earlier works wrote the changelog at release time, so I did not report it",
+      "No commands run: cargo fmt, clippy and test were not run"
+    ]
+  }
+}

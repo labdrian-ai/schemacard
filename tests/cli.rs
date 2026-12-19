@@ -34,6 +34,11 @@ fn a_shop_goes_from_source_to_annotated_catalog() {
 
     let join = ws.ok(&["join", "customers", "products"], None);
     assert!(join.contains("3 hops"), "{join}");
+    // The SQL quotes every name in the source's dialect (sqlite: `"`).
+    assert!(
+        join.contains("FROM \"main\".\"customers\"\nJOIN \"main\".\"orders\" ON"),
+        "{join}"
+    );
 
     let store = std::fs::read(ws.path("data/schemacard.db")).unwrap();
     let needle = ws.shop();
