@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "299e8eb7f07f57712aaa0fc7cbfd622645e884f9",
+    "head": "bbbbe00af4d63192b89424e6c079ba26c1218a39",
+    "diff_sha256": "d8e889750fb466ae2c22aa771ae425e0f2a391a12060075679a10cc1c3dc90f3",
+    "paths": [
+      "CHANGELOG.md",
+      "edd/review-results/join-path-quoting/299e8eb7f07f-1.sweep.json",
+      "edd/review-results/join-path-quoting/299e8eb7f07f-2.json"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "299e8eb7f07f57712aaa0fc7cbfd622645e884f9",
+      "head": "bbbbe00af4d63192b89424e6c079ba26c1218a39",
+      "diff_sha256": "d8e889750fb466ae2c22aa771ae425e0f2a391a12060075679a10cc1c3dc90f3"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "edd/review-results/join-path-quoting/299e8eb7f07f-1.sweep.json",
+        "edd/review-results/join-path-quoting/299e8eb7f07f-2.json"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "I read the whole diff at /tmp/claude-1000/s/420739279430/scratchpad/rel2.diff. The only change to CHANGELOG.md is in the link definitions: one line is replaced and one line is added.",
+      "The fix resolves round-1 finding F1. CHANGELOG.md:88 now reads `[Unreleased]: https://github.com/labdrian-ai/schemacard/compare/v0.5.0...HEAD`. CHANGELOG.md:89 adds `[0.5.0]: https://github.com/labdrian-ai/schemacard/compare/v0.4.1...v0.5.0`. The definitions chain in order with no gap, with the same owner, repo URL and v tag prefix as the existing lines.",
+      "Every version heading has a matching link definition: [Unreleased] at line 5, [0.5.0] at line 7, [0.4.1] at line 18, [0.4.0] at line 24, [0.3.0] at line 38, [0.2.0] at line 58 and [0.1.0] at line 78.",
+      "I traced scripts/changelog-section.sh 0.5.0 through its awk logic by reading the source; I did not run the script. It matches line 7, outputs lines 8 to 17 and stops at line 18, the next `## [` heading. The new link line 89 does not start with `## [` and sits after line 18.",
+      "The two edd/review-results JSON files are trysm machine records. As instructed, I checked only that they exist and did not review their content.",
+      "No commands were run: no script execution, no build, no tests."
+    ]
+  }
+}
