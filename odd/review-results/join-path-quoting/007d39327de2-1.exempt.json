@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "04e4e6da35b3aab1a73f7ec4c81fa9d34f0386f3",
+    "head": "007d39327de237617e97b65972a4a65c79f5d543",
+    "diff_sha256": "3a557681dd1504b06daf1d9297ead2a1193a96c279d5292ee76848e7e6000c3d",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/product.md",
+      "docs/playbook/works/join-path-quoting/decisions.md",
+      "docs/playbook/works/join-path-quoting/spec.md",
+      "odd/review-results/join-path-quoting/04e4e6da35b3-1.sweep.json",
+      "odd/review-results/join-path-quoting/04e4e6da35b3-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only 04e4e6d 007d393",
+        "result": "pass",
+        "output": "exit 0; docs/playbook/README.md, docs/playbook/product.md, docs/playbook/works/join-path-quoting/decisions.md, docs/playbook/works/join-path-quoting/spec.md, odd/review-results/join-path-quoting/04e4e6da35b3-1.sweep.json, odd/review-results/join-path-quoting/04e4e6da35b3-2.json. Every path is under docs/ or odd/review-results/, so no code changed."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 007d393 --format=%B -s",
+        "result": "pass",
+        "output": "exit 0; message: 'docs: close join-path-quoting' / 'U1 done; the F2 known limit recorded as join-path-quoting-5; product.md states the dialect quoting; the round-2 review records.' / 'Risk: none'. It has the trailer Risk: none, with no Co-Authored-By line and no AI attribution."
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard worktree add --detach /home/labdrian/schemacard-worktrees/exempt-007d393 007d393 && (cd /home/labdrian/schemacard-worktrees/exempt-007d393 && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook); git -C /home/labdrian/schemacard worktree remove --force /home/labdrian/schemacard-worktrees/exempt-007d393",
+        "result": "pass",
+        "output": "Preparing worktree (detached HEAD 007d393) / HEAD is now at 007d393 docs: close join-path-quoting / check-wiki passed: 215 decisions (check-wiki exit 0). The worktree was then removed (exit 0)."
+      }
+    ]
+  }
+}
