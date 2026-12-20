@@ -4,6 +4,17 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
+### Changed
+
+- Join paths (`find_join_path` and `schemacard join`) quote every schema, table and column name in their SQL and in each step's `condition`, in the source's dialect: `"` for PostgreSQL, SQLite, DuckDB, Snowflake and S3, a backtick for MySQL, MariaDB and BigQuery. A quote inside a name is doubled (`""`, ``` `` ```), or escaped for BigQuery (`` \` `` and `\\`). For example, PostgreSQL gives `FROM "public"."customers"` then `JOIN "public"."orders" ON "public"."customers"."id" = "public"."orders"."customer_id"`. A name holding a dot, a capital letter or a reserved word is now valid as written. A Snowflake schema `DATABASE.SCHEMA` is split at its first dot into `"DATABASE"."SCHEMA"`. The steps' and the result's `from` and `to` stay plain `schema.table`. Anything that parses the old unquoted text must follow.
+
+### Known limits
+
+- A Snowflake database name holding a dot is split at the wrong place.
+- BigQuery conditions qualify each column with its dataset (`` `dataset`.`table`.`column` ``), which GoogleSQL likely rejects; adapt the `ON` clause to the table name or an alias. This is not checked against BigQuery, and it was already the case before this version.
+
 ## [0.4.1] - 2026-12-16
 
 ### Fixed

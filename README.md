@@ -20,14 +20,14 @@ Agents that write SQL or answer data questions fail on the same things people do
 
 | Platform | Archive |
 |----------|---------|
-| Linux x86_64 (static, musl) | `schemacard-v0.4.1-x86_64-unknown-linux-musl.tar.gz` |
-| Linux arm64 (static, musl) | `schemacard-v0.4.1-aarch64-unknown-linux-musl.tar.gz` |
-| macOS Apple silicon | `schemacard-v0.4.1-aarch64-apple-darwin.tar.gz` |
-| macOS Intel | `schemacard-v0.4.1-x86_64-apple-darwin.tar.gz` |
-| Windows x86_64 | `schemacard-v0.4.1-x86_64-pc-windows-msvc.zip` |
+| Linux x86_64 (static, musl) | `schemacard-v0.5.0-x86_64-unknown-linux-musl.tar.gz` |
+| Linux arm64 (static, musl) | `schemacard-v0.5.0-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Apple silicon | `schemacard-v0.5.0-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `schemacard-v0.5.0-x86_64-apple-darwin.tar.gz` |
+| Windows x86_64 | `schemacard-v0.5.0-x86_64-pc-windows-msvc.zip` |
 
 ```sh
-v=v0.4.1 t=x86_64-unknown-linux-musl
+v=v0.5.0 t=x86_64-unknown-linux-musl
 curl -fsSLO "https://github.com/labdrian-ai/schemacard/releases/download/$v/schemacard-$v-$t.tar.gz"
 curl -fsSLO "https://github.com/labdrian-ai/schemacard/releases/download/$v/SHA256SUMS"
 sha256sum --ignore-missing -c SHA256SUMS          # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
