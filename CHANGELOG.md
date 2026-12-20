@@ -85,7 +85,8 @@ All notable changes to schemacard are listed here. The format follows [Keep a Ch
 - Connection strings encrypted at rest with AES-256-GCM, with the key kept outside the store.
 - MCP tools over stdio and streamable HTTP: `list_databases`, `search_catalog`, `describe_table`, `find_join_path`, `glossary_lookup`, `propose_description`, `record_note`, `add_sample_query`.
 
-[Unreleased]: https://github.com/labdrian-ai/schemacard/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/labdrian-ai/schemacard/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/labdrian-ai/schemacard/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/labdrian-ai/schemacard/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/labdrian-ai/schemacard/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/labdrian-ai/schemacard/compare/v0.2.0...v0.3.0

@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "ff1dd8e5e06b00a8ac98bcd65601bd13aa3a38e4",
+    "head": "299e8eb7f07f57712aaa0fc7cbfd622645e884f9",
+    "diff_sha256": "c1ad3bcf8f3596b605aa1e1325f24adc346429067ffcd364c199f525d84eb903",
+    "paths": [
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml",
+      "README.md"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "ff1dd8e5e06b00a8ac98bcd65601bd13aa3a38e4",
+      "head": "299e8eb7f07f57712aaa0fc7cbfd622645e884f9",
+      "diff_sha256": "c1ad3bcf8f3596b605aa1e1325f24adc346429067ffcd364c199f525d84eb903"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "CHANGELOG.md",
+        "Cargo.lock",
+        "Cargo.toml",
+        "README.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "CHANGELOG.md:88-89",
+        "severity": "WARNING",
+        "claim": "The release adds the heading `## [0.5.0] - 2026-12-20` but leaves the link definitions at the bottom of CHANGELOG.md unchanged. `[Unreleased]` still points at `compare/v0.4.1...HEAD`, and there is no `[0.5.0]: https://github.com/labdrian-ai/schemacard/compare/v0.4.1...v0.5.0` line. Every earlier version has its link definition. Without one, the new heading shows as plain text instead of a link, and the Unreleased link will include the 0.5.0 changes once the tag exists. The release tooling is not affected: changelog-section.sh stops at the `[Unreleased]:` definition line or at the next `## [` heading, so it still pulls out the 0.5.0 body correctly.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "rel.diff CHANGELOG.md hunk @@ -4,6 +4,17 @@ adds the 0.5.0 heading and does not touch lines 88-93",
+          "CHANGELOG.md:88 `[Unreleased]: https://github.com/labdrian-ai/schemacard/compare/v0.4.1...HEAD`",
+          "CHANGELOG.md:89-93 link definitions exist for 0.4.1, 0.4.0, 0.3.0, 0.2.0 and 0.1.0, none for 0.5.0"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the full diff at /tmp/claude-1000/s/420739279430/scratchpad/rel.diff: CHANGELOG.md, Cargo.lock, Cargo.toml, README.md.",
+      "Version consistency: Cargo.toml:3 and the Cargo.lock package entry `schemacard` both read `version = \"0.5.0\"`. Cargo.toml:3 is the first `^version = ` line, which release.yml:38 reads, so the version is 0.5.0 and tag v0.5.0 passes the check at release.yml:42.",
+      "README: grep found no 0.4.1 left. All five archive names `schemacard-v0.5.0-<target>.{tar.gz,zip}` and `v=v0.5.0` match release.yml:90 (`schemacard-v$VERSION-$TARGET`), the five targets at release.yml:61-66, and the zip/tar choice at release.yml:122-123.",
+      "scripts/changelog-section.sh: awk `index($0, \"## [\" v \"]\") == 1` finds `## [0.5.0] - 2026-12-20` (CHANGELOG.md:7) and stops at `## [0.4.1]`. The body is non-empty, so the script will not fail (reasoned from the source; the script was not run).",
+      "CHANGELOG claims checked against src/joinpath.rs:31-80 at head: Dialect::from_driver maps mysql and mariadb to backtick, bigquery to BigQuery, snowflake to Snowflake, and anything else (postgres, postgresql, sqlite, duckdb, s3) to double quotes. Doubling of `\"` and backtick, and BigQuery's `\\\\` and `\\`` escapes, match quote() at lines 59-69. The Snowflake split at the first dot matches qualified() at lines 72-80. The step from/to stay plain at joinpath.rs:258-259, and the result's from/to use the plain qualified_table() (store.rs:153-155, mcp.rs:687-688). The PostgreSQL example has the right left-right order for a backward edge (joinpath.rs:239-243).",
+      "Store::join_dialect (store.rs:888-893) is used by both mcp.rs:680 (find_join_path) and cli.rs:607 (schemacard join), which matches the CHANGELOG naming both. The mcp.rs:666 tool description mentions quoting in the source's dialect.",
+      "Known limits match decisions join-path-quoting-2 (Snowflake database name with a dot) and join-path-quoting-5 (BigQuery dataset-qualified ON columns, not checked against BigQuery, same shape before this change) in docs/playbook/works/join-path-quoting/decisions.md.",
+      "Driver names are lowercase exact matches in src/drivers/mod.rs:63-72, the same as from_driver.",
+      "No commands were run: no cargo build, test or release dry run."
+    ]
+  }
+}
