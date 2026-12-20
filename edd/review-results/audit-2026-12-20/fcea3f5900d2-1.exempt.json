@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "ba3cadd7025e4cab094c4f9796250f58f1c2692b",
+    "head": "fcea3f5900d2788d8f8b65c3152f4a66d86d9008",
+    "diff_sha256": "6fccf064b9a032e2362898889b8f16410858777c14c9710762cb127bf5e304a3",
+    "paths": [
+      "CLAUDE.md",
+      "docs/playbook/README.md",
+      "docs/playbook/skills.md",
+      "docs/playbook/works/audit-2026-12-20/decisions.md",
+      "docs/playbook/works/join-path-quoting/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only ba3cadd fcea3f5",
+        "result": "pass",
+        "output": "exit 0; paths: CLAUDE.md, docs/playbook/README.md, docs/playbook/skills.md, docs/playbook/works/audit-2026-12-20/decisions.md, docs/playbook/works/join-path-quoting/spec.md (each path is CLAUDE.md or under docs/, so no code changed)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show fcea3f5 --format=%B -s",
+        "result": "pass",
+        "output": "exit 0; subject 'docs: audit 2026-12-20, record location, auto-continue and unused pieces', a body paragraph, and the trailer 'Risk: none'; no Co-Authored-By line and no AI attribution"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard worktree add --detach /home/labdrian/schemacard-worktrees/exempt-fcea3f5 fcea3f5 && (cd /home/labdrian/schemacard-worktrees/exempt-fcea3f5 && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook); git -C /home/labdrian/schemacard worktree remove --force /home/labdrian/schemacard-worktrees/exempt-fcea3f5",
+        "result": "pass",
+        "output": "'Preparing worktree (detached HEAD fcea3f5)' / 'HEAD is now at fcea3f5 ...' / 'check-wiki passed: 219 decisions', check-wiki exit 0; worktree remove exit 0."
+      }
+    ]
+  }
+}
