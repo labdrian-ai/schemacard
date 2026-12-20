@@ -2,7 +2,7 @@
 
 Type: Feature on the project's technology (Define).
 
-Status: accepted ([join-path-quoting-3](decisions.md)).
+Status: accepted ([join-path-quoting-3](decisions.md)); closed 2026-12-20.
 
 Delivery: commit directly to main, one commit per unit.
 

@@ -5,7 +5,7 @@ It documents their structure and meaning in its own store and serves that catalo
 
 Owner: Adrian Labrador.
 
-Last audit: 2026-12-16, after work join-path-dotted. Contradictions: 0, 0.
+Last audit: 2026-12-20, after work join-path-quoting. Contradictions: 2, 2.
 
 ## Open work
 
