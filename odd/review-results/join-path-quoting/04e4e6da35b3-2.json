@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "012a8f5ef9b7dda79d46bc05cb91518728058ff5",
+    "head": "04e4e6da35b3aab1a73f7ec4c81fa9d34f0386f3",
+    "diff_sha256": "8b780d1af0c5e5f6c5c3f8da5783263711d3107af1dbfc85668967f6b50cdc86",
+    "paths": [
+      "docs/playbook/works/join-path-quoting/decisions.md",
+      "odd/review-results/join-path-quoting/012a8f5ef9b7-1.sweep.json",
+      "odd/review-results/join-path-quoting/012a8f5ef9b7-2.json",
+      "tests/cli.rs"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "012a8f5ef9b7dda79d46bc05cb91518728058ff5",
+      "head": "04e4e6da35b3aab1a73f7ec4c81fa9d34f0386f3",
+      "diff_sha256": "8b780d1af0c5e5f6c5c3f8da5783263711d3107af1dbfc85668967f6b50cdc86"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        "tests/cli.rs",
+        "docs/playbook/works/join-path-quoting/decisions.md",
+        "odd/review-results/join-path-quoting/012a8f5ef9b7-1.sweep.json",
+        "odd/review-results/join-path-quoting/012a8f5ef9b7-2.json"
+      ],
+      "reason": ""
+    },
+    "findings": [],
+    "evidence": [
+      "Read the full diff /tmp/claude-1000/s/420739279430/scratchpad/u1r2.diff. The two odd/review-results JSON files are machine records and, as briefed, I did not review their content.",
+      "Read tests/cli.rs:35-41. The new assertion checks the exact output of `schemacard join customers products` for FROM \"main\".\"customers\"\\nJOIN \"main\".\"orders\" ON. This is what F1 asked for: an assertion on the quoted SQL that the CLI prints.",
+      "Read src/cli.rs:594-621. The CLI passes store.join_dialect(&from) to find_paths_marked and prints path.sql verbatim after the '-- path N (H hops)' line, so the \\n between the FROM and JOIN lines in the expected text matches the output.",
+      "Read src/joinpath.rs:47-80 and 218-256. In build_path the SQL is 'FROM <qualified>' and then '\\nJOIN <qualified> <mark>ON ...'. The mark is empty for a declared key, and the shop fixture declares orders.customer_id REFERENCES customers(id) (tests/common/mod.rs:23-24), so the first hop has no inferred-marker text between the table and ON.",
+      "The assertion would fail on the unquoted output from before the feature, and also if the CLI passed a backtick dialect. Reasoned from the code; not run.",
+      "Checked the join-path-quoting-4 row in docs/playbook/works/join-path-quoting/decisions.md:8. Its claims hold: the CLI test has only the sqlite shop source; a fixed DoubleQuote dialect in cli.rs would pass the CLI test unnoticed; src/mcp.rs:680 uses the same Store::join_dialect (src/store.rs:888), which tests/mcp.rs:566-599 exercises for mysql, bigquery and snowflake sources (backtick and \"main\" expectations). Under the briefed rule (web-ui-29), this remaining gap is a gap in the guard of a behaviour that already has a test, so I did not report it as a finding.",
+      "No commands run: cargo fmt, clippy and test were not run, and the assertion was not run against any commit."
+    ]
+  }
+}

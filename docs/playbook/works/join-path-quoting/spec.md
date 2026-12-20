@@ -42,4 +42,4 @@ Example, postgres: `FROM "public"."customers"` then `JOIN "public"."orders" ON "
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | Dialect quoting of `sql` and `condition`, chosen from the source's driver; MCP and CLI callers pass it; tests and the tool description | The checks above | 3 | Pending |
+| U1 | Dialect quoting of `sql` and `condition`, chosen from the source's driver; MCP and CLI callers pass it; tests and the tool description | The checks above | 3 | Done (012a8f5, 04e4e6d) |
