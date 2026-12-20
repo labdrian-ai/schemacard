@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "fcea3f5900d2788d8f8b65c3152f4a66d86d9008",
+    "head": "73777a1cf8f2b2088811347f7821b031b7553f3a",
+    "diff_sha256": "cb3ebe0d7a938f8b040dc2e429fb1add0534b74bbcafa98dd178519396d59547",
+    "paths": [
+      "CLAUDE.md",
+      "docs/playbook/skills.md",
+      "docs/playbook/works/audit-2026-12-20/decisions.md",
+      "edd/review-results/audit-2026-12-20/fcea3f5900d2-1.exempt.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git -C /home/labdrian/schemacard diff --name-only fcea3f5 73777a1",
+        "result": "pass",
+        "output": "CLAUDE.md, docs/playbook/skills.md, docs/playbook/works/audit-2026-12-20/decisions.md, edd/review-results/audit-2026-12-20/fcea3f5900d2-1.exempt.json (exit 0; every path is CLAUDE.md, under docs/, or under edd/review-results/, so the diff has no code)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard show 73777a1 --format=%B -s",
+        "result": "pass",
+        "output": "'docs: name no current folder for review records' with trailer 'Risk: none'; no Co-Authored-By or AI attribution (exit 0)"
+      },
+      {
+        "command": "git -C /home/labdrian/schemacard worktree add --detach /home/labdrian/schemacard-worktrees/exempt-73777a1 73777a1 && (cd /home/labdrian/schemacard-worktrees/exempt-73777a1 && sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook); git -C /home/labdrian/schemacard worktree remove --force /home/labdrian/schemacard-worktrees/exempt-73777a1",
+        "result": "pass",
+        "output": "check-wiki passed: 219 decisions (check-wiki exit 0; worktree remove exit 0)"
+      }
+    ]
+  }
+}
