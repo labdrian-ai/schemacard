@@ -9,9 +9,9 @@ Last audit: 2026-12-20, after work join-path-quoting. Contradictions: 2, 2.
 
 ## Open work
 
-[release-v0-5](works/release-v0-5/spec.md): U1, the macOS release builds on fixed runner labels; next, its `workflow_dispatch` run.
+None.
 
-Closed, newest first ([audit-2026-12-14-1](works/audit-2026-12-14/decisions.md)): [join-path-quoting](works/join-path-quoting/spec.md) (2026-12-20); [join-path-dotted](works/join-path-dotted/spec.md) (2026-12-16); [release-v0-4](works/release-v0-4/spec.md) (2026-12-16); [web-ui](works/web-ui/spec.md) (2026-12-15); [pg-partition-locks](works/pg-partition-locks/spec.md) (2026-12-14); [snowflake-source](works/snowflake-source/spec.md), [bigquery-source](works/bigquery-source/spec.md), [duckdb-source](works/duckdb-source/spec.md), [mysql-source](works/mysql-source/spec.md) (2026-12-12); [release-v0-3](works/release-v0-3/spec.md), [s3-source](works/s3-source/spec.md), [schemacard-v0-1](works/schemacard-v0-1/spec.md), [postgres-tls](works/postgres-tls/spec.md), [release-v0-2](works/release-v0-2/spec.md), [fix-broken-pipe](works/fix-broken-pipe/spec.md), [repo-sources](works/repo-sources/spec.md), [forge-apis](works/forge-apis/spec.md), [dbt-import](works/dbt-import/spec.md) (2026-12-11).
+Closed, newest first ([audit-2026-12-14-1](works/audit-2026-12-14/decisions.md)): [release-v0-5](works/release-v0-5/spec.md) (2026-12-23); [join-path-quoting](works/join-path-quoting/spec.md) (2026-12-20); [join-path-dotted](works/join-path-dotted/spec.md) (2026-12-16); [release-v0-4](works/release-v0-4/spec.md) (2026-12-16); [web-ui](works/web-ui/spec.md) (2026-12-15); [pg-partition-locks](works/pg-partition-locks/spec.md) (2026-12-14); [snowflake-source](works/snowflake-source/spec.md), [bigquery-source](works/bigquery-source/spec.md), [duckdb-source](works/duckdb-source/spec.md), [mysql-source](works/mysql-source/spec.md) (2026-12-12); [release-v0-3](works/release-v0-3/spec.md), [s3-source](works/s3-source/spec.md), [schemacard-v0-1](works/schemacard-v0-1/spec.md), [postgres-tls](works/postgres-tls/spec.md), [release-v0-2](works/release-v0-2/spec.md), [fix-broken-pipe](works/fix-broken-pipe/spec.md), [repo-sources](works/repo-sources/spec.md), [forge-apis](works/forge-apis/spec.md), [dbt-import](works/dbt-import/spec.md) (2026-12-11).
 
 ## Pages
 

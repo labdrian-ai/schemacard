@@ -2,7 +2,7 @@
 
 Type: Feature on the project's technology (Define); it releases what is on main with the release tooling of [release-v0-2](../release-v0-2/spec.md), whose macOS runners U1 changes.
 
-Status: accepted (version 0.5.0 chosen by the owner at the close of [join-path-quoting](../join-path-quoting/spec.md), which committed it in 299e8eb); open.
+Status: accepted (version 0.5.0 chosen by the owner at the close of [join-path-quoting](../join-path-quoting/spec.md), which committed it in 299e8eb); closed 2026-12-23, v0.5.0 released.
 
 Delivery: commit directly to main, one commit per unit.
 
@@ -36,5 +36,5 @@ None new.
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | Both macOS targets build on `macos-15-intel`, aarch64 cross-built, with the runner and binary architecture checked ([release-v0-5-1](decisions.md), [release-v0-5-3](decisions.md)) | A `workflow_dispatch` run of `release.yml` passes, the x86_64 macOS job printing the binary's version, and both its `lipo -archs` | 5 | Pending |
-| U2 | Tag `v0.5.0`, the release and the image; the tap formula | The checks above, against the published release | 5 | Pending |
+| U1 | Both macOS targets build on `macos-15-intel`, aarch64 cross-built, with the runner and binary architecture checked ([release-v0-5-1](decisions.md), [release-v0-5-3](decisions.md)) | A `workflow_dispatch` run of `release.yml` passes, the x86_64 macOS job printing the binary's version, and both its `lipo -archs` | 5 | Done (3da09df, 3e5430b; dispatch run 51425680534 on 27c7d39: x86_64 printed `schemacard 0.5.0`, `lipo` x86_64 and arm64) |
+| U2 | Tag `v0.5.0`, the release and the image; the tap formula | The checks above, against the published release | 5 | Done (tag run 51428561444; release Latest with five archives and `SHA256SUMS`, linux x86_64 OK and `schemacard 0.5.0`; image `0.5.0` and `latest` for amd64 and arm64; tap 137658e, `brew audit --strict --online`, upgrade and `brew test` on Linux) |
