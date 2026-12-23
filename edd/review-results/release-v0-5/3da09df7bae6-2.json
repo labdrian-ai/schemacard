@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "f4c987ac707a42360f6051dce9e4fa0eb2ce1b3d",
+    "head": "3da09df7bae6c388ad00e8e846c7c397d8fed1b3",
+    "diff_sha256": "0351f316784dfcb4532cb95c3cb34d790feb6665363d2c457ac918c980867d47",
+    "paths": [
+      ".github/workflows/release.yml",
+      "docs/playbook/README.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/release-v0-2/decisions.md",
+      "docs/playbook/works/release-v0-5/decisions.md",
+      "docs/playbook/works/release-v0-5/spec.md"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "f4c987ac707a42360f6051dce9e4fa0eb2ce1b3d",
+      "head": "3da09df7bae6c388ad00e8e846c7c397d8fed1b3",
+      "diff_sha256": "0351f316784dfcb4532cb95c3cb34d790feb6665363d2c457ac918c980867d47"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/release.yml",
+        "docs/playbook/README.md",
+        "docs/playbook/technology.md",
+        "docs/playbook/works/release-v0-2/decisions.md",
+        "docs/playbook/works/release-v0-5/decisions.md",
+        "docs/playbook/works/release-v0-5/spec.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": "docs/playbook/technology.md:24",
+        "severity": "SUGGESTION",
+        "claim": "The Release row now names the runners macos-15 and macos-15-intel and cites release-v0-5-1, but its evidence column still says 'dispatch run 48844858922 and tag run 48845985571 green'. Those runs used the old macos-latest and cross-build setup. The new labels have not run yet, so the row reads as verified when it is not. Once the pending workflow_dispatch run passes, put its run id in that column, or mark the labels as checked against the docs only.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "runners.diff hunk docs/playbook/technology.md @@ -21,7 +21,7 @@: the runner list and decision link change, the evidence column does not"
+        ]
+      },
+      {
+        "id": "F2",
+        "location": "docs/playbook/works/release-v0-2/spec.md:30",
+        "severity": "SUGGESTION",
+        "claim": "The release-v0-2 spec still says macOS x86_64 is cross-built on Apple silicon on macos-latest (also line 15, through its release-v0-2-10 link), and it has no pointer to release-v0-5-1. Only the decision row says 'Replaced by'. The file is outside the diff and belongs to a closed work, so this is optional: a reader going from the spec to release-v0-2-10 does land on the replacement note.",
+        "evidence_class": "deterministic",
+        "causal_disposition": "unknown",
+        "proof_refs": [
+          "docs/playbook/works/release-v0-2/spec.md:30 text 'macos-latest ... macOS x86_64 is cross-built on Apple silicon'"
+        ]
+      },
+      {
+        "id": "F3",
+        "location": ".github/workflows/release.yml:66",
+        "severity": "SUGGESTION",
+        "claim": "The x86_64-apple-darwin build now needs an Intel hosted runner (macos-15-intel), and the Package step deliberately fails the job when uname -m is not x86_64 (release.yml:111). If GitHub retires or remaps the Intel macOS labels, which are a shrinking pool, this target has no fallback. The cross-build on arm64 that release-v0-2-10 used would still work there. The check makes that failure loud rather than silent, which is intended. Consider recording the retirement date of the Intel label, or a fallback (macos-26-intel, or cross-building from macos-15), in release-v0-5-1. The retirement timeline was not checked here.",
+        "evidence_class": "inferential",
+        "causal_disposition": "introduced",
+        "proof_refs": [
+          "runners.diff hunk release.yml @@ -60,9 +60,10 @@ (x86_64-apple-darwin moves to macos-15-intel)",
+          "runners.diff hunk release.yml @@ -103,11 +104,11 @@ (test \"$(uname -m)\" = \"$want\")"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff /tmp/claude-1000/s/420739279430/scratchpad/runners.diff in full: 6 files.",
+      "Read /home/labdrian/schemacard-worktrees/review-3da09df7bae6/.github/workflows/release.yml in full at head.",
+      "Shell logic in the Package step (release.yml:106-117) under bash set -euo pipefail. want=${TARGET%%-*} gives aarch64 or x86_64. The line '[ \"$want\" = aarch64 ] && want=arm64' is an && list, so for x86_64 the failing test does not trip set -e. test \"$(uname -m)\" = \"$want\" expects arm64 on macos-15 and x86_64 on macos-15-intel, which is what uname -m prints natively on each; a mismatch exits non-zero and fails the job. The step then compares lipo -archs output, a single arch name for a thin binary, with $want. The x86_64 row is now run: true, so line 96 runs the binary natively on Intel.",
+      "Other jobs: version, checksums, image, image-push, release-draft, image-tag and release-publish run on ubuntu-latest, ubuntu-24.04 or ubuntu-24.04-arm. None assumes Apple silicon or cross-building. checksums still expects 5 archives (release.yml:152), matching the 5 matrix rows. The rust-toolchain targets and the rust-cache key are per target and unaffected.",
+      "Searched the worktree, excluding edd/, for macos-latest, cross-built, Apple silicon and release-v0-2-10. The only stale wiki text is in the closed release-v0-2 spec (F2). README.md:25 'macOS Apple silicon' names the aarch64 archive and is still correct.",
+      "Wiki edits checked against the diff: README open work links release-v0-5 U1; release-v0-2-10 is marked 'Replaced by release-v0-5-1'; the new decision release-v0-5-1 says 'Replaces release-v0-2-10' and matches the matrix (macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-latest) and the Package check; the spec's U1 row matches the change; 'five hours' in the spec agrees with 14:24 to 19:27 UTC in the decision; 'five archives' in the spec matches the checksum count.",
+      "Test coverage: the only check for this delivery behaviour is the pending workflow_dispatch run named in U1. There is no test in the repo to add, so no coverage finding.",
+      "Nothing was run, workflow included. Whether the macos-15 and macos-15-intel labels get a runner is not verified."
+    ]
+  }
+}
