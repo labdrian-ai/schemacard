@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "27c7d395fd4394b573eb14f21b3d05022e0cfd9b",
+    "head": "84caf70a888f746582b8d6f32b6516e9a216d5c4",
+    "diff_sha256": "decc2018233e85f2f0a1073d06a274d103e52388314daae39ffa99ceef3c8c07",
+    "paths": [
+      "docs/playbook/README.md",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/release-v0-5/spec.md"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git diff --name-only 27c7d395fd4394b573eb14f21b3d05022e0cfd9b 84caf70a888f746582b8d6f32b6516e9a216d5c4",
+        "result": "pass",
+        "output": "docs/playbook/README.md\ndocs/playbook/technology.md\ndocs/playbook/works/release-v0-5/spec.md (all three files are under docs/, with no code, workflow or config files)"
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 223 decisions (exit=0)"
+      },
+      {
+        "command": "git log -1 --format=%B 84caf70a888f746582b8d6f32b6516e9a216d5c4",
+        "result": "pass",
+        "output": "docs: close release-v0-5, v0.5.0 released\n\nU1 and U2 are done: dispatch run 51425680534 and tag run 51428561444\ngreen, the release, the image and the tap formula 137658e checked.\n\nRisk: none"
+      }
+    ]
+  }
+}
