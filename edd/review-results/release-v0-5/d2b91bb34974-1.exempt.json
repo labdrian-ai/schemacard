@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "3e5430bbcbe1775c94d980d9248e1c3d4f371b15",
+    "head": "d2b91bb34974653696c96537e5227de2ecabad51",
+    "diff_sha256": "3147971302bc1a68a8847cc49a2acb91c5976dd260709ee1463c70f7ccd1bad1",
+    "paths": [
+      "docs/playbook/works/release-v0-5/decisions.md",
+      "edd/review-results/release-v0-5/3e5430bbcbe1-1.sweep.json",
+      "edd/review-results/release-v0-5/3e5430bbcbe1-2.json"
+    ]
+  },
+  "risk": "none",
+  "report": {
+    "checks": [
+      {
+        "command": "git diff --name-only 3e5430bbcbe1775c94d980d9248e1c3d4f371b15 d2b91bb34974653696c96537e5227de2ecabad51",
+        "result": "pass",
+        "output": "docs/playbook/works/release-v0-5/decisions.md\nedd/review-results/release-v0-5/3e5430bbcbe1-1.sweep.json\nedd/review-results/release-v0-5/3e5430bbcbe1-2.json (all under docs/ or edd/review-results/; no code, workflow or config files)"
+      },
+      {
+        "command": "sh /home/labdrian/.local/share/playbook/plugins/playbook/scripts/check-wiki.sh docs/playbook",
+        "result": "pass",
+        "output": "check-wiki passed: 223 decisions (exit=0)"
+      },
+      {
+        "command": "git log -1 --format=%B d2b91bb34974653696c96537e5227de2ecabad51",
+        "result": "pass",
+        "output": "docs: the known limit of the macOS cross-build review\n\nrelease-v0-5-4 records F1 of the second review round of 3e5430b: both\nmacOS targets now depend on the one label macos-15-intel.\n\nRisk: none (the message ends with the trailer Risk: none)"
+      }
+    ]
+  }
+}
