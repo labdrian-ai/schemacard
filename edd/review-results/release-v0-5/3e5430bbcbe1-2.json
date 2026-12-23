@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "binding": {
+    "base": "d71a858d30917e07e5ee4046651926d7a6099918",
+    "head": "3e5430bbcbe1775c94d980d9248e1c3d4f371b15",
+    "diff_sha256": "de0f4e7b7488d0ae211ffd70f202952fbb55f913df581a2889ea578928d142ae",
+    "paths": [
+      ".github/workflows/release.yml",
+      "docs/playbook/technology.md",
+      "docs/playbook/works/release-v0-5/decisions.md",
+      "docs/playbook/works/release-v0-5/spec.md"
+    ]
+  },
+  "rows": [
+    "risk-line"
+  ],
+  "reply": {
+    "candidate": {
+      "base": "d71a858d30917e07e5ee4046651926d7a6099918",
+      "head": "3e5430bbcbe1775c94d980d9248e1c3d4f371b15",
+      "diff_sha256": "de0f4e7b7488d0ae211ffd70f202952fbb55f913df581a2889ea578928d142ae"
+    },
+    "inspection": {
+      "status": "completed",
+      "paths": [
+        ".github/workflows/release.yml",
+        "docs/playbook/technology.md",
+        "docs/playbook/works/release-v0-5/decisions.md",
+        "docs/playbook/works/release-v0-5/spec.md"
+      ],
+      "reason": ""
+    },
+    "findings": [
+      {
+        "id": "F1",
+        "location": ".github/workflows/release.yml:66-67",
+        "severity": "WARNING",
+        "claim": "The change makes the single-label risk worse. Both macOS release targets now need the one Intel hosted label macos-15-intel, and the Package step (release.yml:110-113) exits with ::error:: on any runner that is not x86_64. Before this change only x86_64-apple-darwin depended on that label (known limit F3 in release-v0-5-2). If the label is retired, runs out of capacity or is remapped, both macOS artifacts are lost at once. The checksums job then fails its 5-line count (release.yml:156), and with it every publishing job that depends on checksums. That covers the whole tag release, Linux and Windows included. The text of release-v0-5-2 F3 still describes the risk for x86_64 only, and release-v0-5-3 does not say that the arm64 target now shares the dependency or name a fallback (macos-26-intel). A retirement date for the Intel images was not checked in this review.",
+        "evidence_class": "inferential",
+        "causal_disposition": "worsened",
+        "proof_refs": [
+          "runners2.diff:15 (aarch64-apple-darwin moved from macos-15 to macos-15-intel)",
+          "runners2.diff:27-30 (hard fail when uname -m != x86_64, applied to both darwin targets)",
+          "release.yml:156 (checksums requires exactly 5 archives)",
+          "decisions.md release-v0-5-2 F3 text (x86_64 only)"
+        ]
+      }
+    ],
+    "evidence": [
+      "Read the diff file /tmp/claude-1000/s/420739279430/scratchpad/runners2.diff in full: 4 files changed.",
+      "Read /home/labdrian/schemacard-worktrees/review-3e5430bbcbe1/.github/workflows/release.yml in full (head). The matrix has 5 entries and both darwin entries are on macos-15-intel. aarch64 has run: false, so the --version step at lines 96-98 is skipped for it.",
+      "Package step under set -euo pipefail: runner=$(uname -m) followed by the explicit test, which is sound. `[ \"$want\" = aarch64 ] && want=arm64` is a failing && list when false, so errexit does not fire (this line is unchanged). archs=$(lipo -archs \"$bin\") fails the step if lipo errors. Exact string compare against arm64 or x86_64. lipo is available on Intel macOS runners, and an arm64 Mach-O reports 'arm64'. No shell defect found.",
+      "Cargo.toml: the release build (no dev-deps, duckdb feature off) contains C-built crates: aws-lc-sys through rustls aws_lc_rs, reqwest and mysql_async, plus rusqlite bundled (cc). These cross-compile x86_64 to arm64 with Apple clang and the macOS SDK, which carries both architectures. aws-lc-sys ships pregenerated bindings for aarch64-apple-darwin, so no bindgen is needed. ring (rcgen) and aws-lc-rs prebuilt-nasm are dev-dependencies only and are not built by `cargo build --release`. The project's earlier cross-build in the reverse direction (release-v0-2-10) supports but does not prove this direction. None of this has run: inferential, no finding.",
+      "dtolnay/rust-toolchain `targets: ${{ matrix.target }}` installs the aarch64-apple-darwin std on the x86_64 host, which is sound. Swatinem/rust-cache keyed per target keeps the two macOS jobs on the same host apart. Cache entries left by the old arm64 host should not be reused on the Intel host, because rust-cache's key includes a hash of the rustc environment. I recall rust-cache keys this way but did not check its docs, and cargo fingerprints would rebuild anyway. No finding.",
+      "Other jobs: version, checksums, release-draft, image-tag and release-publish run on ubuntu-latest; image and image-push run on ubuntu-24.04 and ubuntu-24.04-arm. No job other than build assumes a macOS arm64 runner.",
+      "Wiki edits checked against the diff. technology.md Release row lists the labels without macos-15, notes the aarch64 cross-build, cites release-v0-5-3 and records run 51420933286 with the cross-build not yet run, which matches. decisions.md: release-v0-5-1 is marked 'Replaced by release-v0-5-3', and the new release-v0-5-3 matches the matrix (run: false, lipo-only check, x86_64 runner check). spec.md lines 70 and 80 match the workflow.",
+      "Test coverage: the arm64 binary being checked only by lipo -archs is the decided behaviour (release-v0-5-3), so no coverage-gap finding.",
+      "Nothing was run: no workflow_dispatch, cargo or shell command."
+    ]
+  }
+}
