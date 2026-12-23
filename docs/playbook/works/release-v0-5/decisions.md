@@ -1,0 +1,5 @@
+# Decisions: release-v0-5
+
+| ID | Date | Decision | Who decided | Their words |
+|----|------|----------|-------------|-------------|
+| release-v0-5-1 | 2026-12-23 | Replaces release-v0-2-10. Each target builds on a native GitHub runner on a fixed label: linux on `ubuntu-24.04` and `ubuntu-24.04-arm`, macOS aarch64 on `macos-15` (arm64) and macOS x86_64 natively on `macos-15-intel`, windows on `windows-latest`; the Package step checks that the runner and each macOS binary have the target's architecture. Linux binaries stay static musl, built natively with `musl-tools`. The `workflow_dispatch` run 51355284013 on f4c987a had both macOS jobs on `macos-latest` cancelled four times between 14:24 and 19:27 UTC with "The job was not acquired by Runner of type hosted even after multiple attempts", while githubstatus.com showed Actions operational. Retrying the floating label later, or the owner checking the account, were the other options. Labels checked against the GitHub-hosted runners reference on 2026-12-23 (arm64: `macos-latest`, `macos-15`, `macos-26`; Intel: `macos-15-intel`, `macos-26-intel`). | Decided - owner (Adrian) | "Pin macOS labels (Recommended)" |

@@ -1,0 +1,40 @@
+# Spec: release-v0-5
+
+Type: Feature on the project's technology (Define); it releases what is on main with the release tooling of [release-v0-2](../release-v0-2/spec.md), whose macOS runners U1 changes.
+
+Status: accepted (version 0.5.0 chosen by the owner at the close of [join-path-quoting](../join-path-quoting/spec.md), which committed it in 299e8eb); open.
+
+Delivery: commit directly to main, one commit per unit.
+
+## What and why
+
+The join-path quoting of join-path-quoting is on main as source. This work releases it as v0.5.0, the way v0.4.0 was released ([release-v0-4](../release-v0-4/spec.md)). The version, the README download names and the CHANGELOG section 0.5.0 were committed with join-path-quoting.
+
+The `workflow_dispatch` run of `release.yml` could not get a `macos-latest` runner for five hours, so the macOS builds move to fixed labels ([release-v0-5-1](decisions.md)).
+
+## Out of scope
+
+- Publishing to crates.io ([release-v0-2-3](../release-v0-2/decisions.md)).
+- Changes to the program, the image or the other release jobs.
+
+## Technology
+
+None new; the release tooling is in [technology.md](../../technology.md).
+
+## Skills
+
+None new.
+
+## Check that says it is done
+
+- `trysm review check --feature release-v0-5` is clear before each push; CI is green on the commit that is tagged; a `workflow_dispatch` run of `release.yml` on it passes before the tag ([release-v0-2-8](../release-v0-2/decisions.md)).
+- The GitHub release v0.5.0 is marked Latest and lists the five archives and `SHA256SUMS`, with notes from the CHANGELOG section.
+- `docker pull ghcr.io/labdrian-ai/schemacard:0.5.0` and `:latest` work, for amd64 and arm64.
+- The tap's formula points at 0.5.0 and its sums match `SHA256SUMS`.
+
+## Units
+
+| Unit | What | Check | Risk | Status |
+|------|------|-------|------|--------|
+| U1 | macOS builds on `macos-15` and `macos-15-intel`, each native, with the runner and binary architecture checked ([release-v0-5-1](decisions.md)) | A `workflow_dispatch` run of `release.yml` passes, both macOS jobs printing the binary's version and its `lipo -archs` | 5 | Pending |
+| U2 | Tag `v0.5.0`, the release and the image; the tap formula | The checks above, against the published release | 5 | Pending |
