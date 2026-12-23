@@ -10,7 +10,7 @@ Delivery: commit directly to main, one commit per unit.
 
 The join-path quoting of join-path-quoting is on main as source. This work releases it as v0.5.0, the way v0.4.0 was released ([release-v0-4](../release-v0-4/spec.md)). The version, the README download names and the CHANGELOG section 0.5.0 were committed with join-path-quoting.
 
-The `workflow_dispatch` run of `release.yml` could not get a `macos-latest` runner for five hours, so the macOS builds move to fixed labels ([release-v0-5-1](decisions.md)).
+The `workflow_dispatch` run of `release.yml` could not get a `macos-latest` runner for five hours, and `macos-15` neither, so both macOS targets build on `macos-15-intel` ([release-v0-5-1](decisions.md), [release-v0-5-3](decisions.md)).
 
 ## Out of scope
 
@@ -36,5 +36,5 @@ None new.
 
 | Unit | What | Check | Risk | Status |
 |------|------|-------|------|--------|
-| U1 | macOS builds on `macos-15` and `macos-15-intel`, each native, with the runner and binary architecture checked ([release-v0-5-1](decisions.md)) | A `workflow_dispatch` run of `release.yml` passes, both macOS jobs printing the binary's version and its `lipo -archs` | 5 | Pending |
+| U1 | Both macOS targets build on `macos-15-intel`, aarch64 cross-built, with the runner and binary architecture checked ([release-v0-5-1](decisions.md), [release-v0-5-3](decisions.md)) | A `workflow_dispatch` run of `release.yml` passes, the x86_64 macOS job printing the binary's version, and both its `lipo -archs` | 5 | Pending |
 | U2 | Tag `v0.5.0`, the release and the image; the tap formula | The checks above, against the published release | 5 | Pending |

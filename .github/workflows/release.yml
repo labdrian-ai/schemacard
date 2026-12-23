@@ -60,9 +60,10 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04, run: true }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, run: true }
-          # Fixed labels: the floating macos-latest pool went hours without a
-          # runner. Each macOS target builds natively on its own architecture.
-          - { target: aarch64-apple-darwin, os: macos-15, run: true }
+          # Both macOS targets build on the Intel runner: the arm64 pool
+          # (macos-latest, macos-15) went hours without a runner. aarch64 is
+          # cross-built; not run here.
+          - { target: aarch64-apple-darwin, os: macos-15-intel, run: false }
           - { target: x86_64-apple-darwin, os: macos-15-intel, run: true }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, run: true }
     steps:
@@ -104,11 +105,14 @@ jobs:
               fi
               ;;
             *apple-darwin)
-              # Check the runner and the binary both have the target's
-              # architecture (a label could change what it maps to).
+              # Check the runner is Intel (a label could change what it maps
+              # to) and the binary has the target's architecture.
+              runner=$(uname -m)
+              if [ "$runner" != x86_64 ]; then
+                echo "::error::runner is $runner, not x86_64"; exit 1
+              fi
               want=${TARGET%%-*}
               [ "$want" = aarch64 ] && want=arm64
-              test "$(uname -m)" = "$want"
               archs=$(lipo -archs "$bin")
               echo "$bin: $archs"
               if [ "$archs" != "$want" ]; then
